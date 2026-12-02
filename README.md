@@ -1,34 +1,34 @@
-# Reinstall Brain
+# reinstall-brain
 
 **Context and project management for agents: a brain in every repo, and a hub over all of them.**
 
 The goal of agentic work should be getting context management down to such an exact science that a
-person can simply prompt "next" and the agent knows what to work on.
+human can simply prompt "next" and the agent knows what to work on.
 
 That takes more than a capable model. An agent harness (Claude Code, Codex, Cursor) gives an agent a
 repo, tools and a session. It does not give it the project: what the work is ultimately for, what was
 decided and why, what is open, where the last session stopped. And nothing sits above the repos to say
-which of them matters most this week. Today a person is that layer, carrying the context in their head
+which of them matters most this week. Today a human is that layer, carrying the context in their head
 and pasting it back in at the start of every session.
 
-Reinstall Brain is that layer, kept as plain markdown in git, and a way for people and agents to work
+This is that layer, kept as plain markdown in git, and a way for humans and agents to work
 together on top of it:
 
 - **A brain in every repo.** `brain/` holds the project's context and its work: goals, plans, tasks,
   decisions, questions. Every session starts from it and writes back to it.
-- **An order in every brain.** A person ranks the project's goals; every open task takes its place from
+- **An order in every brain.** A human ranks the project's goals; every open task takes its place from
   them.
 - **A hub over all of them.** One folder connects the brains of many repos, its spokes. Projects and
   goals are ranked once, and every task in every repo falls into one order.
 - **`/next`.** Typed in a repo or in the hub, it has the agent say what to work on now, in one line, and
-  do it once the person agrees. With an argument (`/next importer`) it picks the best match for what
+  do it once the human agrees. With an argument (`/next importer`) it picks the best match for what
   was named.
 
 ```
-person  /next
+human   /next
 agent   In web-app: Plan 003 Phase 2, from the column mapping item. You stopped there yesterday. Go?
         Heads-up: the launch post is due Thursday.
-person  go
+human   go
 agent   (does the work, ticks the plan's items, records the decision it made, notes where it stopped)
         Done: a customer's column mapping is saved and reused. Phase 3, the error report, is next.
 ```
@@ -47,21 +47,21 @@ merges them, and the small CLI that makes it fast is optional.
 
 > Status: early. The format and commands may still change.
 
-## How people and agents work together
+## How humans and agents work together
 
 The framework rests on a division of labour.
 
-- **People own the goals and the order.** An agent cannot guide what is next if it does not know what
-  the person ultimately wants to accomplish, so goal setting carries the most weight. A goal is a
+- **Humans own the goals and the order.** An agent cannot guide what is next if it does not know what
+  the human ultimately wants to accomplish, so goal setting carries the most weight. A goal is a
   record with a finish line (`done_when`), a measure and a pace log, and tasks name the goal they serve.
-  People rank projects and goals, which are short lists; an agent may propose a ranking but places only
+  Humans rank projects and goals, which are short lists; an agent may propose a ranking but places only
   what was agreed.
 - **Agents carry the context.** An agent reads the brain at the start of every session and writes to it
   as it works: tasks closed, plan items ticked, decisions recorded with their reasons, and one line on
   the task saying where it stopped. Nobody has to remember, and nobody has to paste.
 - **The order is derived, not maintained.** Every open task takes its place on its own: by project, by
   goal, by plan phase, by due date. Adding a task never means re-ranking a list by hand.
-- **Recent work steers the pick.** The most likely thing a person wants is to continue what was being
+- **Recent work steers the pick.** The most likely thing a human wants is to continue what was being
   worked on. `/next` reads the plan files, the order, and the last week of commits to the brain's tasks
   and plans. If the latest of that work still has an open step, it resumes there. If it is finished or
   blocked, the ranked goals decide.
@@ -70,12 +70,12 @@ The framework rests on a division of labour.
   has no recent work and nothing ranked to go on, it does not guess: it asks what is top priority right
   now.
 - **Autonomy is given on purpose.** Plain `/next` is one piece of work, then the agent stops. A loop
-  starts only on a person's word, and it comes down to one instruction: run next until a condition is
+  starts only on a human's word, and it comes down to one instruction: run next until a condition is
   met. With **`/next loop`** the agent proposes a scope and a stop condition the brain can check (a
   plan's open phases reach zero, a goal's measure reaches its finish line, the pinned list is empty),
-  the person agrees once, and the agent works round after round.
-- **Some things stay with people.** Approving, signing, sending to a client, spending and deciding are
-  a person's. A loop stops when the next item is one of those, and reports what was done and what waits.
+  the human agrees once, and the agent works round after round.
+- **Some things stay with humans.** Approving, signing, sending to a client, spending and deciding are
+  a human's. A loop stops when the next item is one of those, and reports what was done and what waits.
 - **The next session starts where this one ended.** Another day, another agent, another machine: the
   session hook loads the brain's goals, open tasks, questions and decisions, and `/next` picks up the
   thread.
@@ -141,7 +141,7 @@ Everything is a small markdown file with a few fields on top, in `brain/`, commi
 | | What it is |
 |---|---|
 | **Goals** | The outcomes the work is for: a finish line, a measure, a pace log. Given a command, `reinstall-brain pace --run` reads a goal's progress. |
-| **Plans** | A long piece of work as one markdown document cut into phases, with a task per phase. A person or an agent writes it, by hand or with a planning skill; the [few markers](docs/brain-spec.md#plans-and-phases) `/next` reads (phase headings, checkboxes, a done line) are all optional. `/next` reads the plan itself to find the phase and the item to resume at. |
+| **Plans** | A long piece of work as one markdown document cut into phases, with a task per phase. A human or an agent writes it, by hand or with a planning skill; the [few markers](docs/brain-spec.md#plans-and-phases) `/next` reads (phase headings, checkboxes, a done line) are all optional. `/next` reads the plan itself to find the phase and the item to resume at. |
 | **Tasks** | What is open: status, who owns it, what blocks it, when it is due, the goal it serves, where the last session left off. |
 | **Decisions** | What was decided and why. A changed decision is a new record that supersedes the old one, so the reasoning behind the work survives. |
 | **Questions, insights, notes, milestones** | What is still unknown, what was learned, what happened. |
@@ -154,7 +154,7 @@ open questions, the latest decisions, and the order. It searches the rest when i
 ## Hub and spokes
 
 A hub is a brain that also lists other brains, its spokes, in project order. It reads them; they never
-know it exists. So a repo works the same on its own, and it can sit in several hubs (one person's, a
+know it exists. So a repo works the same on its own, and it can sit in several hubs (one human's, a
 team's), each ranked its own way.
 
 - **In a spoke** the agent sees that project's context and nothing else's. `/next` there stays inside
@@ -170,7 +170,7 @@ team's), each ranked its own way.
 ## Why it's built this way
 
 - **Many agents at once, no conflicts.** One file per record, random ids, append-only logs and a field
-  order chosen so concurrent edits land on different lines. Two agents, two branches, two people: git
+  order chosen so concurrent edits land on different lines. Two agents, two branches, two humans: git
   merges them.
 - **Worktrees share one brain.** An agent in a git worktree reads and writes the main checkout's brain,
   so parallel agents see each other's records straight away.
@@ -178,7 +178,7 @@ team's), each ranked its own way.
   rebuilt from the files whenever they change, and any agent without the CLI can still work from
   `brain/README.md`.
 - **Order lives apart from facts.** A record never stores a rank, so the same repo can belong to one
-  person's hub and a team's hub, and re-prioritizing is an edit to one file, not a commit in every repo.
+  human's hub and a team's hub, and re-prioritizing is an edit to one file, not a commit in every repo.
 - **The pick is computed, not guessed.** `reinstall-brain next` works out the answer from git, the plans
   and the order, with its reasons, and tests hold the rules. The agent only words it.
 - **An agent's own memory comes along.** Another tool's files (Claude Code's memory folder, say) can be
@@ -193,9 +193,9 @@ team's), each ranked its own way.
 | A harness's plan mode and to-do list | Steering one session | Kept by the harness for that session, not in the repo for the next agent or a teammate; nothing spans repos |
 | GitHub Issues, Linear | Team tracking with a UI | Outside the repo, so the agent needs an API to see it; no cross-repo ranking its owner controls |
 | Obsidian, Notion | Notes for humans | Not next to the work; agents don't load it by default |
-| **Reinstall Brain** | The project's context and its work in the repo, loaded every session; one order across repos; `/next` | No UI yet: the work goes through an agent and the files |
+| **This framework** | The project's context and its work in the repo, loaded every session; one order across repos; `/next` | No UI yet: the work goes through an agent and the files |
 
-It doesn't replace a team's issue tracker; plenty of people use both.
+It doesn't replace a team's issue tracker; plenty of teams use both.
 
 ## What it writes in a repo, and how to undo it
 
@@ -231,7 +231,7 @@ same repo and read each other's records.
 
 ## Commands
 
-An agent runs these; they are listed so a person can see what it does and do it by hand.
+An agent runs these; they are listed so a human can see what it does and do it by hand.
 
 ```
 What now
@@ -281,6 +281,11 @@ refreshes the index from the files first, so hand edits are always picked up.
 - [The brain format](docs/brain-spec.md): records, fields, types, plans, the order, the hub, extending a brain.
 - [The `/next` skill](skills/next/SKILL.md): exactly what the agent says and does, and the loop.
 - [Where each idea is explained](docs/MAP.md): for contributors keeping the docs in step.
+
+## Maintainer
+
+Developed and maintained by Tyler Berggren, [Reinstall Partners](https://reinstall.partners):
+[tyler@reinstall.partners](mailto:tyler@reinstall.partners).
 
 ## License
 

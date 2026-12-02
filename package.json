@@ -13,6 +13,7 @@
     "markdown",
     "git"
   ],
+  "author": "Tyler Berggren <tyler@reinstall.partners> (https://reinstall.partners)",
   "license": "MIT",
   "type": "module",
   "bin": {
