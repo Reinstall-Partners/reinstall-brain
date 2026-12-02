@@ -1,8 +1,9 @@
 # Brain format, version 1
 
-A **brain** is a folder of plain markdown files in a git repository that records what happens over a
-project's life: decisions, tasks, questions, insights, notes, milestones and goals. Humans and agents read
-and write it with ordinary tools. The `reinstall-brain` CLI is optional: it makes the brain faster
+A **brain** is a folder of plain markdown files in a git repository that holds a project's context and
+its work: goals, tasks, decisions, questions, insights, notes and milestones, and the order the work is
+done in. It is what an agent reads at the start of a session to know where the project stands, and what
+it writes to as it works. Humans and agents read and write it with ordinary tools. The `reinstall-brain` CLI is optional: it makes the brain faster
 and safer to use, but a brain must stay fully usable with only a text editor.
 
 A brain may keep its own order of work: its goals ranked and a few tasks pinned, in
@@ -392,7 +393,7 @@ A hub also carries `brain/HUB.md`, the agent guide for working it, refreshed by 
 Tools set up the folders that use a brain or a hub so an agent can work in them straight away
 (`reinstall-brain init|wire`, `reinstall-hub init|connect|sync`):
 
-- the `brain` skill (and the `hub` skill in a hub) linked into `.claude/skills/` (Claude Code) and
+- the `brain` and `next` skills (and the `hub` skill in a hub) linked into `.claude/skills/` (Claude Code) and
   `.agents/skills/` (the open Agent Skills folder that Codex, Cursor, Copilot and Gemini read);
 - a session hook that loads the brain's context: in `.claude/settings.json` per folder, and for Codex once
   per machine in `~/.codex/hooks.json`. `reinstall-brain context` prints the same text for an agent with no

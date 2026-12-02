@@ -4,7 +4,7 @@
 // `reinstall-hub init|connect|sync`, and into Codex's ~/.codex/hooks.json by setup.mjs (with --agent codex).
 // `reinstall-brain context` runs it with --text for agents that have no session hook.
 //
-//   - a project brain: active and blocked tasks, open questions, recent decisions (each with its file
+//   - a project brain: active goals, active and blocked tasks, open questions, recent decisions (each with its file
 //     path, so the agent can link to it), and the conventions for working with the brain.
 //   - a brain that keeps its own order (brain/priorities.md): its ranked goals and the top of its order.
 //   - a hub: the same for the hub's own brain, plus its projects and goals in rank order and the top

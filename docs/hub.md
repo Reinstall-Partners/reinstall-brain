@@ -6,7 +6,8 @@ the right place for them: the agent working in the repo sees exactly that projec
 nothing else's.
 
 But you are one person, and you need one answer to "what should I work on next?" across all of them.
-That is what a **hub** is for.
+An agent harness has no place for that answer: it works one repo and one session at a time. That is
+what a **hub** is for. It is the layer above your repos, and `/next` typed there gives the answer.
 
 ## The picture
 
@@ -113,7 +114,7 @@ plan as one item, with its next open phase.
 
 ## Which folder to open your agent in
 
-- **Work on one project:** open that repo. The session hook loads its open tasks, questions and
+- **Work on one project:** open that repo. The session hook loads its goals, open tasks, questions and
   decisions; the agent writes what it learns into that brain.
 - **Decide what to do, plan the day, work across repos:** open the hub and type `/hub`. The agent sees
   every project's brain, ranks with you in short rounds of choices, and edits other repos by path when a
@@ -155,3 +156,12 @@ git checkout examples/demo                                              # put it
 A machine can hold many hubs: one for your own work, one per team or client. Each has its own project
 order and goals; a repo can be in more than one. Commands act on the hub folder you are in, or
 `--hub <name or path>`; `reinstall-hub list` shows them, `reinstall-hub use <name>` sets the default.
+
+`reinstall-hub init` also adds the hub to this machine's list of hubs (in `~/.config/reinstall-brain/`),
+so commands find it by name: `reinstall-hub list` shows them, `reinstall-hub forget <name>` takes one off
+(the folder is untouched). Set `REINSTALL_BRAIN_CONFIG_DIR` to keep a throwaway hub off that list.
+
+The same file holds the machine's **dev folder**: the one folder you keep your project repos in, side by
+side (default `~/dev`). `reinstall-hub dev` prints it, `reinstall-hub dev <folder>` saves another, and
+`REINSTALL_DEV` overrides it for one run. The `/hub` skill looks there for projects, and `reinstall-hub connect
+web-app` takes a bare name from it.

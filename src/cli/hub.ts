@@ -10,7 +10,7 @@ import { orderCommand, orderHelp, position } from './order.js';
 import { formatWire } from '../core/wire.js';
 import { expandHome, locateBrain, openBrain } from '../core/brain.js';
 
-const HELP = `reinstall-hub ${VERSION}: the layer that connects every project's brain.
+const HELP = `reinstall-hub ${VERSION}: one order of work across every project's brain, and what to work on now.
 
 A hub is a brain whose brain.yaml lists other brains, its spokes, under spokes:. You rank projects (the
 order of spokes:) and goals; every open task then takes its place: project, then goal, then plan

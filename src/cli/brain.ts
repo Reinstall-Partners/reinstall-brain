@@ -17,7 +17,10 @@ import {
 } from '../core/ops.js';
 import { parseArgs, preflight } from './args.js';
 
-const HELP = `reinstall-brain ${VERSION}: a git-native record store for agents and humans.
+const HELP = `reinstall-brain ${VERSION}: context and project management for coding agents, as plain markdown in git.
+
+A brain is a repo's brain/ folder: its goals, plans, tasks, decisions and questions, one file each, and the
+order of its work. Agents read it at the start of every session and write to it as they work.
 
 Usage: reinstall-brain <command> [options]     (add --json to any read command for machine output)
 

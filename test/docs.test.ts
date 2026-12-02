@@ -104,6 +104,26 @@ describe('docs match the code', () => {
     }
   });
 
+  it('nothing calls the project a store of records: it is context and project management', () => {
+    // The old tagline, built here so this file does not contain it.
+    const old = new RegExp(['record', 'store'].join('[ -]'), 'i');
+    const skip = new Set(['node_modules', 'dist', '.git', '.local', 'bin', 'shim']);
+    const bad: string[] = [];
+    const scan = (rel: string) => {
+      for (const e of readdirSync(path.join(ROOT, rel), { withFileTypes: true })) {
+        if (skip.has(e.name)) continue;
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) scan(r);
+        else if (/\.(md|ts|mjs|json|ya?ml)$/.test(e.name) && e.name !== 'package-lock.json' && old.test(read(r))) bad.push(r);
+      }
+    };
+    scan('');
+    expect(bad).toEqual([]);
+    for (const f of ['README.md', 'package.json', 'src/cli/brain.ts']) {
+      expect(read(f).toLowerCase(), f).toContain('context and project management');
+    }
+  });
+
   it('relative links resolve', () => {
     const bad: string[] = [];
     for (const f of DOCS) {

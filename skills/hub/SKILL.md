@@ -1,6 +1,6 @@
 ---
 name: hub
-description: Work with a hub (Reinstall Brain), the one place that sees every spoke project's brain and holds the owner's ranking of what matters. Sets a hub up, connects repos, and prioritizes across all projects in short rounds of choices, then plans the day. Use in a hub folder, or when the user asks to set up a hub, connect a repo, or prioritize across projects.
+description: Work with a hub (Reinstall Brain), the layer above the owner's repos: the one place that sees every spoke project's brain and holds the owner's ranking of what matters. Sets a hub up, connects repos, and prioritizes across all projects in short rounds of choices, then plans the day. Use in a hub folder, or when the user asks to set up a hub, connect a repo, or prioritize across projects.
 argument-hint: "[setup|goals|prioritize|today|connect <repo>|status|sync]"
 ---
 
@@ -113,7 +113,7 @@ confirmed), **Prioritize** (recommended when old tasks pile up), **Plan today**,
    reinstall-hub init <folder> [--name <name>]
    ```
    It creates the brain (or adopts the one there), marks it a hub, writes `brain/HUB.md` and
-   `brain/priorities.md`, wires the `/hub` and `/brain` skills and the session hook, and registers the
+   `brain/priorities.md`, wires the `/hub`, `/next` and `/brain` skills and the session hook, and registers the
    hub on this machine. If it is the first hub, it becomes the default.
 3. **Find the projects.** They live in the dev folder: the one folder this machine keeps its project
    repos in, side by side (`reinstall-hub dev` prints it; default `~/dev`). If it says `(default…)`,

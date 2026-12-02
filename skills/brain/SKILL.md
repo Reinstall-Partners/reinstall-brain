@@ -1,6 +1,6 @@
 ---
 name: brain
-description: Read, write and search this repo's brain (Reinstall Brain): decisions, tasks, questions, insights, notes and milestones as markdown records. Also sets a brain up in a repo. The everyday interface for project knowledge and task tracking.
+description: Read, write and search this repo's brain (Reinstall Brain), the project's context and its work kept in the repo: goals, tasks, decisions, questions, insights, notes and milestones as markdown records. Also sets a brain up in a repo. The everyday interface for what the project has decided, what is open and what the work is for.
 argument-hint: "[setup|update|audit|goals|add <type>|done [id]|search <words>|show <id>|resolve <id>|supersede <old> [new]|depends <id> <on>|tag <id> <tags>|lint]"
 ---
 
@@ -97,7 +97,7 @@ Run when the repo has no `brain/`, the CLI is missing, or the session said the w
    (Any folder works for the clone; `setup.mjs` points `~/.reinstall-brain` at it.) Until it is
    installed, work from the files as `brain/README.md` says.
 2. **The brain.** `reinstall-brain init` creates `brain/` (never overwriting anything) and wires this
-   repo: the `/brain` skill, a session hook that loads the brain's context, and a short guide block in
+   repo: the `/brain` and `/next` skills, a session hook that loads the brain's context, and a short guide block in
    `CLAUDE.md` and `AGENTS.md`. On a brain that already exists it only repairs the wiring
    (`reinstall-brain wire` does that alone).
 3. **A hub.** If the user keeps one, offer to connect this repo to it:
