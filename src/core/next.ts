@@ -350,7 +350,8 @@ export function candidates(scope: Brain, db: Db, opts: { activity?: Activity[] }
     if (!p.tasks.length && doc.phases.some((ph) => !ph.done)) differs.push('the plan has open phases and no tasks');
 
     const openPhases = doc.phases.filter((ph) => !ph.done && !(ph.items.length > 0 && ph.items.every((i) => i.done)));
-    const first = openPhases[0] ?? null;
+    // The plan's own banner wins: an open phase it sits in is where the work resumes, even past an earlier open one.
+    const first = openPhases.find((ph) => doc.banner && ph.num === doc.banner.phase) ?? openPhases[0] ?? null;
     const anyTask = p.tasks[0] ?? null;
     const t = first ? phaseTask(first.num) ?? null : null;
     const last = Math.max(lastFor(p.brain, 'plan', p.path) ?? 0, ...p.tasks.map((x) => lastFor(String(x.brain), 'record', String(x.id)) ?? 0));

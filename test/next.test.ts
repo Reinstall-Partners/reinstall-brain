@@ -305,3 +305,17 @@ describe('loop mode', () => {
     expect(skill).toMatch(/Plain `\/next` never becomes a loop/);
   });
 });
+
+describe('a banner past the first open phase', () => {
+  it('resumes where the banner is, ahead of an earlier open phase', async () => {
+    const dir = repo('acme');
+    const file = 'brain/plans/001_2026-01-01_x.md';
+    await addPlan(dir, file, 'X', [
+      { num: 1, title: 'Docs', items: [[false, 'Readme']] },
+      { num: 2, title: 'Use it', items: [[false, 'Try it'], [false, 'Tally']], banner: 'Tally' },
+    ]);
+    commit(dir, 'plan', 3600);
+    const r = await run(dir);
+    expect(r.pick?.plan).toMatchObject({ phase: '2', item: 'Tally' });
+  });
+});
