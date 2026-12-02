@@ -27,11 +27,12 @@ export interface BrainConfig {
   format: number;
   name: string;
   title?: string;
-  /** true for a hub: a brain that connects other brains (also implied by a non-empty connects:). */
+  /** true for a hub: a brain that connects other brains (also implied by a non-empty spokes: list). */
   hub: boolean;
   scopes: string[];
   types: TypeDef[];
-  connects: Connection[];
+  /** The spokes: the brains a hub connects, in project order. Read from `spokes:`, or the older `connects:`. */
+  spokes: Connection[];
 }
 
 export interface Brain {
@@ -80,13 +81,14 @@ export function locateBrain(cwd: string = process.cwd()): string | undefined {
 
 export function loadConfig(brainDir: string): BrainConfig {
   const raw = (parse(readFileSync(path.join(brainDir, 'brain.yaml'), 'utf8')) ?? {}) as Record<string, any>;
+  const spokes = spokeList(raw);
   const format = Number(raw.format ?? FORMAT);
   if (!raw.name) throw new Error(`brain.yaml in ${brainDir} has no name`);
   return {
     format,
     name: String(raw.name),
     title: raw.title ? String(raw.title) : undefined,
-    hub: raw.hub === true || (Array.isArray(raw.connects) && raw.connects.length > 0),
+    hub: raw.hub === true || (Array.isArray(spokes) && spokes.length > 0),
     scopes: Array.isArray(raw.scopes) ? raw.scopes.map(String) : [],
     types: Array.isArray(raw.types)
       ? raw.types.map((t: any) => ({
@@ -97,10 +99,18 @@ export function loadConfig(brainDir: string): BrainConfig {
           schema: t.schema === 'loose' ? 'loose' : 'record',
         }))
       : [],
-    connects: Array.isArray(raw.connects)
-      ? raw.connects.map((c: any) => ({ name: String(c.name), path: c.path ? String(c.path) : undefined, remote: c.remote ? String(c.remote) : undefined }))
+    spokes: Array.isArray(spokes)
+      ? spokes.map((c: any) => ({ name: String(c.name), path: c.path ? String(c.path) : undefined, remote: c.remote ? String(c.remote) : undefined }))
       : [],
   };
+}
+
+/** The key that holds a hub's spokes: `spokes:`, or `connects:` in a hub written before the rename. */
+export const SPOKE_KEYS = ['spokes', 'connects'] as const;
+
+/** The spoke list from a parsed brain.yaml: `spokes:` when present, else the older `connects:`. */
+export function spokeList(raw: Record<string, any>): unknown {
+  return raw.spokes ?? raw.connects;
 }
 
 export function expandHome(p: string): string {

@@ -142,7 +142,7 @@ export function hubsConnecting(root: string): string[] {
     if (!hr) continue;
     try {
       const hub = openBrain(hr);
-      if (hub.config.connects.some((c) => c.path && realOr(connectPath(hub, c.path)) === me)) out.push(h.name);
+      if (hub.config.spokes.some((c) => c.path && realOr(connectPath(hub, c.path)) === me)) out.push(h.name);
     } catch {}
   }
   return out;
@@ -241,6 +241,11 @@ export function saveHub(p: string): string {
 
 // ---- creating a hub and connecting repos ----
 
+/** The key this hub's brain.yaml keeps its spokes under: `spokes`, or `connects` in an older file. */
+function spokeKey(doc: Document): 'spokes' | 'connects' {
+  return doc.has('spokes') ? 'spokes' : 'connects';
+}
+
 function editYaml(brain: Brain, fn: (doc: Document) => void): void {
   const file = path.join(brain.dir, 'brain.yaml');
   const doc = parseDocument(readFileSync(file, 'utf8'));
@@ -327,10 +332,10 @@ export function connectRepo(hub: Brain, repo: string, opts: { name?: string } = 
   }
   const brain = openBrain(root);
   if (realOr(root) === realOr(hub.root)) throw new Error('a hub cannot connect itself: its own brain is always included');
-  const existing = hub.config.connects.find((c) => c.path && realOr(connectPath(hub, c.path)) === realOr(root));
+  const existing = hub.config.spokes.find((c) => c.path && realOr(connectPath(hub, c.path)) === realOr(root));
   let name = existing?.name ?? opts.name ?? brain.config.name;
   if (!existing) {
-    const taken = new Set(hub.config.connects.map((c) => c.name).concat(hub.config.name));
+    const taken = new Set(hub.config.spokes.map((c) => c.name).concat(hub.config.name));
     if (taken.has(name)) {
       if (opts.name) throw new Error(`${name} is already a name in this hub: pass a different --name`);
       let i = 2;
@@ -338,8 +343,9 @@ export function connectRepo(hub: Brain, repo: string, opts: { name?: string } = 
       name = `${name}-${i}`;
     }
     editYaml(hub, (doc) => {
-      if (!doc.has('connects')) doc.set('connects', doc.createNode([]));
-      const seq = doc.get('connects') as any;
+      const k = spokeKey(doc);
+      if (!doc.has(k)) doc.set(k, doc.createNode([]));
+      const seq = doc.get(k) as any;
       seq.add(doc.createNode({ name, path: tildePath(root) }));
     });
   }
@@ -349,9 +355,9 @@ export function connectRepo(hub: Brain, repo: string, opts: { name?: string } = 
 
 /** Remove a brain from the hub's connects:. Its own wiring stays: it may belong to another hub. */
 export function disconnectRepo(hub: Brain, name: string): boolean {
-  if (!hub.config.connects.some((c) => c.name === name)) return false;
+  if (!hub.config.spokes.some((c) => c.name === name)) return false;
   editYaml(hub, (doc) => {
-    const seq = doc.get('connects') as any;
+    const seq = doc.get(spokeKey(doc)) as any;
     const i = seq.items.findIndex((it: any) => it.get && it.get('name') === name);
     if (i >= 0) seq.delete(i);
   });
@@ -366,7 +372,7 @@ export interface SyncResult {
 /** Re-wire a hub and every connected repo that is on this machine. */
 export function syncHub(hub: Brain): SyncResult {
   const lines: SyncResult['lines'] = [{ where: hub.config.name, wired: wire(hub.root, 'hub') }];
-  for (const c of hub.config.connects) {
+  for (const c of hub.config.spokes) {
     const root = c.path ? locateBrain(connectPath(hub, c.path)) : undefined;
     if (!root) {
       lines.push({ where: c.name, wired: [], error: c.path ? `not on this machine (${c.path})` : 'no local path' });
@@ -417,7 +423,7 @@ export async function indexHub(hub: Brain, db: Db): Promise<HubIndexResult> {
     db.exec('DELETE FROM items; DELETE FROM brains;');
     const ins = db.prepare('INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     const insB = db.prepare('INSERT OR REPLACE INTO brains VALUES (?,?,?,?,?)');
-    const sources = [{ name: hub.config.name, path: hub.root }, ...hub.config.connects];
+    const sources = [{ name: hub.config.name, path: hub.root }, ...hub.config.spokes];
     for (const [ord, c] of sources.entries()) {
       const root = c.path ? locateBrain(connectPath(hub, c.path)) : undefined;
       if (!root || !existsSync(path.join(root, 'brain', 'brain.yaml'))) {
@@ -777,13 +783,13 @@ function derivedOrder(hub: Brain, db: Db, gm: GoalMap): Record<string, unknown>[
   const goalRank = new Map(readPrioritiesFile(hub).goals.map((k, i) => [k, i]));
   const NONE = Number.MAX_SAFE_INTEGER;
   // Project rank from the live connects: list (the index may predate a reorder).
-  const projectRank = new Map<string, number>(hub.config.connects.map((c, i) => [c.name, i] as [string, number]));
+  const projectRank = new Map<string, number>(hub.config.spokes.map((c, i) => [c.name, i] as [string, number]));
   const rankOfProject = (r: Record<string, unknown>): number => {
     if (r.brain !== hub.config.name) return projectRank.get(String(r.brain)) ?? NONE;
     // The hub's own tasks rank as the project they are for, so reordering projects moves them too.
     const scope = typeof r.plan === 'string' ? /^brain\/plans\/([^/]+)\//.exec(r.plan)?.[1] : undefined;
     const p = [r.project as string | undefined, scope].find((n) => n && projectRank.has(n));
-    return p ? projectRank.get(p)! : hub.config.connects.length;
+    return p ? projectRank.get(p)! : hub.config.spokes.length;
   };
   const rankOf = (r: Record<string, unknown>): number => {
     const g = gm.resolve(String(r.key), String(r.brain), (r.serves as string) ?? null);
@@ -991,7 +997,7 @@ export function projects(hub: Brain, db: Db): ProjectItem[] {
   const pins = new Set(readPriorities(hub));
   const count = db.prepare("SELECT key FROM items WHERE brain = ? AND type = 'task' AND status IN ('active','blocked')");
   const err = db.prepare('SELECT error FROM brains WHERE name = ?');
-  return hub.config.connects.map((c, i) => {
+  return hub.config.spokes.map((c, i) => {
     const keys = count.all(c.name).map((r) => String(r.key));
     return { name: c.name, rank: i + 1, path: c.path ?? null, open_tasks: keys.length, pins: keys.filter((k) => pins.has(k)).length, error: (err.get(c.name)?.error as string) ?? null };
   });
@@ -999,18 +1005,18 @@ export function projects(hub: Brain, db: Db): ProjectItem[] {
 
 /** Move a project in connects: (its rank). Returns its new rank and the pins that still go ahead of the derived order. */
 export function placeProject(hub: Brain, db: Db, name: string, pos: Position): { rank: number; pins: string[] } {
-  const names = hub.config.connects.map((c) => c.name);
+  const names = hub.config.spokes.map((c) => c.name);
   if (!names.includes(name)) throw new Error(`no project "${name}" in this hub (see reinstall-hub projects)`);
   const others = names.filter((n) => n !== name);
   const i = positionIndex(others, pos);
   others.splice(i, 0, name);
   editYaml(hub, (doc) => {
-    const seq = doc.get('connects') as any;
+    const seq = doc.get(spokeKey(doc)) as any;
     const items = [...seq.items];
     const byName = new Map(items.map((n: any) => [n.get('name'), n]));
     seq.items = others.map((n) => byName.get(n));
   });
-  hub.config.connects = others.map((n) => hub.config.connects.find((c) => c.name === n)!);
+  hub.config.spokes = others.map((n) => hub.config.spokes.find((c) => c.name === n)!);
   return { rank: i + 1, pins: readPriorities(hub) };
 }
 

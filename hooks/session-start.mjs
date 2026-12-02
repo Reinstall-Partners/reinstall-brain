@@ -78,7 +78,7 @@ if (!where) {
 }
 const root = where.root;
 const yaml = fs.readFileSync(path.join(root, 'brain', 'brain.yaml'), 'utf8');
-const isHub = /^hub:\s*true\s*$/m.test(yaml) || /^connects:\s*\n\s+-/m.test(yaml);
+const isHub = /^hub:\s*true\s*$/m.test(yaml) || /^(?:spokes|connects):\s*\n\s+-/m.test(yaml);
 
 // ---- upkeep ----
 await (async () => { try { await (async () => {

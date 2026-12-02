@@ -132,7 +132,7 @@ describe('hubs', () => {
     expect(existsSync(path.join(b, '.claude', 'skills', 'hub'))).toBe(false);
 
     hub = openBrain(hub.root);
-    expect(hub.config.connects.map((c) => c.name)).toEqual(['alpha', 'beta']);
+    expect(hub.config.spokes.map((c) => c.name)).toEqual(['alpha', 'beta']);
     expect(connectRepo(hub, a).already).toBe(true);
 
     const db = await openHubDb(hub);
@@ -143,7 +143,7 @@ describe('hubs', () => {
     db.close();
 
     expect(disconnectRepo(hub, 'beta')).toBe(true);
-    expect(openBrain(hub.root).config.connects.map((c) => c.name)).toEqual(['alpha']);
+    expect(openBrain(hub.root).config.spokes.map((c) => c.name)).toEqual(['alpha']);
     expect(syncHub(openBrain(hub.root)).lines.every((l) => !l.error)).toBe(true);
   });
 
@@ -160,6 +160,31 @@ describe('hubs', () => {
     expect(existsSync(path.join(hubDir, 'brain', 'brain.yaml'))).toBe(true);
   });
 
+  it('reads spokes: and the older connects: alike, and edits whichever the file has', async () => {
+    const hubDir = path.join(base, 'spoke-keys');
+    initHub(hubDir);
+    const yml = path.join(hubDir, 'brain', 'brain.yaml');
+    const a = repo('kappa');
+    initBrain(a, 'kappa');
+    const b = repo('lambda');
+    initBrain(b, 'lambda');
+    for (const key of ['spokes', 'connects']) {
+      writeFileSync(yml, readFileSync(yml, 'utf8').replace(/^(spokes|connects):[\s\S]*$/m, `${key}:\n  - name: kappa\n    path: ${a}\n`));
+      let hub = openBrain(hubDir);
+      expect(hub.config.hub).toBe(true);
+      expect(hub.config.spokes.map((c) => c.name)).toEqual(['kappa']);
+      connectRepo(hub, b);
+      hub = openBrain(hubDir);
+      expect(hub.config.spokes.map((c) => c.name)).toEqual(['kappa', 'lambda']);
+      expect(readFileSync(yml, 'utf8')).toMatch(new RegExp(`^${key}:`, 'm'));
+      expect(disconnectRepo(hub, 'kappa')).toBe(true);
+      expect(openBrain(hubDir).config.spokes.map((c) => c.name)).toEqual(['lambda']);
+    }
+    // A brain.yaml with no hub: line is still a hub when it lists spokes.
+    writeFileSync(yml, `format: 1\nname: spoke-keys\nspokes:\n  - name: kappa\n    path: ${a}\n`);
+    expect(openBrain(hubDir).config.hub).toBe(true);
+  });
+
   it('resolves a relative connects path from the hub folder', async () => {
     const hubDir = path.join(base, 'demo', 'acme-hub');
     initHub(hubDir);
@@ -171,7 +196,7 @@ describe('hubs', () => {
     o.db.close();
     const yml = path.join(hubDir, 'brain', 'brain.yaml');
     writeFileSync(yml, readFileSync(yml, 'utf8').replace(/^connects:.*$/m, 'connects:\n  - name: widgets\n    path: ../widgets'));
-    expect(openBrain(hubDir).config.connects.map((c) => c.path)).toEqual(['../widgets']);
+    expect(openBrain(hubDir).config.spokes.map((c) => c.path)).toEqual(['../widgets']);
     const db = await openHubDb(openBrain(hubDir));
     await indexHub(openBrain(hubDir), db);
     expect(inbox(openBrain(hubDir), db).map((i) => i.title)).toContain('Widget task');
@@ -211,7 +236,7 @@ describe('hubs', () => {
     const yaml = readFileSync(path.join(dir, 'brain', 'brain.yaml'), 'utf8');
     expect(yaml).toContain('# my note');
     expect(yaml).toMatch(/^hub: true$/m);
-    expect(r.hub.config.connects.map((c) => c.name)).toEqual(['alpha']);
+    expect(r.hub.config.spokes.map((c) => c.name)).toEqual(['alpha']);
   });
 
   it('ships the skills it wires', () => {
