@@ -1,10 +1,10 @@
 ---
 name: brain
-description: Read, write and search this repo's brain (Reinstall Brain), the project's context and its work kept in the repo: goals, tasks, decisions, questions, insights, notes and milestones as markdown records. Also sets a brain up in a repo. The everyday interface for what the project has decided, what is open and what the work is for.
+description: Read, write and search this repo's brain (reinstall-brain), the project's context and its work kept in the repo: goals, tasks, decisions, questions, insights, notes and milestones as markdown records. Also sets a brain up in a repo. The everyday interface for what the project has decided, what is open and what the work is for.
 argument-hint: "[setup|update|audit|goals|add <type>|done [id]|search <words>|show <id>|resolve <id>|supersede <old> [new]|depends <id> <on>|tag <id> <tags>|lint]"
 ---
 
-**When Reinstall Brain itself gets in your way** (a flag that doesn't exist, confusing output, a wrong
+**When this framework itself gets in your way** (a flag that doesn't exist, confusing output, a wrong
 assumption in this guide), tell the user in one line and offer to report it:
 `reinstall-brain feedback "<what happened>" --kind bug|nit|idea --body "<detail>" --command "<what you ran>"`.
 It shows the issue first; show it to the user and add `--yes` once they agree. The repository is public:

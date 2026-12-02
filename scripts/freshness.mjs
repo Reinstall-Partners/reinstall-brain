@@ -121,8 +121,8 @@ export function freshness() {
 /** One line per problem, for people: empty when all is well. */
 export function staleLines(f = freshness()) {
   const out = [];
-  if (!f.built) out.push('Reinstall Brain\'s source changed since it was built (a pull without a rebuild): run `reinstall-brain update`.');
-  if (f.behind) out.push(`Reinstall Brain is ${f.behind} commit${f.behind === 1 ? '' : 's'} behind ${f.upstream}: run \`reinstall-brain update\`.`);
+  if (!f.built) out.push('reinstall-brain\'s source changed since it was built (a pull without a rebuild): run `reinstall-brain update`.');
+  if (f.behind) out.push(`reinstall-brain is ${f.behind} commit${f.behind === 1 ? '' : 's'} behind ${f.upstream}: run \`reinstall-brain update\`.`);
   for (const c of f.copies) out.push(`Another reinstall-brain on PATH runs a different copy (${c}): remove it, or re-run setup.mjs in the clone you use.`);
   return out;
 }

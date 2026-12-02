@@ -106,7 +106,8 @@ describe('docs match the code', () => {
 
   it('nothing calls the project a store of records: it is context and project management', () => {
     // The old tagline, built here so this file does not contain it.
-    const old = new RegExp(['record', 'store'].join('[ -]'), 'i');
+    // Neither does anything use the two-word product name: it is this framework, or the repo's name.
+    const old = new RegExp(`${['record', 'store'].join('[ -]')}|${['Reinstall', 'Brain'].join(' ')}`, 'i');
     const skip = new Set(['node_modules', 'dist', '.git', '.local', 'bin', 'shim']);
     const bad: string[] = [];
     const scan = (rel: string) => {

@@ -1,6 +1,6 @@
 ---
 name: hub
-description: Work with a hub (Reinstall Brain), the layer above the owner's repos: the one place that sees every spoke project's brain and holds the owner's ranking of what matters. Sets a hub up, connects repos, and prioritizes across all projects in short rounds of choices, then plans the day. Use in a hub folder, or when the user asks to set up a hub, connect a repo, or prioritize across projects.
+description: Work with a hub (reinstall-brain), the layer above the owner's repos: the one place that sees every spoke project's brain and holds the owner's ranking of what matters. Sets a hub up, connects repos, and prioritizes across all projects in short rounds of choices, then plans the day. Use in a hub folder, or when the user asks to set up a hub, connect a repo, or prioritize across projects.
 argument-hint: "[setup|goals|prioritize|today|connect <repo>|status|sync]"
 ---
 

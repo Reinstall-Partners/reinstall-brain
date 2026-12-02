@@ -73,4 +73,4 @@ under `types:` in `brain.yaml`.
 - Records hold no rankings or priorities. This brain's own order, if it keeps one, is in
   `brain/priorities.md` (ranked goals, pinned tasks, by bare id); a hub's order is in the hub.
 
-The full format is in the Reinstall Brain spec: https://github.com/Reinstall-Partners/reinstall-brain/blob/main/docs/brain-spec.md
+The full format is in the spec: https://github.com/Reinstall-Partners/reinstall-brain/blob/main/docs/brain-spec.md

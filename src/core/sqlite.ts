@@ -1,4 +1,4 @@
-// One SQLite interface over the two runtimes Reinstall Brain ships on:
+// One SQLite interface over the two runtimes this ships on:
 // Node's built-in node:sqlite (npm installs) and Bun's built-in bun:sqlite (compiled binaries).
 // Both bundle SQLite with FTS5, so there are no native modules to install on any OS.
 

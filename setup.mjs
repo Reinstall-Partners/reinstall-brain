@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Reinstall Brain: set up this machine from a git clone. Run once per machine, and again after
+// reinstall-brain: set up this machine from a git clone. Run once per machine, and again after
 // moving the clone.
 //
 //   git clone https://github.com/Reinstall-Partners/reinstall-brain ~/dev/reinstall-brain
@@ -48,12 +48,12 @@ const run = (cmd, a, opts = {}) => {
   return execFileSync(cmd, a, { cwd: HERE, stdio: 'inherit', shell: IS_WIN, ...opts });
 };
 
-say(`Reinstall Brain setup${dryRun ? ' (dry run: nothing will be changed)' : ''}\n`);
+say(`reinstall-brain setup${dryRun ? ' (dry run: nothing will be changed)' : ''}\n`);
 
 // 1. Node.
 const [maj, min] = process.versions.node.split('.').map(Number);
 if (maj < 22 || (maj === 22 && min < 13)) {
-  console.error(`Node ${process.versions.node} is too old: Reinstall Brain needs Node 22.13 or newer (for its built-in SQLite).`);
+  console.error(`Node ${process.versions.node} is too old: reinstall-brain needs Node 22.13 or newer (for its built-in SQLite).`);
   process.exit(1);
 }
 say(`[ok] Node ${process.versions.node}`);
@@ -140,7 +140,7 @@ if (!args.includes('--no-codex') && fs.existsSync(CODEX)) {
     cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (e) {
     if (fs.existsSync(file)) {
-      say(`[skip] ~/.codex/hooks.json is not valid JSON; add the Reinstall Brain hook by hand (see README, Agents)`);
+      say(`[skip] ~/.codex/hooks.json is not valid JSON; add the reinstall-brain hook by hand (see README, Agents)`);
       cfg = null;
     }
   }

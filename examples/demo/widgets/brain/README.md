@@ -72,4 +72,4 @@ under `types:` in `brain.yaml`.
 - When you write as an agent on someone's behalf, set `author: <agent> (for <person>)`.
 - This brain holds no rankings or priorities. Those live in a hub.
 
-The full format is in the Reinstall Brain spec: https://github.com/Reinstall-Partners/reinstall-brain/blob/main/docs/brain-spec.md
+The full format is in the spec: https://github.com/Reinstall-Partners/reinstall-brain/blob/main/docs/brain-spec.md

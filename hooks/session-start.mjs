@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Reinstall Brain's SessionStart hook: loads what a new agent session needs about this folder's brain,
+// The SessionStart hook: loads what a new agent session needs about this folder's brain,
 // as additionalContext. Wired into .claude/settings.json by `reinstall-brain init|wire` and
 // `reinstall-hub init|connect|sync`, and into Codex's ~/.codex/hooks.json by setup.mjs (with --agent codex).
 // `reinstall-brain context` runs it with --text for agents that have no session hook.
@@ -62,7 +62,7 @@ function git(args, dir) {
 }
 
 if (!fs.existsSync(BRAIN_CLI)) {
-  emit(`⚠️ Reinstall Brain is wired here but not built at ${PKG}. Tell the user, in one line: run \`node ${path.join(PKG, 'setup.mjs')}\`.`);
+  emit(`⚠️ reinstall-brain is wired here but not built at ${PKG}. Tell the user, in one line: run \`node ${path.join(PKG, 'setup.mjs')}\`.`);
   process.exit(0);
 }
 
@@ -93,7 +93,7 @@ await (async () => { try { await (async () => {
 guard('wiring', () => {
   const want = isHub ? ['brain', 'next', 'hub'] : ['brain', 'next'];
   const missing = want.filter((n) => ['.claude', '.agents'].some((d) => !fs.existsSync(path.join(root, d, 'skills', n, 'SKILL.md'))));
-  if (missing.length) notice(`🔌 This ${isHub ? 'hub' : 'repo'} is missing Reinstall Brain's ${missing.map((m) => `/${m}`).join(' and ')} skill. Fix it with \`${isHub ? 'reinstall-hub sync' : 'reinstall-brain wire'}\` (offer to run it).`);
+  if (missing.length) notice(`🔌 This ${isHub ? 'hub' : 'repo'} is missing the ${missing.map((m) => `/${m}`).join(' and ')} skill. Fix it with \`${isHub ? 'reinstall-hub sync' : 'reinstall-brain wire'}\` (offer to run it).`);
 });
 
 // ---- the brain ----

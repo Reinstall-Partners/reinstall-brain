@@ -153,7 +153,7 @@ function upsertBlock(text: string, begin: string, end: string, body: string): st
 
 function guideBlock(role: Role): string {
   const lines = [
-    'This repository keeps its project memory in `brain/` (Reinstall Brain): decisions, tasks, questions, insights',
+    'This repository keeps its project memory in `brain/` (reinstall-brain): decisions, tasks, questions, insights',
     'and notes, one markdown file per record. Read `brain/README.md` before reading or writing records. With the',
     '`reinstall-brain` CLI, prefer it (`reinstall-brain list|search|show|new|set|done`); without it, edit the files',
     'as the guide says. In messages to a person, name a record by a link to its file, never by its bare id.',
