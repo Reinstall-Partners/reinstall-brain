@@ -23,6 +23,9 @@ In a repo it never looks at a hub; in a hub, `key` starts with the spoke's name.
 
 ## 2. Say one thing
 
+Your whole reply is the line (or two) below, as plain text: no preface ("Not confident, so…", "Per the
+skill…"), no code block, no summary of what `next` returned. The examples are fenced here only to mark them.
+
 **Not confident** (`confident: false`, or no pick): ask exactly this, and nothing more:
 
 ```confirm
