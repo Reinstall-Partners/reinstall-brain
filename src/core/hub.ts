@@ -416,7 +416,8 @@ DROP TABLE IF EXISTS items;
 CREATE TABLE items (
   key TEXT PRIMARY KEY, brain TEXT NOT NULL, ord INTEGER NOT NULL, id TEXT NOT NULL, type TEXT, title TEXT,
   status TEXT, created TEXT, due TEXT, assignee TEXT, tags TEXT, file TEXT, serves TEXT, covers TEXT,
-  measure TEXT, done_when TEXT, plan TEXT, plan_id TEXT, plan_brain TEXT, managed_by TEXT, ranking TEXT, project TEXT
+  measure TEXT, done_when TEXT, plan TEXT, plan_id TEXT, plan_brain TEXT, managed_by TEXT, ranking TEXT, project TEXT,
+  left_off TEXT, blocked_by TEXT
 );
 CREATE TABLE IF NOT EXISTS brains (name TEXT PRIMARY KEY, ord INTEGER, root TEXT, records INTEGER, error TEXT);
 DROP TABLE IF EXISTS spoke_order;
@@ -445,7 +446,7 @@ export async function indexHub(hub: Brain, db: Db): Promise<HubIndexResult> {
   db.exec('BEGIN');
   try {
     db.exec('DELETE FROM items; DELETE FROM brains; DELETE FROM spoke_order;');
-    const ins = db.prepare('INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    const ins = db.prepare('INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     const insB = db.prepare('INSERT OR REPLACE INTO brains VALUES (?,?,?,?,?)');
     const insO = db.prepare('INSERT INTO spoke_order VALUES (?,?,?,?)');
     const sources = [{ name: hub.config.name, path: hub.root }, ...hub.config.spokes];
@@ -458,10 +459,10 @@ export async function indexHub(hub: Brain, db: Db): Promise<HubIndexResult> {
         continue;
       }
       const opened = await openFresh(openBrain(root));
-      const rows = opened.db.prepare("SELECT id, type, title, status, created, due, assignee, tags, path, json_extract(fields, '$.serves') AS serves, json_extract(fields, '$.covers') AS covers, json_extract(fields, '$.measure') AS measure, json_extract(fields, '$.done_when') AS done_when, json_extract(meta, '$.plan_path') AS plan, json_extract(meta, '$.plan_id') AS plan_id, json_extract(meta, '$.plan_brain') AS plan_brain, json_extract(fields, '$.managed_by') AS managed_by, json_extract(fields, '$.ranking') AS ranking, json_extract(fields, '$.project') AS project FROM records").all();
+      const rows = opened.db.prepare("SELECT id, type, title, status, created, due, assignee, tags, path, json_extract(fields, '$.serves') AS serves, json_extract(fields, '$.covers') AS covers, json_extract(fields, '$.measure') AS measure, json_extract(fields, '$.done_when') AS done_when, json_extract(meta, '$.plan_path') AS plan, json_extract(meta, '$.plan_id') AS plan_id, json_extract(meta, '$.plan_brain') AS plan_brain, json_extract(fields, '$.managed_by') AS managed_by, json_extract(fields, '$.ranking') AS ranking, json_extract(fields, '$.project') AS project, json_extract(fields, '$.left_off') AS left_off, json_extract(fields, '$.blocked_by') AS blocked_by FROM records").all();
       opened.db.close();
       for (const r of rows) {
-        ins.run(`${c.name}/${r.id}`, c.name, ord, String(r.id), r.type, r.title, r.status, r.created, r.due ?? null, r.assignee ?? null, r.tags ?? '[]', path.join(root, 'brain', String(r.path)), r.serves ?? null, r.covers ?? null, r.measure ?? null, r.done_when ?? null, r.plan ?? null, r.plan_id == null ? null : String(r.plan_id), r.plan_brain ?? null, r.managed_by ?? null, r.ranking == null ? null : String(r.ranking), r.project ?? null);
+        ins.run(`${c.name}/${r.id}`, c.name, ord, String(r.id), r.type, r.title, r.status, r.created, r.due ?? null, r.assignee ?? null, r.tags ?? '[]', path.join(root, 'brain', String(r.path)), r.serves ?? null, r.covers ?? null, r.measure ?? null, r.done_when ?? null, r.plan ?? null, r.plan_id == null ? null : String(r.plan_id), r.plan_brain ?? null, r.managed_by ?? null, r.ranking == null ? null : String(r.ranking), r.project ?? null, r.left_off == null ? null : String(r.left_off), r.blocked_by ?? null);
       }
       result.brains.push({ name: c.name, root, records: rows.length });
       insB.run(c.name, ord, root, rows.length, null);
@@ -825,6 +826,26 @@ export function phaseNumber(title: string): number | null {
 
 /** Every open task in the derived order (no pins): see priorities(). */
 function derivedOrder(hub: Brain, db: Db, gm: GoalMap): Record<string, unknown>[] {
+  return derivedKeyed(hub, db, gm).map((x) => x.r);
+}
+
+/**
+ * Where each open task sits in the order, as a sort key: pins `[-1, pin index]`, every other task its
+ * derived key's first four parts (project rank, spoke pin, goal rank, spoke goal rank). Tasks with equal
+ * buckets are equally important to the owner; `next` orders work inside a bucket by what it needs.
+ */
+export function orderBuckets(hub: Brain, db: Db): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  const { ranked } = priorities(hub, db);
+  ranked.filter((r) => r.pinned).forEach((r, i) => out.set(r.key, [-1, i]));
+  for (const x of derivedKeyed(hub, db, goalMap(hub, db))) {
+    const k = String(x.r.key);
+    if (!out.has(k)) out.set(k, x.k.slice(0, 4) as number[]);
+  }
+  return out;
+}
+
+function derivedKeyed(hub: Brain, db: Db, gm: GoalMap): { r: Record<string, unknown>; k: (number | string)[] }[] {
   const rows = db.prepare("SELECT * FROM items WHERE type = 'task' AND status IN ('active','blocked')").all();
   const goalRank = new Map(readPrioritiesFile(hub).goals.map((k, i) => [k, i]));
   const NONE = Number.MAX_SAFE_INTEGER;
@@ -874,7 +895,7 @@ function derivedOrder(hub: Brain, db: Db, gm: GoalMap): Record<string, unknown>[
     for (let i = 0; i < a.k.length; i++) if (a.k[i] !== b.k[i]) return a.k[i] < b.k[i] ? -1 : 1;
     return 0;
   });
-  return keyed.map((x) => x.r);
+  return keyed;
 }
 
 // ---- pace: a goal's measure_cmd, run and logged ----

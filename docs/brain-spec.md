@@ -122,6 +122,7 @@ At the hub layer, a record is named `<brain name>/<id>`, for example `web-app/7f
 | `blocked_by` | no | list of ids | Records that must be done first (tasks) |
 | `due` | no | ISO 8601 date | When it is due (tasks, milestones) |
 | `completed` | no | ISO 8601 date-time | When `status` became `done` |
+| `left_off` | no | string | One line on where open work stopped ("left off here"), replaced each time; `done` clears it (tasks) |
 | `importance` | no | integer 0–10 | How much it matters, for notes and insights. Not a rank |
 | `done_when` | no | string | When a goal counts as reached (goals) |
 | `measure` | no | string | How to read a goal's progress: a command, a query or a count (goals) |
@@ -141,7 +142,7 @@ put tool-specific data under `meta.<tool>`.
 
 `id`, `type`, `title`, `status`, `created`, `scope`, `tags`, `assignee`, `author`, `delegate`,
 `updated`, `parent`, `serves`, `supersedes`, `superseded_by`, `blocked_by`, `due`, `completed`,
-`importance`, `done_when`, `measure`, `covers`, `measure_cmd`, `ranking`, `managed_by`, `project`,
+`left_off`, `importance`, `done_when`, `measure`, `covers`, `measure_cmd`, `ranking`, `managed_by`, `project`,
 `docs`, `legacy_id`, `meta`.
 
 The fields that change most (`status`, `scope`, `assignee`) are separated by fields that rarely
@@ -240,6 +241,24 @@ define what a plan says, only how tasks point at it, because a hub groups and or
 - The order keeps a plan's open phases together, in phase order, and the inbox shows each plan as one
   row (its next open phase). A whole plan can be pinned (see [Order](#order)).
 
+**Markers `next` reads.** `reinstall-brain next` reads plan files themselves, not only their tasks, because
+a plan is where a piece of work really stands. Every marker below is optional and read loosely, so a plan
+written by hand or by any tool still works:
+
+| Marker | What `next` takes from it |
+|---|---|
+| `## Phase N …` headings, `**Status:** done` | the first open phase (a phase with every item ticked counts as finished, and is reported as not marked done) |
+| `- [ ]` / `- [x]` items under a phase | the item to resume at, and how many are ticked; an item's name is its bold lead (`**Add the parser.**`) |
+| A line starting `RESUME WORK HERE` (also `> **RESUME WORK HERE:** …`) | the item it names, else the first item after it |
+| `## Open questions` entries whose `**Answer:**` is `_(open)_` | counted; they weigh little |
+| `## Review` items `- [ ] **N · <kind>** — …`, with `Holds: …` | counted; a `critical` item that holds the next item moves the pick past it |
+| `## Work ahead`, first line | the plan's own next step, shown with the plan |
+| `## Goal`, `**Done when:**` | the plan's finish line |
+
+Where the plan file and its tasks disagree (a phase the plan marks done whose task is open, a phase with
+open items whose task is done, an open phase with no task), `next` follows the plan and reports the
+difference.
+
 ## The index
 
 `brain/.local/index.db` is a SQLite database built from the files:
@@ -287,6 +306,20 @@ Every open task then takes its place, in this order:
 `reinstall-brain priorities` prints the order, `inbox` the same with each plan as one row,
 `place`/`unrank` pin and unpin, `place-goal`/`unrank-goal` rank goals, and `pace` reads each goal's
 progress. A hub runs the same commands across its spokes (`reinstall-hub priorities`, …).
+
+**Next.** `reinstall-brain next` turns the order into one answer to "what now?":
+
+1. with words, the best match among open tasks and plans;
+2. else the **thread**: the most recent commit (within 7 days) that touched a task or a plan file, when
+   that work still has an open next step and is not blocked;
+3. else the order: candidates by the owner's ranking (pins, project, goal), and inside one rank by what
+   the work needs: a phase in progress, then cleanup (loose items, a plan and its tasks that disagree),
+   then a phase not started. A plan with only open questions or review items left comes last.
+
+A plan's candidate is its next batch: the first open phase and the item to resume at. With the pick come
+`why`, the goal and its rank, the file, `left_off` when the task has one, and one deadline heads-up: the
+nearest open task or goal overdue or due within 3 days (an overdue one once a day). `confident` is false
+when there is no recent work and nothing ranked: then ask the owner what matters most.
 
 ## Hub
 

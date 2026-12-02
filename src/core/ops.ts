@@ -159,6 +159,8 @@ export function updateRecord(opened: Opened, ref: string, changes: Fields, appen
   // same record would conflict in git. Git history already records when a file changed.
   const now = nowIso();
   if (changes.status === 'done' && fields.completed === undefined) fields.completed = now;
+  // "Left off here" is for open work: finishing the task clears it.
+  if (changes.status === 'done') delete fields.left_off;
   let body = newBody ?? rec.body;
   if (appendLog) {
     const line = `- ${now.slice(0, 10)} ${appendLog}`;

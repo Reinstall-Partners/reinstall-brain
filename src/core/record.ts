@@ -18,7 +18,7 @@ export const STATUSES = ['active', 'blocked', 'done', 'dropped', 'superseded'] a
 /** Frontmatter order. status, assignee and updated are kept apart so concurrent edits merge. */
 export const FIELD_ORDER = [
   'id', 'type', 'title', 'status', 'created', 'scope', 'tags', 'assignee', 'author', 'delegate',
-  'updated', 'parent', 'serves', 'supersedes', 'superseded_by', 'blocked_by', 'due', 'completed', 'importance',
+  'updated', 'parent', 'serves', 'supersedes', 'superseded_by', 'blocked_by', 'due', 'completed', 'left_off', 'importance',
   'done_when', 'measure', 'covers', 'measure_cmd', 'ranking', 'managed_by', 'project', 'docs', 'legacy_id', 'meta',
 ] as const;
 

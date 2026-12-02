@@ -158,6 +158,8 @@ reinstall-hub place-goal <brain>/<id> --at 2
 reinstall-hub place <brain>/<id> --top     pin a task ahead of the order
 
 reinstall-brain goals                      this brain's goals (ranked first) and the tasks serving each
+reinstall-brain next                       what to work on now, and why (also reinstall-hub next, across repos)
+reinstall-brain set <id> left_off="…"      where you stopped on a task; next shows it, done clears it
 reinstall-brain priorities | inbox         this brain's open tasks in its own order (no hub needed)
 reinstall-brain place-goal <id> --top      rank a goal in this brain; place <id> pins a task; unrank undoes it
 reinstall-brain pace [--run]               each goal's progress

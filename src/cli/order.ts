@@ -5,17 +5,20 @@
 import type { Brain } from '../core/brain.js';
 import type { Db } from '../core/sqlite.js';
 import type { Args } from './args.js';
+import { next, type Candidate } from '../core/next.js';
 import {
   priorities, inbox, inboxByPlan, place, unrank, placeGoal, unrankGoal, pace, qualifyKey, type Position,
 } from '../core/hub.js';
 
-export const ORDER_COMMANDS = ['priorities', 'inbox', 'place', 'unrank', 'place-goal', 'unrank-goal', 'pace'] as const;
+export const ORDER_COMMANDS = ['next', 'priorities', 'inbox', 'place', 'unrank', 'place-goal', 'unrank-goal', 'pace'] as const;
 
 /** The help lines for the ordering commands, as a hub (`<brain/id>`) or a single brain (`<id>`) names records. */
 export function orderHelp(hub: boolean): string {
   const key = hub ? '<brain/id>' : '<id>';
   const plan = hub ? '<brain>/plan:<id|path>' : 'plan:<id|path>';
-  return `  priorities [--pins] [--limit N]  every open task in order, pins first (--pins: only the pins)
+  return `  next [words] [--alternatives N]   what to work on now, and why: the thread you were on, else the top of
+                                   the order (a plan's next batch, or a task); words pick the best match
+  priorities [--pins] [--limit N]  every open task in order, pins first (--pins: only the pins)
   inbox [--brain NAME] [--unserved] [--limit N] [--flat]   what is not pinned, in order: each plan is one row
                                    (its next open phase); --flat lists every task; --unserved: serving no goal
   place ${key} --top|--bottom|--at N|--above KEY|--below KEY   pin a task ahead of the derived order
@@ -63,6 +66,28 @@ export async function orderCommand(cmd: string, pos: string[], a: Args, scope: B
   const keyWord = scope.config.hub ? '<brain/id>' : '<id>';
   const pad = scope.config.hub ? 30 : 8;
   switch (cmd) {
+    case 'next': {
+      const n = Number(a.value('alternatives') ?? 0);
+      const r = next(scope, db, { words: pos, alternatives: Number.isFinite(n) ? n : 0 });
+      const line = (c: Candidate) => {
+        const where = c.plan?.item ? `, from "${c.plan.item}"` : '';
+        const count = c.plan?.total ? ` (${c.plan.done} of ${c.plan.total} done)` : '';
+        return `${c.title}${where}${count}: ${c.why}`;
+      };
+      out(r, () => {
+        if (!r.pick) console.log(pos.length ? `nothing open matches "${pos.join(' ')}"` : '(nothing open)');
+        else {
+          console.log(line(r.pick));
+          if (r.pick.left_off) console.log(`  left off: ${r.pick.left_off}`);
+          console.log(`  ${r.pick.file}`);
+          for (const d of r.pick.differs) console.log(`  differs: ${d}`);
+        }
+        if (r.flag) console.log(`heads-up: ${r.flag.title} ${r.flag.overdue ? 'was due' : 'is due'} ${r.flag.due}`);
+        if (!r.confident) console.log('(no recent work and nothing ranked: ask what is top priority right now)');
+        for (const c of r.alternatives) console.log(`  or: ${line(c)}`);
+      });
+      return 0;
+    }
     case 'priorities': {
       const r = priorities(scope, db, { prune: true });
       if (a.flag('pins')) r.ranked = r.ranked.filter((i) => i.pinned);
