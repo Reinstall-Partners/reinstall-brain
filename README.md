@@ -1,33 +1,40 @@
 # Reinstall Brain
 
-**Context and project management for coding agents: a brain in every repo, and a hub over all of them.**
+**Context and project management for agents: a brain in every repo, and a hub over all of them.**
 
-An agent harness (Claude Code, Codex, Cursor) gives your agent a repo, tools and a session. It does not
-give it the project: what was decided and why, what is open, what the work is for, where yesterday's
-session stopped. And nothing sits above your repos to say which of them matters most this week. Today
-you are that layer. You carry the context in your head and paste it back in every morning.
+The goal of agentic work should be getting context management down to such an exact science that a
+person can simply prompt "next" and the agent knows what to work on.
 
-Reinstall Brain is that layer, kept as plain markdown in git:
+That takes more than a capable model. An agent harness (Claude Code, Codex, Cursor) gives an agent a
+repo, tools and a session. It does not give it the project: what the work is ultimately for, what was
+decided and why, what is open, where the last session stopped. And nothing sits above the repos to say
+which of them matters most this week. Today a person is that layer, carrying the context in their head
+and pasting it back in at the start of every session.
+
+Reinstall Brain is that layer, kept as plain markdown in git, and a way for people and agents to work
+together on top of it:
 
 - **A brain in every repo.** `brain/` holds the project's context and its work: goals, plans, tasks,
   decisions, questions. Every session starts from it and writes back to it.
-- **An order in every brain.** You rank a project's goals; every open task takes its place from them.
-- **A hub over all of them.** One folder connects your repos' brains, its spokes. You rank your projects
-  and your goals once, and every task in every repo falls into one order.
-- **`/next`.** Type it in a repo or in the hub. Your agent says what to work on now, in one line, and
-  does it once you agree. `/next importer` picks the best match for what you name.
+- **An order in every brain.** A person ranks the project's goals; every open task takes its place from
+  them.
+- **A hub over all of them.** One folder connects the brains of many repos, its spokes. Projects and
+  goals are ranked once, and every task in every repo falls into one order.
+- **`/next`.** Typed in a repo or in the hub, it has the agent say what to work on now, in one line, and
+  do it once the person agrees. With an argument (`/next importer`) it picks the best match for what
+  was named.
 
 ```
-you     /next
+person  /next
 agent   In web-app: Plan 003 Phase 2, from the column mapping item. You stopped there yesterday. Go?
         Heads-up: the launch post is due Thursday.
-you     go
+person  go
 agent   (does the work, ticks the plan's items, records the decision it made, notes where it stopped)
         Done: a customer's column mapping is saved and reused. Phase 3, the error report, is next.
 ```
 
 ```
-            my-hub/   your project order · your goals · one order of work · /next across repos
+            a hub/    the project order · the goals · one order of work · /next across repos
                │
      ┌─────────┼──────────┐
      ▼         ▼          ▼
@@ -40,28 +47,38 @@ merges them, and the small CLI that makes it fast is optional.
 
 > Status: early. The format and commands may still change.
 
-## The loop you work in
+## How people and agents work together
 
-1. **You say what the work is for.** A goal is a record with a finish line (`done_when`), a measure and
-   a pace log. Tasks name the goal they serve.
-2. **You rank, briefly.** Projects in the hub, goals in the hub or in a repo. Those are short lists.
-   Every open task then takes its place on its own: by project, by goal, by plan phase, by due date.
-   Adding a task never means re-ranking a list by hand.
-3. **`/next` picks.** It reads the plan files, your order, and the last week of commits to the brain's
-   tasks and plans. If the latest of that work still has an open step, it picks that up where it
-   stopped. If not, it takes the top of your order. You get one line and a question, plus one more line
-   when something is overdue or due within three days. Say "something else" and it offers three
-   alternatives. In a brain with no recent work and nothing ranked it does not guess: it asks what is
-   top priority right now.
-4. **The work is written down as it happens.** The agent closes tasks, ticks plan items, records
-   decisions with their reasons, and leaves one line on the task saying where it stopped.
-5. **The next session starts there.** Tomorrow, another agent, another machine: the session hook loads
-   the brain's goals, open tasks, questions and decisions, and `/next` picks up the thread.
+The framework rests on a division of labour.
 
-`/next` is one piece of work, then it stops. **`/next loop`** keeps going: the agent proposes a scope and
-a stop condition the brain can check (a plan's open phases reach zero, a goal's measure reaches its
-finish line, the pinned list is empty), you agree once, and it works round after round until the
-condition is met or the next item is one only you can do.
+- **People own the goals and the order.** An agent cannot guide what is next if it does not know what
+  the person ultimately wants to accomplish, so goal setting carries the most weight. A goal is a
+  record with a finish line (`done_when`), a measure and a pace log, and tasks name the goal they serve.
+  People rank projects and goals, which are short lists; an agent may propose a ranking but places only
+  what was agreed.
+- **Agents carry the context.** An agent reads the brain at the start of every session and writes to it
+  as it works: tasks closed, plan items ticked, decisions recorded with their reasons, and one line on
+  the task saying where it stopped. Nobody has to remember, and nobody has to paste.
+- **The order is derived, not maintained.** Every open task takes its place on its own: by project, by
+  goal, by plan phase, by due date. Adding a task never means re-ranking a list by hand.
+- **Recent work steers the pick.** The most likely thing a person wants is to continue what was being
+  worked on. `/next` reads the plan files, the order, and the last week of commits to the brain's tasks
+  and plans. If the latest of that work still has an open step, it resumes there. If it is finished or
+  blocked, the ranked goals decide.
+- **One recommendation, then the work.** The agent gives one line and a question, plus one more line
+  when something is overdue or due within three days. It offers alternatives only when asked. When it
+  has no recent work and nothing ranked to go on, it does not guess: it asks what is top priority right
+  now.
+- **Autonomy is given on purpose.** Plain `/next` is one piece of work, then the agent stops. A loop
+  starts only on a person's word, and it comes down to one instruction: run next until a condition is
+  met. With **`/next loop`** the agent proposes a scope and a stop condition the brain can check (a
+  plan's open phases reach zero, a goal's measure reaches its finish line, the pinned list is empty),
+  the person agrees once, and the agent works round after round.
+- **Some things stay with people.** Approving, signing, sending to a client, spending and deciding are
+  a person's. A loop stops when the next item is one of those, and reports what was done and what waits.
+- **The next session starts where this one ended.** Another day, another agent, another machine: the
+  session hook loads the brain's goals, open tasks, questions and decisions, and `/next` picks up the
+  thread.
 
 ## Try it in two minutes
 
@@ -82,27 +99,26 @@ heads-up: Write the launch post was due 2026-12-01
 That is a ready-made hub with two small projects, and the answer `/next` gives from it: the importer
 plan's next phase, because that project is ranked first and the plan serves its top goal. (The heads-up
 for an overdue item shows once a day, so a second run leaves it out.)
-[docs/hub.md](docs/hub.md#try-it) explains the order you see and what to try next. Nothing in your own
-repos is touched.
+[docs/hub.md](docs/hub.md#try-it) explains the order and what to try next. No other repo is touched.
 
 ## Set it up
 
-You need Node 22.13 or newer and git. Install once (the first two lines above): `setup.mjs` builds the
-CLI, puts `reinstall-brain` and `reinstall-hub` on your PATH, and points `~/.reinstall-brain` at the
-clone. `reinstall-brain update` pulls and rebuilds later. The session hook tells you when your copy is
-stale (a pull that wasn't rebuilt, commits on GitHub you haven't pulled, checked once a day, or a second
-`reinstall-brain` on your PATH); `reinstall-brain doctor --fetch` checks now.
+It needs Node 22.13 or newer and git. The install is the first two lines above, once per machine:
+`setup.mjs` builds the CLI, puts `reinstall-brain` and `reinstall-hub` on the PATH, and points
+`~/.reinstall-brain` at the clone. `reinstall-brain update` pulls and rebuilds later. The session hook
+says when the copy is stale (a pull that wasn't rebuilt, commits on GitHub not yet pulled, checked once
+a day, or a second `reinstall-brain` on the PATH); `reinstall-brain doctor --fetch` checks now.
 
-**With your agent (easiest).** Make a hub and let your agent do the rest:
+**With an agent (easiest).** Make a hub and let the agent do the rest:
 
 ```bash
 reinstall-hub init ~/my-hub
 ```
 
-Open `~/my-hub` in your agent (Claude Code: `claude` in that folder) and type **`/hub`**. It finds the
-repos in your dev folder (`~/dev` unless you say otherwise) and asks which to connect, sets up a brain in each, then asks a few short
-questions to rank your projects and goals. Commit what it wrote in each repo when it's done. Then type
-**`/next`**.
+Open `~/my-hub` in an agent (Claude Code: `claude` in that folder) and type **`/hub`**. It finds the
+repos in the dev folder (`~/dev` unless told otherwise) and asks which to connect, sets up a brain in
+each, then asks a few short questions to rank projects and goals. What it wrote in each repo is
+committed when it's done. Then type **`/next`**.
 
 **By hand.**
 
@@ -115,7 +131,7 @@ reinstall-hub priorities --hub ~/my-hub
 ```
 
 **Just one repo, no hub.** `cd <repo> && reinstall-brain init`. The repo gets its own brain, its own
-order and its own `/next`. A hub adds the view across repos, and you can connect the repo to one later
+order and its own `/next`. A hub adds the view across repos, and a repo can be connected to one later
 without changing anything in it.
 
 ## What a brain holds
@@ -124,10 +140,10 @@ Everything is a small markdown file with a few fields on top, in `brain/`, commi
 
 | | What it is |
 |---|---|
-| **Goals** | The outcomes the work is for: a finish line, a measure, a pace log. Give a goal a command and `reinstall-brain pace --run` reads its progress for you. |
-| **Plans** | A long piece of work as one markdown document cut into phases, with a task per phase. You or your agent write it, by hand or with a planning skill of your own; the [few markers](docs/brain-spec.md#plans-and-phases) `/next` reads (phase headings, checkboxes, a done line) are all optional. `/next` reads the plan itself to find the phase and the item to resume at. |
+| **Goals** | The outcomes the work is for: a finish line, a measure, a pace log. Given a command, `reinstall-brain pace --run` reads a goal's progress. |
+| **Plans** | A long piece of work as one markdown document cut into phases, with a task per phase. A person or an agent writes it, by hand or with a planning skill; the [few markers](docs/brain-spec.md#plans-and-phases) `/next` reads (phase headings, checkboxes, a done line) are all optional. `/next` reads the plan itself to find the phase and the item to resume at. |
 | **Tasks** | What is open: status, who owns it, what blocks it, when it is due, the goal it serves, where the last session left off. |
-| **Decisions** | What was decided and why. A changed decision is a new record that supersedes the old one, so the reasoning behind the code survives. |
+| **Decisions** | What was decided and why. A changed decision is a new record that supersedes the old one, so the reasoning behind the work survives. |
 | **Questions, insights, notes, milestones** | What is still unknown, what was learned, what happened. |
 | **`priorities.md`** | The order: goals ranked, a few tasks pinned. One file, so no record ever carries a priority number. |
 
@@ -137,15 +153,15 @@ open questions, the latest decisions, and the order. It searches the rest when i
 
 ## Hub and spokes
 
-A hub is a brain that also lists other brains, its spokes, in your project order. It reads them; they
-never know it exists. So a repo works the same on its own, and it can sit in several hubs (yours, your
+A hub is a brain that also lists other brains, its spokes, in project order. It reads them; they never
+know it exists. So a repo works the same on its own, and it can sit in several hubs (one person's, a
 team's), each ranked its own way.
 
 - **In a spoke** the agent sees that project's context and nothing else's. `/next` there stays inside
   the project.
-- **In the hub** the agent sees every project. `/next` answers across all of them, `/hub` ranks with you
-  in short rounds of choices, `/hub today` plans the day, and a plan that spans repos lives here with its phase
-  tasks in the repos they change.
+- **In the hub** the agent sees every project. `/next` answers across all of them, `/hub` ranks with the
+  owner in short rounds of choices, `/hub today` plans the day, and a plan that spans repos lives here
+  with its phase tasks in the repos they change.
 - **Goals roll up.** A hub goal ("first paying customer by March") counts the project goals and tasks
   it covers, so work in three repos shows as progress on one outcome.
 
@@ -161,45 +177,44 @@ team's), each ranked its own way.
 - **Plain files first.** No server, no database to back up. The SQLite index in `brain/.local/` is
   rebuilt from the files whenever they change, and any agent without the CLI can still work from
   `brain/README.md`.
-- **Order lives apart from facts.** A record never stores a rank, so the same repo can belong to your
-  hub and your team's hub, and re-prioritizing is an edit to one file, not a commit in every repo.
+- **Order lives apart from facts.** A record never stores a rank, so the same repo can belong to one
+  person's hub and a team's hub, and re-prioritizing is an edit to one file, not a commit in every repo.
 - **The pick is computed, not guessed.** `reinstall-brain next` works out the answer from git, the plans
-  and the order, with its reasons, and tests hold the rules. The agent only words it: one
-  recommendation, never a menu.
-- **Bring your agent's own memory in.** Index another tool's files (Claude Code's memory folder, say)
-  with `schema: loose`, and they become searchable alongside the records.
+  and the order, with its reasons, and tests hold the rules. The agent only words it.
+- **An agent's own memory comes along.** Another tool's files (Claude Code's memory folder, say) can be
+  indexed with `schema: loose`, and they become searchable alongside the records.
 
 ## How it compares
 
 | | What it's good at | What it doesn't do |
 |---|---|---|
 | `CLAUDE.md` / `AGENTS.md` | Standing instructions for every session | It's one file everyone edits: no tasks, no history, merge conflicts |
-| Your agent's built-in memory | Remembers facts about you | Private to one agent and one machine; not in the repo, not shared |
+| An agent's built-in memory | Remembers facts about its user | Private to one agent and one machine; not in the repo, not shared |
 | A harness's plan mode and to-do list | Steering one session | Kept by the harness for that session, not in the repo for the next agent or a teammate; nothing spans repos |
-| GitHub Issues, Linear | Team tracking with a UI | Outside the repo, so the agent needs an API to see it; no cross-repo ranking you control |
-| Obsidian, Notion | Notes for humans | Not next to the code; agents don't load it by default |
-| **Reinstall Brain** | The project's context and its work in the repo, loaded every session; one order across repos; `/next` | No UI yet: you work through your agent and the files |
+| GitHub Issues, Linear | Team tracking with a UI | Outside the repo, so the agent needs an API to see it; no cross-repo ranking its owner controls |
+| Obsidian, Notion | Notes for humans | Not next to the work; agents don't load it by default |
+| **Reinstall Brain** | The project's context and its work in the repo, loaded every session; one order across repos; `/next` | No UI yet: the work goes through an agent and the files |
 
-It doesn't replace your issue tracker for a team; plenty of people use both.
+It doesn't replace a team's issue tracker; plenty of people use both.
 
-## What it writes in your repo, and how to undo it
+## What it writes in a repo, and how to undo it
 
 | File | What | Commit it? |
 |---|---|---|
 | `brain/` | the records, the guide (`brain/README.md`), record templates | yes |
 | `CLAUDE.md`, `AGENTS.md` | a short block between `reinstall-brain` markers pointing the agent at `brain/README.md` | yes |
 | `.claude/settings.json` | a session-start hook that loads the brain's goals, open tasks, questions and decisions | yes |
-| `.claude/skills/` and `.agents/skills/`: `brain`, `next` (and `hub` in a hub) | links to the skills in your clone, for Claude Code and for every agent that reads the open `.agents/skills` folder | no: git-ignored (managed block in `.gitignore`) |
-| in a hub only: `brain/HUB.md`, `brain/priorities.md` | the hub's agent guide, and your goal ranking | yes |
-| `brain/priorities.md` in a repo, once you rank something there | that repo's own goal ranking and pins | yes |
+| `.claude/skills/` and `.agents/skills/`: `brain`, `next` (and `hub` in a hub) | links to the skills in the clone, for Claude Code and for every agent that reads the open `.agents/skills` folder | no: git-ignored (managed block in `.gitignore`) |
+| in a hub only: `brain/HUB.md`, `brain/priorities.md` | the hub's agent guide, and the owner's goal ranking | yes |
+| `brain/priorities.md` in a repo, once something is ranked there | that repo's own goal ranking and pins | yes |
 
-Everything outside `brain/` is in clearly marked blocks, and your own lines are never touched.
+Everything outside `brain/` is in clearly marked blocks, and lines it did not write are never touched.
 `reinstall-brain unwire` removes all of it again (`--dry-run` shows what it would remove) and leaves
 `brain/` alone. Take the repo out of any hub first (`reinstall-hub disconnect <name>`), or the hub's next
-`sync` wires it again; `unwire` tells you when one still connects it.
+`sync` wires it again; `unwire` says when one still connects it.
 
-`setup.mjs` itself adds three things outside your repos: the `~/.reinstall-brain` pointer to the clone,
-the two commands on your PATH (`npm link`), and, when Codex is installed, a session hook in
+`setup.mjs` itself adds three things outside any repo: the `~/.reinstall-brain` pointer to the clone,
+the two commands on the PATH (`npm link`), and, when Codex is installed, a session hook in
 `~/.codex/hooks.json`.
 
 ## Agents
@@ -216,13 +231,13 @@ same repo and read each other's records.
 
 ## Commands
 
-Your agent runs these for you; they are here so you can see what it does and do it by hand.
+An agent runs these; they are listed so a person can see what it does and do it by hand.
 
 ```
 What now
 reinstall-brain next                       what to work on now, and why; in a hub it answers across repos
                                            (reinstall-hub next does the same from any folder, with --hub)
-reinstall-brain set <id> left_off="…"      where you stopped on a task; next shows it, done clears it
+reinstall-brain set <id> left_off="…"      where work stopped on a task; next shows it, done clears it
 
 Records
 reinstall-brain new task "Ship the importer" --tag import     # also: decision, question, goal, …
@@ -241,9 +256,9 @@ reinstall-brain place <id> --top           pin a task ahead of the order (unrank
 reinstall-brain pace [--run]               each goal's progress
 
 Order across repos
-reinstall-hub priorities                   every open task across your repos, in order
+reinstall-hub priorities                   every open task across the spoke repos, in order
 reinstall-hub inbox                        the same, each plan as one row
-reinstall-hub projects | goals             what you rank
+reinstall-hub projects | goals             what gets ranked
 reinstall-hub place-project <name> --top   rank a project
 reinstall-hub place-goal <brain>/<id> --at 2
 reinstall-hub unrank-goal <brain>/<id>     take a goal out of the ranking
@@ -254,7 +269,7 @@ Upkeep
 reinstall-brain lint                       check every record; doctor checks the machine
 reinstall-brain doctor
 reinstall-brain wire | unwire              add or remove this repo's skills, hook and guide blocks
-reinstall-brain feedback "<what broke>"    report a rough edge here, as you (shows it; --yes files it)
+reinstall-brain feedback "<what broke>"    report a rough edge here, under the reporter's own GitHub login (shows it; --yes files it)
 ```
 
 `reinstall-brain --help` and `reinstall-hub --help` list every command and flag. Every command
