@@ -25,5 +25,7 @@ All project knowledge lives in `brain/`: one markdown file per record, committed
   serving none.
 - **No rankings in a record.** Order lives in `brain/priorities.md` (this brain's own, on the owner's
   word: `reinstall-brain place-goal`, `place`) or in a hub's; never in a field.
+- **`/next`** says what to work on now, in one line, and does it once the user agrees (`reinstall-brain
+  next` picks it). Nothing is picked at session start; wait for the user.
 - **Long documents** (plans, research, specs) live in their own files; a record points at one with
   `--set docs=<path relative to brain/>`.

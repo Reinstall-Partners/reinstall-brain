@@ -48,6 +48,8 @@ describe('wiring', () => {
     expect(lstatSync(path.join(r, '.claude', 'skills', 'brain')).isSymbolicLink()).toBe(true);
     expect(existsSync(path.join(r, '.claude', 'skills', 'brain', 'SKILL.md'))).toBe(true);
     expect(existsSync(path.join(r, '.agents', 'skills', 'brain', 'SKILL.md'))).toBe(true);
+    expect(existsSync(path.join(r, '.claude', 'skills', 'next', 'SKILL.md'))).toBe(true);
+    expect(existsSync(path.join(r, '.agents', 'skills', 'next', 'SKILL.md'))).toBe(true);
     expect(existsSync(path.join(r, '.claude', 'skills', 'hub'))).toBe(false);
     expect(readFileSync(path.join(r, 'AGENTS.md'), 'utf8')).toContain('reinstall-brain context');
     const settings = JSON.parse(readFileSync(path.join(r, '.claude', 'settings.json'), 'utf8'));
@@ -257,7 +259,7 @@ describe('hubs', () => {
   });
 
   it('ships the skills it wires', () => {
-    for (const s of ['brain', 'hub']) expect(existsSync(path.join(packageRoot(), 'skills', s, 'SKILL.md'))).toBe(true);
+    for (const s of ['brain', 'next', 'hub']) expect(existsSync(path.join(packageRoot(), 'skills', s, 'SKILL.md'))).toBe(true);
   });
 });
 

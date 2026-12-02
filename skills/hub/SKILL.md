@@ -27,6 +27,9 @@ A task the owner wants ahead of that is **pinned** (`## Tasks` in `priorities.md
 CLI is missing. A machine can hold many hubs; commands act on the hub folder you are in, or
 `--hub <name>`.
 
+This skill shapes the order. To pick one thing to do now and do it, the owner types `/next` (the
+`next` skill): it reads this order, recent work and plan files, and says one thing.
+
 ## Input
 
 Optional argument: `$ARGUMENTS`

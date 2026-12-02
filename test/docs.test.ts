@@ -68,6 +68,16 @@ describe('docs match the code', () => {
     expect(missing).toEqual([]);
   });
 
+  it('the /next confirm examples are two lines or fewer, and the skill is wired for every brain', async () => {
+    const skill = read('skills/next/SKILL.md');
+    const blocks = [...skill.matchAll(/```confirm\n([\s\S]*?)```/g)].map((m) => m[1].trimEnd().split('\n'));
+    expect(blocks.length).toBeGreaterThanOrEqual(3);
+    for (const b of blocks) expect(b.length, b.join(' / ')).toBeLessThanOrEqual(2);
+    const { skillsFor } = await import('../src/core/wire.js');
+    expect(skillsFor('brain')).toContain('next');
+    expect(skillsFor('hub')).toContain('next');
+  });
+
   it('package.json and the CLI report the same version', async () => {
     const { VERSION } = await import('../src/core/version.js');
     expect(JSON.parse(read('package.json')).version).toBe(VERSION);
@@ -99,7 +109,7 @@ describe('docs match the code', () => {
     for (const f of DOCS) {
       for (const [, target] of read(f).matchAll(/\]\(([^)\s]+)\)/g)) {
         if (/^(https?:|mailto:|#|\/)/.test(target)) continue;
-        if (/^brain\/records\//.test(target)) continue; // an example link into the reader's own brain
+        if (/^(\.\.\/[^/]+\/)?brain\/(records|plans)\//.test(target)) continue; // an example link into the reader's own brain
         const file = target.split('#')[0];
         if (!existsSync(path.join(ROOT, path.dirname(f), file))) bad.push(`${f}: ${target}`);
       }
