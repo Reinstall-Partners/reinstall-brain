@@ -1,6 +1,6 @@
 ---
 name: hub
-description: Work with a hub (Reinstall Brain), the one place that sees every connected project's brain and holds the owner's ranking of what matters. Sets a hub up, connects repos, and prioritizes across all projects in short rounds of choices, then plans the day. Use in a hub folder, or when the user asks to set up a hub, connect a repo, or prioritize across projects.
+description: Work with a hub (Reinstall Brain), the one place that sees every spoke project's brain and holds the owner's ranking of what matters. Sets a hub up, connects repos, and prioritizes across all projects in short rounds of choices, then plans the day. Use in a hub folder, or when the user asks to set up a hub, connect a repo, or prioritize across projects.
 argument-hint: "[setup|goals|prioritize|today|connect <repo>|status|sync]"
 ---
 
@@ -17,9 +17,12 @@ argument-hint: "[setup|goals|prioritize|today|connect <repo>|status|sync]"
 
 # Hub
 
-A hub is a brain that connects other brains: `brain/brain.yaml` lists them under `connects:`. The owner
-ranks **projects** (the order of `connects:`) and **goals** (`brain/priorities.md`); every open task
-takes its place from those (project, then goal, then plan phases in order, then due date and age).
+A hub is a brain that connects other brains, its spokes: `brain/brain.yaml` lists them under `spokes:`
+(older hubs: `connects:`, which `reinstall-hub sync` renames). The owner ranks **projects** (the order of
+`spokes:`) and **goals** (`brain/priorities.md`); every open task takes its place from those (project,
+then goal, then plan phases in order, then due date and age). A spoke may keep its own order in its own
+`priorities.md`: inside its place its pins lead, and its goal ranking sorts the goals the hub has not
+ranked.
 A task the owner wants ahead of that is **pinned** (`## Tasks` in `priorities.md`). `brain/HUB.md` is the full guide, including how to do all of this with plain files when the
 CLI is missing. A machine can hold many hubs; commands act on the hub folder you are in, or
 `--hub <name>`.
@@ -34,8 +37,8 @@ Optional argument: `$ARGUMENTS`
 - `prioritize`: **Prioritize**: rank projects, clear dead work, pin what must jump the line
 - `today`: **Today**: a plan for the day from the top of the ranking
 - `connect <repo>`: **Connect** one repo
-- `status`: **Status**: every connected brain, and what is missing
-- `sync`: **Sync**: re-wire skills and guides in the hub and every connected repo
+- `status`: **Status**: every spoke brain, and what is missing
+- `sync`: **Sync**: re-wire skills and guides in the hub and every spoke repo
 
 ## How to talk to the owner here
 
@@ -56,7 +59,7 @@ This skill exists so the owner can steer many projects without reading walls of 
 ## The CLI in one screen
 
 ```bash
-reinstall-hub status --json                # connected brains, record counts, problems
+reinstall-hub status --json                # spoke brains, record counts, problems
 reinstall-hub goals --json                 # ranked goals, then unranked open goals; open_tasks, measure, file
 reinstall-hub place-goal <key> --at N | --top | --bottom | --above <key> | --below <key>
 reinstall-hub cover <hub goal key> <key>   # a hub goal counts a project goal or task (uncover removes)
@@ -129,11 +132,11 @@ confirmed), **Prioritize** (recommended when old tasks pile up), **Plan today**,
    ```
    A repo without a brain gets one (empty, ready to use) and its own `/brain` wiring. A `[kit]` line
    means the hub's kit (`kit:` in its brain.yaml) is not installed there: offer to run its command.
-6. **Project order.** The order of `connects:` is the project ranking, and it orders every task.
+6. **Project order.** The order of `spokes:` is the project ranking, and it orders every task.
    Propose an order (most recent activity first, or the order the owner named projects in) and ask
    one question: **Use this order**, or **Change it** (then ask which project goes first, and so on,
    in a round or two). Apply it with `reinstall-hub place-project <name> --at N`.
-7. **Commit** the hub (`git add -A && git commit`) when the owner agrees, and each connected repo's
+7. **Commit** the hub (`git add -A && git commit`) when the owner agrees, and each spoke repo's
    new files (`brain/`, `CLAUDE.md`, `AGENTS.md`, `.claude/settings.json`, `.gitignore`).
 8. Offer **Goals** next (then **Prioritize**).
 
@@ -239,8 +242,8 @@ is not installed in that repo: offer to run the command it gives. Offer to commi
 
 ## Status
 
-`reinstall-hub status --json`, `reinstall-hub goals --json` and `reinstall-hub list`. Say which brains
-are connected, their record counts, and any that are not readable on this machine (not cloned here,
+`reinstall-hub status --json`, `reinstall-hub goals --json` and `reinstall-hub list`. Say which spoke brains
+are listed, their record counts, and any that are not readable on this machine (not cloned here,
 or moved). Then each ranked goal in one line: its latest Pace line and how many open tasks serve it. For a moved repo,
 offer to fix its `path:` in `brain/brain.yaml`.
 
@@ -256,7 +259,7 @@ After `reinstall-brain update` this runs by itself.
 - **Reads need no permission.** Overview, Status and loading the ranking run straight away.
 - **Every ranking change is the owner's choice,** made through a question. Never re-rank on your own.
 - **Writes to project brains** happen only on an explicit choice (drop, done), with a log line.
-- **Remote-only projects** (a `connects:` entry with no local path, or a folder not on this machine)
+- **Remote-only projects** (a `spokes:` entry with no local path, or a folder not on this machine)
   are not readable here: say so once, and leave their tasks alone.
 - **A cloud session** sees only the repository it was opened on, so a hub's projects are readable
   only where they are checked out (normally the owner's own machine).

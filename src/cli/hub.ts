@@ -2,18 +2,20 @@
 import { VERSION } from '../core/version.js';
 import { parseArgs, preflight } from './args.js';
 import {
-  locateHub, saveHub, openHubDb, indexHub, priorities, inbox, place, unrank, type Position,
-  initHub, connectRepo, disconnectRepo, syncHub, listHubs, readRegistry, forgetHub, devFolder, setDevFolder, goals, placeGoal, unrankGoal, cover,
-  projects, placeProject, inboxByPlan, moveRecord, pace,
+  locateHub, saveHub, openHubDb, indexHub, unrank,
+  initHub, connectRepo, disconnectRepo, syncHub, listHubs, readRegistry, forgetHub, devFolder, setDevFolder, goals, cover,
+  projects, placeProject, moveRecord,
 } from '../core/hub.js';
+import { orderCommand, orderHelp, position } from './order.js';
 import { formatWire } from '../core/wire.js';
 import { expandHome, locateBrain, openBrain } from '../core/brain.js';
 
 const HELP = `reinstall-hub ${VERSION}: the layer that connects every project's brain.
 
-A hub is a brain whose brain.yaml lists other brains under connects:. You rank projects (the order
-of connects:) and goals; every open task then takes its place: project, then goal, then plan
-(phases together, in order), then due date and age. Pin a task (place) to put it ahead of that.
+A hub is a brain whose brain.yaml lists other brains, its spokes, under spokes:. You rank projects (the
+order of spokes:) and goals; every open task then takes its place: project, then goal, then plan
+(phases together, in order), then due date and age. Pin a task (place) to put it ahead of that. A spoke
+may keep its own order (reinstall-brain place, place-goal): it sorts the goals the hub has not ranked.
 
 A machine can have many hubs. A command acts on --hub <name|path>, else the hub folder you are in,
 else REINSTALL_HUB, else the default hub (reinstall-hub use).
@@ -22,10 +24,10 @@ Usage: reinstall-hub <command> [--hub NAME|PATH] [--json]
 
 Set up
   init [folder] [--name NAME] [--default] [--dry-run]   create a hub (or adopt a folder), register it, wire its skills
-  connect <repo> [--name NAME]     connect a project repo (sets up its brain if it has none) and wire it;
+  connect <repo> [--name NAME]     connect a project repo as a spoke (sets up its brain if it has none) and wire it;
                                    a bare name is looked for in the dev folder
   disconnect <name>                remove a brain from this hub (its own wiring stays)
-  sync [--all]                     re-wire this hub (or every hub) and its connected repos
+  sync [--all]                     re-wire this hub (or every hub) and its spoke repos
   list                             the hubs on this machine
   forget <name|path>               take a hub off this machine's list (init adds it; the folder stays)
   use <name|path>                  make a hub the default
@@ -33,24 +35,17 @@ Set up
                                    with a folder, save it
 
 Work
-  index                            refresh every connected brain and the hub's combined index
+  index                            refresh every spoke brain and the hub's combined index
   goals                            ranked goals, then unranked open goals, with open tasks serving each
-  pace [--run] [--author WHO]      each goal's latest Pace line; --run runs each goal's measure_cmd and
-                                   appends today's reading to its Pace
-  place-goal <brain/id> --top|--bottom|--at N|--above KEY|--below KEY
-  unrank-goal <brain/id>
   cover <hub goal key> <brain/id>  a hub goal covers a project goal or task (uncover to remove)
   move <brain/id> <to-brain> [--author WHO]   move a record to another brain (keeps its id; the hub follows)
   projects                         your projects in rank order, with open and pinned tasks
   place-project <name> --top|--bottom|--at N|--above NAME|--below NAME [--drop-pins]
-  priorities [--pins] [--limit N]  every open task in order, pins first (--pins: only the pins)
-  inbox [--brain NAME] [--unserved] [--limit N] [--flat]   what is not pinned, in order: each plan is one row
-                                   (its next open phase); --flat lists every task; --unserved: serving no goal
-  place <brain/id> --top|--bottom|--at N|--above KEY|--below KEY   pin a task ahead of the derived order
-  place <brain>/plan:<id|path> …   pin a whole plan (its open phases, in order)
-  unrank <brain/id>                unpin a task
-  status                           each connected brain: records and problems
+  status                           each spoke brain: records and problems
   version
+
+Order (the same commands reinstall-brain runs on one brain)
+${orderHelp(true)}
 `;
 
 async function main(argv: string[]): Promise<number> {
@@ -147,6 +142,8 @@ async function main(argv: string[]): Promise<number> {
   try {
     // Every command reads fresh data: brains are small and indexing is incremental.
     const indexed = await indexHub(hub, db);
+    const ordered = await orderCommand(cmd, pos, a, hub, db, 'reinstall-hub');
+    if (ordered !== null) return ordered;
     switch (cmd) {
       case 'index':
       case 'status': {
@@ -154,54 +151,6 @@ async function main(argv: string[]): Promise<number> {
           for (const b of indexed.brains) console.log(`${b.name.padEnd(24)} ${String(b.records).padStart(5)} records${b.error ? `   ${b.error}` : ''}`);
         });
         return indexed.brains.some((b) => b.error) && cmd === 'status' ? 1 : 0;
-      }
-      case 'priorities': {
-        const r = priorities(hub, db, { prune: true });
-        if (a.flag('pins')) r.ranked = r.ranked.filter((i) => i.pinned);
-        if (a.value('limit')) r.ranked = r.ranked.slice(0, Number(a.value('limit')));
-        out(r, () => {
-          for (const i of r.ranked) console.log(`${String(i.rank).padStart(3)}.${i.pinned ? '*' : ' '} ${i.key.padEnd(30)} ${i.status === 'blocked' ? '[blocked] ' : ''}${i.title}${i.due ? `  (due ${i.due})` : ''}${i.goal_title ? `  -> ${i.goal_title}` : ''}`);
-          if (!r.ranked.length) console.log(a.flag('pins') ? '(nothing pinned: the order comes from projects, goals and plans)' : '(no open tasks)');
-          else if (r.ranked.some((i) => i.pinned)) console.log('\n* pinned (reinstall-hub unrank <key> to unpin)');
-          if (r.dropped.length) console.log(`\ndropped ${r.dropped.length} finished task(s) from priorities.md`);
-          for (const u of r.unknown) console.log(`warning: ${u} is in priorities.md but not in any connected brain`);
-        });
-        return 0;
-      }
-      case 'inbox': {
-        if (a.flag('flat')) {
-          let items = inbox(hub, db, { brain: a.value('brain') });
-          if (a.flag('unserved')) items = items.filter((i) => !i.goal);
-          if (a.value('limit')) items = items.slice(0, Number(a.value('limit')));
-          out(items, () => {
-            for (const i of items) console.log(`${i.key.padEnd(30)} ${i.status === 'blocked' ? '[blocked] ' : ''}${i.title}${i.goal_title ? `  -> ${i.goal_title}` : ''}`);
-            console.log(`${items.length} open task(s), not pinned`);
-          });
-          return 0;
-        }
-        let rows = inboxByPlan(hub, db, { brain: a.value('brain') });
-        if (a.flag('unserved')) rows = rows.filter((i) => !i.goal);
-        if (a.value('limit')) rows = rows.slice(0, Number(a.value('limit')));
-        out(rows, () => {
-          for (const i of rows) {
-            if (i.kind === 'plan') console.log(`${i.key.padEnd(30)} [plan, ${i.open_phases} open] ${i.title}\n${''.padEnd(32)}next: ${i.next.key} ${i.next.title}${i.goal_title ? `  -> ${i.goal_title}` : ''}`);
-            else console.log(`${i.key.padEnd(30)} ${i.status === 'blocked' ? '[blocked] ' : ''}${i.title}${i.goal_title ? `  -> ${i.goal_title}` : ''}`);
-          }
-          console.log(`${rows.length} item(s) not pinned: ${rows.filter((r) => r.kind === 'plan').length} plan(s), ${rows.filter((r) => r.kind === 'task').length} task(s)`);
-        });
-        return 0;
-      }
-      case 'place': {
-        const key = pos[0];
-        if (!key) throw new Error('usage: reinstall-hub place <brain/id> --top|--bottom|--at N|--above KEY|--below KEY');
-        const p: Position = a.flag('top') ? { top: true }
-          : a.value('at') ? { at: Number(a.value('at')) }
-          : a.value('above') ? { above: a.value('above')! }
-          : a.value('below') ? { below: a.value('below')! }
-          : { bottom: true };
-        const rank = place(hub, db, key, p);
-        out({ key, rank }, () => console.log(`${key} is #${rank}`));
-        return 0;
       }
       case 'projects': {
         const r = projects(hub, db);
@@ -213,12 +162,7 @@ async function main(argv: string[]): Promise<number> {
       case 'place-project': {
         const name = pos[0];
         if (!name) throw new Error('usage: reinstall-hub place-project <name> --top|--bottom|--at N|--above NAME|--below NAME [--drop-pins]');
-        const p: Position = a.flag('top') ? { top: true }
-          : a.value('at') ? { at: Number(a.value('at')) }
-          : a.value('above') ? { above: a.value('above')! }
-          : a.value('below') ? { below: a.value('below')! }
-          : { bottom: true };
-        const r = placeProject(hub, db, name, p);
+        const r = placeProject(hub, db, name, position(a));
         let pins = r.pins;
         if (a.flag('drop-pins') && pins.length) {
           for (const k of pins) unrank(hub, db, k);
@@ -242,37 +186,6 @@ async function main(argv: string[]): Promise<number> {
         });
         return 0;
       }
-      case 'place-goal': {
-        const key = pos[0];
-        if (!key) throw new Error('usage: reinstall-hub place-goal <brain/id> --top|--bottom|--at N|--above KEY|--below KEY');
-        const p: Position = a.flag('top') ? { top: true }
-          : a.value('at') ? { at: Number(a.value('at')) }
-          : a.value('above') ? { above: a.value('above')! }
-          : a.value('below') ? { below: a.value('below')! }
-          : { bottom: true };
-        const rank = placeGoal(hub, db, key, p);
-        out({ key, rank }, () => console.log(`${key} is goal #${rank}`));
-        return 0;
-      }
-      case 'unrank-goal': {
-        const ok = unrankGoal(hub, db, pos[0] ?? '');
-        out({ removed: ok }, () => console.log(ok ? `removed ${pos[0]}` : `${pos[0]} was not ranked`));
-        return 0;
-      }
-      case 'pace': {
-        const r = await pace(hub, db, { run: a.flag('run'), author: a.value('author') });
-        out(r, () => {
-          for (const p of r) {
-            console.log(`${p.key.padEnd(30)} ${p.title}`);
-            if (p.reading !== undefined) console.log(`${''.padEnd(32)}now: ${p.reading}  (added to its Pace)`);
-            else if (p.error) console.log(`${''.padEnd(32)}measure_cmd failed: ${p.error}`);
-            console.log(`${''.padEnd(32)}last: ${p.last ?? '(no Pace line yet)'}`);
-            if (p.measure_cmd && !a.flag('run')) console.log(`${''.padEnd(32)}measure_cmd: ${p.measure_cmd}  (pace --run runs it)`);
-            else if (!p.measure_cmd) console.log(`${''.padEnd(32)}measure: ${p.measure ?? '(none)'}  (read by hand; add measure_cmd to compute it)`);
-          }
-        });
-        return r.some((p) => p.error) ? 1 : 0;
-      }
       case 'move': {
         if (pos.length < 2) throw new Error('usage: reinstall-hub move <brain/id> <to-brain> [--author WHO]');
         const r = await moveRecord(hub, db, pos[0], pos[1], { author: a.value('author') });
@@ -288,11 +201,6 @@ async function main(argv: string[]): Promise<number> {
         if (pos.length < 2) throw new Error(`usage: reinstall-hub ${cmd} <hub goal key> <brain/id>`);
         const next = await cover(hub, db, pos[0], pos[1], cmd === 'uncover');
         out({ goal: pos[0], covers: next }, () => console.log(`${pos[0]} covers ${next.length ? next.join(', ') : 'nothing'}`));
-        return 0;
-      }
-      case 'unrank': {
-        const ok = unrank(hub, db, pos[0] ?? '');
-        out({ removed: ok }, () => console.log(ok ? `removed ${pos[0]}` : `${pos[0]} was not ranked`));
         return 0;
       }
       default:

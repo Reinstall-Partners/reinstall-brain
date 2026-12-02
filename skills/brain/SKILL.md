@@ -127,8 +127,10 @@ Present it conversationally:
 - Open questions that need an answer
 - Recent decisions that set direction
 
-The brain holds no ranking. If the user keeps a hub, the order of what matters lives in its
-`priorities.md`; otherwise offer your view of what to do next and hold it loosely.
+Records hold no ranking. This brain's own order, when it keeps one, is in `brain/priorities.md`
+(`reinstall-brain priorities` prints every open task in it: pins first, then by goal rank, plan, due
+date and age); a hub's order across repos is in the hub's. With neither, offer your view of what to do
+next and hold it loosely.
 
 ---
 
@@ -460,8 +462,9 @@ misspelled status, an unsorted tag list) by editing the file; ask about anything
   `git config user.name`.
 - **Decisions are permanent.** Supersede, never rewrite.
 - **Never delete a record.** Set `status=dropped`.
-- **No ranking in the brain.** Records hold facts: what, status, who, when. Order of importance
-  belongs to a hub's `priorities.md`.
+- **No ranking in a record.** Records hold facts: what, status, who, when. Order of importance lives
+  in `brain/priorities.md`, changed only on the owner's word: `reinstall-brain place-goal <id> --at N`
+  ranks a goal, `reinstall-brain place <id> --top` pins a task (`unrank`, `unrank-goal` undo them).
 - **Meta values are strings** when they look like numbers: `meta.plan_id='003'`, never `3`.
 - **Long documents** (plans, research, specs) live in their own files, often in folders under
   `brain/` such as `brain/plans/`; records point at them with `--set docs=<path relative to brain/>`.

@@ -7,7 +7,7 @@ import { initBrain, openFresh, createRecord, updateRecord } from '../src/core/op
 import { openBrain } from '../src/core/brain.js';
 import {
   locateHub, openHubDb, indexHub, priorities, inbox, place, placeGoal, placeProject, projects, phaseNumber, cover,
-  inboxByPlan, unrank, readPriorities,
+  inboxByPlan, unrank, readPriorities, goals, readPrioritiesFile,
 } from '../src/core/hub.js';
 
 function repo(name: string, base: string): string {
@@ -205,6 +205,79 @@ describe('phase 6: managed tasks, goals kept out of ranking, kit offer, kept sec
     const after = readFileSync(file, 'utf8');
     expect(after).toContain('## Notes\n\nKeep this paragraph.');
     expect(readPrioritiesFile(hub).tasks).toEqual([`acme/${t.id}`]);
+    db.close();
+  });
+});
+
+describe('parity: any brain orders its own work', () => {
+  it('ranks goals and pins tasks in a brain on its own, with bare ids in its priorities.md', async () => {
+    const base = mkdtempSync(path.join(os.tmpdir(), 'rb-solo-'));
+    const dir = repo('solo', base);
+    const o = await openFresh(openBrain(dir));
+    const g1 = createRecord(o, { type: 'goal', title: 'Ship the importer', extra: { created: day(1) } });
+    const g2 = createRecord(o, { type: 'goal', title: 'Faster widgets', extra: { created: day(2) } });
+    const a = createRecord(o, { type: 'task', title: 'Old loose task', extra: { created: day(1) } });
+    const b = createRecord(o, { type: 'task', title: 'For the importer', extra: { created: day(3), serves: g1.id } });
+    const c = createRecord(o, { type: 'task', title: 'For speed', extra: { created: day(4), serves: g2.id } });
+    const pin = createRecord(o, { type: 'task', title: 'Pinned by hand', extra: { created: day(9) } });
+    o.db.close();
+
+    const brain = openBrain(dir);
+    expect(brain.config.hub).toBe(false);
+    const db = await openHubDb(brain);
+    await indexHub(brain, db);
+    const k = (id: string) => `solo/${id}`;
+    const order = () => priorities(brain, db).ranked.map((i) => i.id);
+    // No ranking yet: goal-served tasks (unranked goals) ahead of the one serving none, then age.
+    expect(order()).toEqual([b.id, c.id, a.id, pin.id]);
+
+    placeGoal(brain, db, k(g2.id), { top: true });
+    placeGoal(brain, db, k(g1.id), { bottom: true });
+    place(brain, db, k(pin.id), { top: true });
+    expect(order()).toEqual([pin.id, c.id, b.id, a.id]);
+    expect(priorities(brain, db).ranked[0].pinned).toBe(true);
+    expect(goals(brain, db).ranked.map((g) => [g.id, g.level])).toEqual([[g2.id, 'project'], [g1.id, 'project']]);
+
+    // The file names records by bare id, and reads back the same.
+    const text = readFileSync(path.join(dir, 'brain', 'priorities.md'), 'utf8');
+    expect(text).toContain(`1. ${g2.id}  Faster widgets`);
+    expect(text).toContain(`1. ${pin.id}  Pinned by hand`);
+    expect(text).not.toContain('solo/');
+    expect(readPrioritiesFile(brain)).toMatchObject({ goals: [k(g2.id), k(g1.id)], tasks: [k(pin.id)] });
+
+    expect(unrank(brain, db, k(pin.id))).toBe(true);
+    expect(order()).toEqual([c.id, b.id, a.id, pin.id]);
+    db.close();
+  });
+
+  it('a hub uses a spoke\'s own order for goals it has not ranked, and the spoke\'s pins lead inside its place', async () => {
+    const { hub, db, keys, hubRoot } = await setup();
+    const acme = path.join(path.dirname(hubRoot), 'acme');
+    // acme ranks nothing yet: urgent (due), plan 001 phases, loose.
+    const order = () => priorities(hub, db).ranked.map((i) => i.key);
+    expect(order().slice(0, 4)).toEqual([keys.urgent, keys.p1, keys.p2, keys.loose]);
+
+    // acme's own priorities.md pins its loose task (bare id), and ranks a goal its importer serves.
+    let o = await openFresh(openBrain(acme));
+    const g = createRecord(o, { type: 'goal', title: 'Importer works' });
+    const other = createRecord(o, { type: 'goal', title: 'Something else' });
+    const forOther = createRecord(o, { type: 'task', title: 'For something else', extra: { created: day(1), serves: other.id } });
+    const forG = createRecord(o, { type: 'task', title: 'For the importer goal', extra: { created: day(8), serves: g.id } });
+    o.db.close();
+    const loose = keys.loose.split('/')[1];
+    writeFileSync(path.join(acme, 'brain', 'priorities.md'), `# Priorities\n\n## Goals\n\n1. ${g.id}  Importer works\n2. ${other.id}  Something else\n\n## Tasks\n\n1. ${loose}  Loose acme task\n`);
+    await indexHub(hub, db);
+    // Pin first inside acme; then acme's ranked goals in acme's order; then the rest; widgets after acme.
+    expect(order()).toEqual([keys.loose, `acme/${forG.id}`, `acme/${forOther.id}`, keys.urgent, keys.p1, keys.p2, keys.w1, keys.wg]);
+    // A spoke's pin is not a hub pin.
+    expect(priorities(hub, db).ranked.every((i) => !i.pinned)).toBe(true);
+
+    // The hub's own ranking wins: a hub-ranked goal beats the spoke's order (but not the spoke's pin).
+    placeGoal(hub, db, `acme/${other.id}`, { top: true });
+    expect(order().slice(0, 3)).toEqual([keys.loose, `acme/${forOther.id}`, `acme/${forG.id}`]);
+    // And a hub pin beats everything.
+    place(hub, db, keys.w1, { top: true });
+    expect(order()[0]).toBe(keys.w1);
     db.close();
   });
 });

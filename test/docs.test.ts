@@ -16,7 +16,10 @@ const read = (rel: string) => readFileSync(path.join(ROOT, rel), 'utf8').replace
 function walk(rel: string, out: string[] = []): string[] {
   const abs = path.join(ROOT, rel);
   if (!existsSync(abs)) return out;
-  if (statSync(abs).isFile()) return rel.endsWith('.md') ? [...out, rel] : out;
+  if (statSync(abs).isFile()) {
+    if (rel.endsWith('.md')) out.push(rel.split(path.sep).join('/'));
+    return out;
+  }
   for (const e of readdirSync(abs)) {
     if (e === 'node_modules' || e === '.local' || e === 'records' || e === 'templates') continue;
     walk(path.join(rel, e), out);
@@ -32,8 +35,12 @@ function helpCommands(src: string): Set<string> {
     const m = /^ {2}([a-z][a-z-]*)\b/.exec(line);
     if (m) out.add(m[1]);
   }
+  // The ordering commands' help is shared by both CLIs (src/cli/order.ts).
+  if (help.includes('${orderHelp(')) for (const c of ORDER_COMMANDS) out.add(c);
   return out;
 }
+
+import { ORDER_COMMANDS } from '../src/cli/order.js';
 
 const DOCS = ['README.md', ...walk('docs'), ...walk('guide'), ...walk('skills'), 'templates/hub/HUB.md', 'templates/brain/README.md', 'examples/demo/README.md'];
 const brainCmds = helpCommands('src/cli/brain.ts');
@@ -92,6 +99,7 @@ describe('docs match the code', () => {
     for (const f of DOCS) {
       for (const [, target] of read(f).matchAll(/\]\(([^)\s]+)\)/g)) {
         if (/^(https?:|mailto:|#|\/)/.test(target)) continue;
+        if (/^brain\/records\//.test(target)) continue; // an example link into the reader's own brain
         const file = target.split('#')[0];
         if (!existsSync(path.join(ROOT, path.dirname(f), file))) bad.push(`${f}: ${target}`);
       }

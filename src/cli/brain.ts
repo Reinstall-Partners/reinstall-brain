@@ -3,7 +3,8 @@ import path from 'node:path';
 import { readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { wire, unwire, formatWire, packageRoot } from '../core/wire.js';
-import { hubsConnecting } from '../core/hub.js';
+import { hubsConnecting, openHubDb, indexHub, readPrioritiesFile } from '../core/hub.js';
+import { orderCommand, orderHelp, ORDER_COMMANDS } from './order.js';
 import { draftFeedback, fileFeedback, privateHits, KINDS, type Kind } from '../core/feedback.js';
 import { openDb } from '../core/sqlite.js';
 import { doctor } from '../core/doctor.js';
@@ -25,8 +26,12 @@ Read
   search "<words>" [--limit N]       full-text search over titles, bodies and tags
   show <id>                          one record; also accepts a legacy id such as 512 or #512
   sql "<SELECT ...>"                 read-only SQL over the index (table: records)
-  goals [--all]                      goals, how many open tasks serve each, and tasks that serve none
+  goals [--all]                      goals (ranked ones first, in rank order), how many open tasks serve each,
+                                     and tasks that serve none
 
+Order (this brain's own: goals ranked and tasks pinned in brain/priorities.md, keys are bare ids;
+a hub that connects this brain uses it for the goals the hub has not ranked)
+${orderHelp(false)}
 Write
   new <type> "<title>" [--body TEXT|--body-file F] [--tag X]... [--parent ID] [--scope P] [--author WHO] [--set field=value]...
                                      a goal takes --set done_when=... --set measure=...; a task --set serves=<goal id>
@@ -232,6 +237,16 @@ async function main(argv: string[]): Promise<number> {
   }
 
   const brain = requireBrain();
+  if ((ORDER_COMMANDS as readonly string[]).includes(cmd)) {
+    // The same code a hub runs across its spokes, on this brain alone (in a hub: on the hub).
+    const db = await openHubDb(brain);
+    try {
+      await indexHub(brain, db);
+      return (await orderCommand(cmd, pos, a, brain, db, 'reinstall-brain'))!;
+    } finally {
+      db.close();
+    }
+  }
   const opened = await openFresh(brain, cmd === 'index' && a.flag('rebuild'));
   try {
     switch (cmd) {
@@ -253,10 +268,16 @@ async function main(argv: string[]): Promise<number> {
       }
       case 'goals': {
         const r = goalsReport(opened, { all: a.flag('all') });
+        // This brain's own goal ranking (brain/priorities.md): ranked goals first, in rank order.
+        const ranks = readPrioritiesFile(brain).goals.map((k) => k.slice(k.indexOf('/') + 1));
+        const rankOf = (id: string) => (ranks.includes(id) ? ranks.indexOf(id) + 1 : null);
+        for (const g of r.goals) (g as typeof g & { rank: number | null }).rank = rankOf(g.id);
+        r.goals.sort((x, y) => (rankOf(x.id) ?? Infinity) - (rankOf(y.id) ?? Infinity));
         out(r, () => {
           for (const g of r.goals) {
             const f = g.fields;
-            console.log(`${g.id}  ${g.status === 'active' ? '' : `[${g.status}] `}${g.title}${f.due ? `  (due ${f.due})` : ''}`);
+            const rank = rankOf(g.id);
+            console.log(`${rank ? `${rank}. ` : ''}${g.id}  ${g.status === 'active' ? '' : `[${g.status}] `}${g.title}${f.due ? `  (due ${f.due})` : ''}`);
             console.log(`      ${g.open_tasks} open task(s) serve it, ${g.done_tasks} done${f.measure ? `; measure: ${f.measure}` : ''}`);
           }
           if (!r.goals.length) console.log('(no goals yet: reinstall-brain new goal "<the outcome>" --set done_when="..." --set measure="...")');

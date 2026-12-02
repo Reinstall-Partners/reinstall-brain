@@ -6,6 +6,7 @@
 //
 //   - a project brain: active and blocked tasks, open questions, recent decisions (each with its file
 //     path, so the agent can link to it), and the conventions for working with the brain.
+//   - a brain that keeps its own order (brain/priorities.md): its ranked goals and the top of its order.
 //   - a hub: the same for the hub's own brain, plus its projects and goals in rank order and the top
 //     of the task order.
 //   - upkeep notices: wiring that drifted, or an install that was pulled but not rebuilt.
@@ -135,6 +136,20 @@ guard('brain', () => {
   if (decisions.length) s += `\n\n### Recent decisions\n${capped(decisions, LIMITS.decisions, 'reinstall-brain list --type decision --status active')}`;
   sections.push(s);
 });
+
+// ---- a brain's own order (parity): when it ranks goals or pins tasks in its own priorities.md ----
+if (!isHub && fs.existsSync(path.join(root, 'brain', 'priorities.md'))) {
+  guard('order', () => {
+    const goals = cli(BRAIN_CLI, ['goals', '--json']).goals.filter((g) => g.rank);
+    const pr = cli(BRAIN_CLI, ['priorities', '--json']);
+    if (!goals.length && !pr.ranked.some((i) => i.pinned)) return;
+    let s = `## This brain's order\n\nThis brain ranks its own goals and pins its own tasks in \`brain/priorities.md\` (\`reinstall-brain place-goal\`, \`place\`); every other open task follows: goal rank, then plan, then due date and age. \`reinstall-brain priorities\` prints it.`;
+    if (goals.length) s += `\n\n### Goals, ranked\n${goals.map((g) => `${g.rank}. ${g.id} ${g.title}${g.fields && g.fields.measure ? ` (measure: ${g.fields.measure})` : ''} · ${g.path}`).join('\n')}`;
+    s += `\n\n### Top of the order\n${pr.ranked.slice(0, LIMITS.ranked).map((i) => `${i.rank}.${i.pinned ? ' (pinned)' : ''} ${i.key} ${i.title}${i.goal_title ? ` (for: ${i.goal_title})` : ''} · ${i.file}`).join('\n')}`;
+    if (pr.ranked.length > LIMITS.ranked) s += `\n- … ${pr.ranked.length - LIMITS.ranked} more: reinstall-brain priorities`;
+    sections.push(s);
+  });
+}
 
 // ---- the hub ----
 if (isHub) {

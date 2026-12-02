@@ -1,10 +1,11 @@
 <!-- Managed by reinstall-brain: `reinstall-hub sync` rewrites this file. Put your own notes elsewhere. -->
 # This hub
 
-This folder is a **hub**: a brain that connects other brains. `brain/brain.yaml` lists the project
-brains it connects under `connects:`, in **project order**: the first is the most important project.
+This folder is a **hub**: a brain that connects other brains, its **spokes**. `brain/brain.yaml` lists
+the spoke brains under `spokes:` (older hubs: `connects:`), in **project order**: the first is the
+most important project.
 The hub holds what no project brain does: the owner's ranking. The owner ranks **projects** (the order
-of `connects:`) and **goals** (`brain/priorities.md`); every open task then takes its place from those:
+of `spokes:`) and **goals** (`brain/priorities.md`); every open task then takes its place from those:
 
 1. its project's rank. A task kept in the hub's own brain ranks as the project it is for: its
    `project: <name>` field, or else its plan's folder when that names a project
@@ -16,12 +17,17 @@ of `connects:`) and **goals** (`brain/priorities.md`); every open task then take
 A task the owner wants ahead of that order is **pinned**: a line under `## Tasks` in `priorities.md`.
 Pins go first, in file order. Pins are exceptions; most hubs need few or none.
 
-A machine can have many hubs, and a project can be connected to more than one. Each hub's ranking is
+A spoke may keep its own order in its own `brain/priorities.md` (its goals ranked, a few tasks pinned,
+with bare ids; `reinstall-brain place-goal`, `place`). The hub reads it: inside the spoke's place, its
+pins come first, and its goal ranking sorts the goals this hub has not ranked. This hub's ranking and
+pins still win.
+
+A machine can have many hubs, and a project can be a spoke of more than one. Each hub's ranking is
 its own.
 
 ## Keys
 
-Every task in a hub is named `<brain>/<id>`: the brain's name from `connects:` and the record's id
+Every task in a hub is named `<brain>/<id>`: the brain's name from `spokes:` and the record's id
 (`acme-web/k3x9`). `priorities.md` holds one key per line, numbered, with the title after it as a
 reminder (goals under `## Goals`, pinned tasks under `## Tasks`):
 
@@ -82,7 +88,8 @@ kit:
 | add a goal | in the hub or a project: `reinstall-brain new goal "<outcome>" --set done_when="..." --set measure="..."` (add `--set measure_cmd="<command>"` when a command can read it) |
 | read each goal's pace | `reinstall-hub pace --json`; `--run` runs each `measure_cmd` in its repo and appends today's reading to the goal's `## Pace` |
 | tasks serving no goal | `reinstall-hub inbox --unserved --json` |
-| connect a repo | `reinstall-hub connect <path> [--name NAME]` (sets up its brain if it has none) |
+| connect a repo as a spoke | `reinstall-hub connect <path> [--name NAME]` (sets up its brain if it has none) |
+| one spoke's own order | in the spoke: `reinstall-brain priorities`, `place`, `place-goal` (bare ids) |
 | check every brain | `reinstall-hub status` |
 | re-wire skills and guides | `reinstall-hub sync` (this hub), `reinstall-hub sync --all` (every hub on the machine) |
 
@@ -94,12 +101,12 @@ task to the owner.
 
 Everything above is plain files, so an agent with only file tools can do the same work:
 
-1. **Connected brains:** read `brain/brain.yaml`. Each `connects:` entry has a `name` and a `path`
+1. **Spoke brains:** read `brain/brain.yaml`. Each `spokes:` (or older `connects:`) entry has a `name` and a `path`
    (`~` is the home folder).
-2. **Open tasks:** in each connected repo, the files under `brain/records/tasks/`. A task is open when
+2. **Open tasks:** in each spoke repo, the files under `brain/records/tasks/`. A task is open when
    its frontmatter has `status: active` or `status: blocked`. Its id is the `id:` field, and its key
    is `<name>/<id>`.
-3. **The ranking:** projects in the order of `connects:` (move entries to re-rank them); goals and
+3. **The ranking:** projects in the order of `spokes:` (move entries to re-rank them); goals and
    pinned tasks as the numbered lines of `brain/priorities.md`. A pinned key whose task is no longer
    open should be removed. Every other open task is ordered as described at the top of this file.
 4. **Re-ranking goals or pins:** rewrite the numbered list in the new order, renumbering from 1. Keep
@@ -119,8 +126,9 @@ Everything above is plain files, so an agent with only file tools can do the sam
 - **Old untouched tasks may be dead:** offer to drop them, a cluster at a time (a project, a plan, a
   theme), not one by one. In a project that has goals, a task serving none is a candidate to drop; in
   client or delivery projects without goals, it is normal.
-- **Never express priority inside a project brain.** Ranking lives only in `priorities.md`. Changing a
-  task itself (dropping it, adding a due date) is a write to that project's brain: do it there, only
-  when the owner says so.
+- **A spoke holds its own order; this hub holds the owner's order across spokes.** Rank and pin for the
+  owner's view across projects here. A spoke's own `priorities.md` is that project's order: change it
+  there, only when the owner says so. Never put an order in a record. Changing a task itself (dropping
+  it, adding a due date) is a write to that project's brain: do it there, only when the owner says so.
 - **A plan for the day** is a note in this hub's own brain, tagged `daily-plan`:
   `reinstall-brain new note "Plan for YYYY-MM-DD" --tag daily-plan --body-file -`.

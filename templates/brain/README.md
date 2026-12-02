@@ -70,6 +70,7 @@ under `types:` in `brain.yaml`.
 - Tags are lowercase, sorted, with no duplicates.
 - Never write to `brain/.local/`: it is a rebuildable cache, and anything written there is lost.
 - When you write as an agent on someone's behalf, set `author: <agent> (for <person>)`.
-- This brain holds no rankings or priorities. Those live in a hub.
+- Records hold no rankings or priorities. This brain's own order, if it keeps one, is in
+  `brain/priorities.md` (ranked goals, pinned tasks, by bare id); a hub's order is in the hub.
 
 The full format is in the Reinstall Brain spec: https://github.com/Reinstall-Partners/reinstall-brain/blob/main/docs/brain-spec.md

@@ -11,8 +11,11 @@ Reinstall Brain fixes both, with plain markdown files in git:
 - **A brain in every repo.** `brain/` holds the project's tasks, decisions, questions, goals and plans,
   one small markdown file each. When an agent opens the repo, it already knows the open tasks and what
   was decided, and it writes down what it learns as it works.
-- **One hub over all of them.** A hub is a folder that connects your repos' brains. You rank your
-  projects and your goals; every task in every repo then falls into one order. Open the hub, type
+- **An order in every repo.** Rank a repo's goals and pin a task in its own `brain/priorities.md`, and
+  every open task there falls into one order.
+- **One hub over all of them.** A hub is a folder that connects your repos' brains, its spokes. You
+  rank your projects and your goals; every task in every repo then falls into one order, and each
+  spoke's own order sorts what you have not ranked. Open the hub, type
   `/hub`, and your agent plans the day with you from the whole picture.
 - **Nothing to run, nothing to lose.** The files are the truth. Any agent can read them with `cat` and
   `grep`, git merges them cleanly, and the small CLI that makes it fast is optional.
@@ -79,6 +82,7 @@ Just one repo, no hub: `cd <repo> && reinstall-brain init`.
 | `.claude/settings.json` | a session-start hook that loads the brain's open tasks, questions and decisions | yes |
 | `.claude/skills/brain`, `.agents/skills/brain` (and `hub` in a hub) | links to the skills in your clone, for Claude Code and for every agent that reads the open `.agents/skills` folder | no: git-ignored (managed block in `.gitignore`) |
 | in a hub only: `brain/HUB.md`, `brain/priorities.md` | the hub's agent guide, and your goal ranking | yes |
+| `brain/priorities.md` in a repo, once you rank something there | that repo's own goal ranking and pins | yes |
 
 Everything outside `brain/` is in clearly marked blocks, and your own lines are never touched.
 `reinstall-brain unwire` removes all of it again (`--dry-run` shows what it would remove) and leaves
@@ -153,7 +157,10 @@ reinstall-hub place-project <name> --top   rank a project
 reinstall-hub place-goal <brain>/<id> --at 2
 reinstall-hub place <brain>/<id> --top     pin a task ahead of the order
 
-reinstall-brain goals                      this brain's goals and the tasks serving each
+reinstall-brain goals                      this brain's goals (ranked first) and the tasks serving each
+reinstall-brain priorities | inbox         this brain's open tasks in its own order (no hub needed)
+reinstall-brain place-goal <id> --top      rank a goal in this brain; place <id> pins a task; unrank undoes it
+reinstall-brain pace [--run]               each goal's progress
 reinstall-brain supersede <old> <new>      replace a decision, keeping the old one's history
 reinstall-brain lint                       check every record; doctor checks the machine
 reinstall-brain doctor

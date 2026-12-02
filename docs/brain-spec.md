@@ -5,8 +5,9 @@ project's life: decisions, tasks, questions, insights, notes, milestones and goa
 and write it with ordinary tools. The `reinstall-brain` CLI is optional: it makes the brain faster
 and safer to use, but a brain must stay fully usable with only a text editor.
 
-A **hub** is a brain that also connects other brains and holds one person's ranking of what matters
-across all of them (see [Hub](#hub)). A **kit** is a set of skills, hooks and scripts that a team layers
+A brain may keep its own order of work: its goals ranked and a few tasks pinned, in
+`brain/priorities.md` (see [Order](#order)). A **hub** is a brain that also connects other brains, its
+**spokes**, and holds one person's ranking of what matters across all of them (see [Hub](#hub)). A **kit** is a set of skills, hooks and scripts that a team layers
 on brains for its own workflows (planning, research, agent swarms); the core never needs one (see
 [Extending a brain](#extending-a-brain)).
 
@@ -19,8 +20,9 @@ on brains for its own workflows (planning, research, agent swarms); the core nev
 3. **Merge-friendly by construction.** One record per file, random IDs, append-only logs, and no
    shared index file. Two people or agents editing different records never conflict, including
    through GitHub's merge button, which ignores custom merge drivers.
-4. **No ranking in the brain.** A brain records facts: what, status, who, when. The order of what
-   matters most belongs to a hub, per person.
+4. **No ranking in a record.** A record holds facts: what, status, who, when. Order lives in one file
+   per brain, `brain/priorities.md`, never in a field: a brain's own order there, and a hub's order
+   across its spokes in the hub's.
 5. **Primitives, not workflows.** The core defines records and how to find them. Workflows such as
    planning, research or agent swarms are built on top by kits, using the extension points below.
 
@@ -40,6 +42,7 @@ on brains for its own workflows (planning, research, agent swarms); the core nev
     │   ├── notes/
     │   ├── questions/
     │   └── tasks/
+    ├── priorities.md    optional: this brain's own order (ranked goals, pinned tasks; see Order)
     ├── <kit folders>/   optional folders owned by kits (for example plans/, research/)
     ├── .gitignore       contains `.local/`
     └── .local/          NOT committed: index.db and any kit's live state
@@ -125,7 +128,7 @@ At the hub layer, a record is named `<brain name>/<id>`, for example `web-app/7f
 | `measure_cmd` | no | string | A shell command whose output is the goal's current reading; `reinstall-hub pace --run` runs it and appends a Pace line (goals) |
 | `ranking` | no | `off` | Keeps a goal out of a hub's ranking on purpose (goals) |
 | `managed_by` | no | string | The tool that creates, re-dates and closes this record; people and hubs leave its status to that tool (tasks) |
-| `project` | no | string | In a hub's own brain: the connected project a task is for, so it ranks with that project (tasks) |
+| `project` | no | string | In a hub's own brain: the spoke project a task is for, so it ranks with that project (tasks) |
 | `covers` | no | list of `<brain>/<id>` | Project goals and tasks a hub goal counts (hub goals) |
 | `docs` | no | list of paths | Long documents this record points to, relative to `brain/` |
 | `legacy_id` | no | string | The record's id in a system it was migrated from |
@@ -191,7 +194,7 @@ types:                    # optional: extra record types (see Extending)
     path: swarm             # records anywhere under brain/swarm/ (a kit-owned folder)
     kit: example-kit
 hub: true                 # hubs only (see Hub)
-connects: []              # hubs only (see Hub)
+spokes: []                # hubs only (see Hub); older hubs: connects:
 kit:                      # hubs only, optional: the toolkit its projects use
   install: node ~/path/to/kit/install.mjs
   marker: .claude/kit-installed.json
@@ -234,8 +237,8 @@ define what a plan says, only how tasks point at it, because a hub groups and or
   an optional letter, `3b`). Each phase's task names it in its title: `Plan 003 Phase 2: Import screen`.
 - A phase is finished when the first line under its heading that starts with `**Status:** done` says so.
   `lint` reports open phase tasks whose phase the plan marks done; `lint --fix` closes them.
-- A hub keeps a plan's open phases together, in phase order, and its inbox shows each plan as one row
-  (its next open phase). A whole plan can be pinned (see [Hub](#hub)).
+- The order keeps a plan's open phases together, in phase order, and the inbox shows each plan as one
+  row (its next open phase). A whole plan can be pinned (see [Order](#order)).
 
 ## The index
 
@@ -250,16 +253,53 @@ build, add new files and drop rows whose file is gone. `index --rebuild` starts 
 Agents may query the index with any SQLite client, but must never write to it: a write there is
 lost on the next refresh.
 
+## Order
+
+Any brain can say what matters most in its own work, in an optional `brain/priorities.md`. The owner
+ranks **goals**, as a numbered list under `## Goals`, and may **pin** a few tasks ahead of everything
+else, as a numbered list under `## Tasks`:
+
+```markdown
+# Priorities
+
+## Goals
+
+1. q8r1  Importer handles every bank's CSV
+2. 7f3a  Faster widgets
+
+## Tasks
+
+1. 91c2  Fix the proration bug
+```
+
+Each line is a record id (a bare id in a brain's own file), then the title as a reminder. Line order is
+the rank: no two items are equal. Only the owner (or tools acting for them) edits this file. A pinned
+task whose status is no longer `active` or `blocked` drops off; `plan:<plan id or path>` pins a whole
+plan, which brings its open phases. Any other `##` section is the owner's own and is kept as written.
+
+Every open task then takes its place, in this order:
+
+1. pins first, in file order;
+2. the rank of the goal it serves (ranked goals first, then unranked goals, then none);
+3. its plan: a plan's open phases stay together, in phase order (see [Plans and phases](#plans-and-phases));
+4. its due date, then its age (oldest first); tasks still level are ordered by key.
+
+`reinstall-brain priorities` prints the order, `inbox` the same with each plan as one row,
+`place`/`unrank` pin and unpin, `place-goal`/`unrank-goal` rank goals, and `pace` reads each goal's
+progress. A hub runs the same commands across its spokes (`reinstall-hub priorities`, …).
+
 ## Hub
 
-A hub is a brain whose `brain.yaml` says `hub: true` and lists other brains under `connects`, in
-the owner's project order (a non-empty `connects` alone also makes a brain a hub):
+A hub is a brain whose `brain.yaml` says `hub: true` and lists other brains, its **spokes**, under
+`spokes`, in the owner's project order (a non-empty `spokes` alone also makes a brain a hub). Hubs
+written before the name changed list them under `connects`: tools read either, `reinstall-hub sync`
+renames it in place, and `lint` reports a file that has both.
 
 ```yaml
 format: 1
 name: sams-hub
 hub: true
-connects:
+spokes:
   - name: web-app
     path: ~/dev/web-app          # local clone
     remote: github.com/acme/web-app
@@ -268,24 +308,27 @@ connects:
 ```
 
 The hub keeps its own records like any brain: goals and decisions that span projects, plans for work
-across repos, a plan for the day as a note. It adds what no project brain holds, the owner's
-**ranking**, and the owner ranks only two things:
+across repos, a plan for the day as a note. It adds the bird's-eye view: the owner's **ranking across
+spokes**, by two things:
 
-- **projects**, by the order of `connects:` (the first is the most important);
-- **goals**, as a numbered list under `## Goals` in `brain/priorities.md`.
+- **projects**, by the order of `spokes:` (the first is the most important);
+- **goals**, as a numbered list under `## Goals` in the hub's `brain/priorities.md`, where every key
+  names its brain: `<brain>/<id>`.
 
-Every open task in every connected brain then takes its place from those, in this order:
+Every open task in every spoke then takes its place from those, in this order:
 
 1. its project's rank. A task kept in the hub's own brain ranks as the project it is for: its
    `project:` field, or else its plan's folder when that names a project (`brain/plans/<project>/…`);
    a hub task for no project comes after every project;
-2. the rank of the goal it serves (ranked goals first, then unranked goals, then none);
-3. its plan: a plan's open phases stay together, in phase order (see [Plans and phases](#plans-and-phases));
-4. its due date, then its age (oldest first); tasks still level are ordered by key.
+2. inside a project, the spoke's own pins (its `priorities.md`), in its file order;
+3. the rank of the goal it serves: goals the hub ranks first, in the hub's order; then goals only the
+   spoke ranks, in the spoke's order; then unranked goals, then none;
+4. its plan: a plan's open phases stay together, in phase order (see [Plans and phases](#plans-and-phases));
+5. its due date, then its age (oldest first); tasks still level are ordered by key.
 
-A task the owner wants ahead of that order is **pinned**: a numbered line under `## Tasks` in
-`priorities.md`. Pins come first, in file order; a pinned plan (`<brain>/plan:<plan id or path>`)
-brings its open phases. Pins are exceptions.
+A task the owner wants ahead of all of that is **pinned** in the hub: a numbered line under `## Tasks`
+in the hub's `priorities.md`. Hub pins come first, in file order; a pinned plan
+(`<brain>/plan:<plan id or path>`) brings its open phases. Pins are exceptions.
 
 ```markdown
 # Priorities
@@ -300,14 +343,12 @@ brings its open phases. Pins are exceptions.
 1. billing/91c2  Fix the proration bug
 ```
 
-Line order is the rank: no two items are equal. Only the owner (or tools acting for them) edits this
-file. A pinned task whose status is no longer `active` or `blocked` drops off.
-
 **Goals live at both levels.** A project's goals are in its own brain; goals that span projects are in
 the hub's brain. A task `serves` one goal in its own brain. A hub goal reaches project work one way, by
-listing `<brain>/<id>` keys in `covers`: a brain never knows which hubs read it, and holds no hub
+listing `<brain>/<id>` keys in `covers`: a spoke never knows which hubs read it, and holds no hub
 settings, so a brain can belong to many hubs and a machine can hold many hubs, each with its owner's
-own ranking.
+own ranking. A spoke's own `priorities.md` is its owner's view of that one project; each hub that
+connects it reads it, and the hub's ranking wins where both say something.
 
 A hub also carries `brain/HUB.md`, the agent guide for working it, refreshed by the tools.
 

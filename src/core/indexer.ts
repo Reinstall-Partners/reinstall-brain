@@ -220,6 +220,13 @@ export interface LintIssue {
 export function lintBrain(brain: Brain, db: Db): LintIssue[] {
   const issues: LintIssue[] = [];
   const types = new Set(brain.typeDirs.keys());
+  // A hub lists its spokes under one key: `spokes:` (older hubs: `connects:`), never both.
+  try {
+    const yml = readFileSync(path.join(brain.dir, 'brain.yaml'), 'utf8');
+    if (/^spokes:/m.test(yml) && /^connects:/m.test(yml)) {
+      issues.push({ path: 'brain.yaml', level: 'error', message: 'lists spokes under both `spokes:` and the older `connects:`: keep one (`reinstall-hub sync` folds connects: into spokes:)' });
+    }
+  } catch { /* no brain.yaml: openBrain already failed */ }
   for (const r of db.prepare('SELECT path, error FROM files WHERE error IS NOT NULL').all()) {
     issues.push({ path: String(r.path), level: 'error', message: String(r.error) });
   }

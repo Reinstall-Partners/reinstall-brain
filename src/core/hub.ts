@@ -1,6 +1,11 @@
-// A hub is a brain whose brain.yaml lists other brains under `connects`. It adds one thing a brain
-// never holds: the owner's ranking. Projects are ranked by the order of connects:, goals and pinned
-// tasks by priorities.md; every other open task takes its place from those (see priorities()).
+// A hub is a brain whose brain.yaml lists other brains, its spokes, under `spokes:` (older hubs:
+// `connects:`). Projects are ranked by the order of that list, goals and pinned tasks by priorities.md;
+// every other open task takes its place from those (see priorities()).
+//
+// The ordering code runs on any brain, not only a hub (parity): a brain on its own is a scope with no
+// spokes, and ranks its own goals and pins its own tasks in its own brain/priorities.md, where keys are
+// bare ids. A hub runs the same code over its spokes, with keys `<brain>/<id>`; a spoke's own order sorts
+// the goals the hub has not ranked, and its pins lead its unpinned tasks inside its place in the hub order.
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -133,7 +138,7 @@ export function forgetHub(nameOrPath: string): { name: string; path: string } | 
   return gone;
 }
 
-/** Registered hubs whose connects: list this folder (so their next sync would wire it again). */
+/** Registered hubs whose spokes: list this folder (so their next sync would wire it again). */
 export function hubsConnecting(root: string): string[] {
   const out: string[] = [];
   const me = realOr(root);
@@ -241,9 +246,25 @@ export function saveHub(p: string): string {
 
 // ---- creating a hub and connecting repos ----
 
-/** The key this hub's brain.yaml keeps its spokes under: `spokes`, or `connects` in an older file. */
+/** The key this hub's brain.yaml keeps its spokes under: `spokes`, or `connects` in an older file not yet synced. */
 function spokeKey(doc: Document): 'spokes' | 'connects' {
-  return doc.has('spokes') ? 'spokes' : 'connects';
+  return !doc.has('spokes') && doc.has('connects') ? 'connects' : 'spokes';
+}
+
+/**
+ * Rename an older hub's `connects:` to `spokes:` in place, keeping its comments and order. A file
+ * with both keys is left alone (lint names it). Returns whether the file changed.
+ */
+export function renameConnects(hub: Brain): boolean {
+  const file = path.join(hub.dir, 'brain.yaml');
+  const doc = parseDocument(readFileSync(file, 'utf8'));
+  if (!doc.has('connects') || doc.has('spokes')) return false;
+  const pair = (doc.contents as any).items.find((it: any) => (it.key?.value ?? it.key) === 'connects');
+  if (!pair) return false;
+  if (pair.key && typeof pair.key === 'object') pair.key.value = 'spokes';
+  else pair.key = 'spokes';
+  writeFileSync(file, String(doc));
+  return true;
 }
 
 function editYaml(brain: Brain, fn: (doc: Document) => void): void {
@@ -280,7 +301,7 @@ export function initHub(dir: string, opts: { name?: string; makeDefault?: boolea
   if (!hub.config.hub || !/^hub:\s*true\s*$/m.test(readFileSync(path.join(hub.dir, 'brain.yaml'), 'utf8'))) {
     editYaml(hub, (doc) => {
       doc.set('hub', true);
-      if (!doc.has('connects')) doc.set('connects', doc.createNode([]));
+      if (!doc.has(spokeKey(doc))) doc.set(spokeKey(doc), doc.createNode([]));
     });
     hub = openBrain(root);
   }
@@ -318,7 +339,7 @@ function kitFor(hub: Brain, root: string): { install: string } | null {
   }
 }
 
-/** Connect a project repo to a hub: set up its brain if it has none, list it in connects:, and wire it. */
+/** Connect a project repo to a hub: set up its brain if it has none, list it in spokes:, and wire it. */
 export function connectRepo(hub: Brain, repo: string, opts: { name?: string } = {}): ConnectResult {
   let abs = path.resolve(expandHome(repo));
   // A bare name that is not a folder here is a repo in the dev folder: `connect web-app`.
@@ -353,7 +374,7 @@ export function connectRepo(hub: Brain, repo: string, opts: { name?: string } = 
   return { name, root, createdBrain, already: !!existing, wired, kit: kitFor(hub, root) };
 }
 
-/** Remove a brain from the hub's connects:. Its own wiring stays: it may belong to another hub. */
+/** Remove a brain from the hub's spokes:. Its own wiring stays: it may belong to another hub. */
 export function disconnectRepo(hub: Brain, name: string): boolean {
   if (!hub.config.spokes.some((c) => c.name === name)) return false;
   editYaml(hub, (doc) => {
@@ -369,9 +390,10 @@ export interface SyncResult {
   lines: { where: string; wired: WireLine[]; error?: string }[];
 }
 
-/** Re-wire a hub and every connected repo that is on this machine. */
+/** Re-wire a hub and every spoke repo that is on this machine; an older hub's `connects:` becomes `spokes:`. */
 export function syncHub(hub: Brain): SyncResult {
-  const lines: SyncResult['lines'] = [{ where: hub.config.name, wired: wire(hub.root, 'hub') }];
+  const renamed = renameConnects(hub);
+  const lines: SyncResult['lines'] = [{ where: hub.config.name, wired: [...(renamed ? [{ kind: 'write', what: 'brain/brain.yaml (connects: is now spokes:)' } as WireLine] : []), ...wire(hub.root, 'hub')] }];
   for (const c of hub.config.spokes) {
     const root = c.path ? locateBrain(connectPath(hub, c.path)) : undefined;
     if (!root) {
@@ -397,6 +419,8 @@ CREATE TABLE items (
   measure TEXT, done_when TEXT, plan TEXT, plan_id TEXT, plan_brain TEXT, managed_by TEXT, ranking TEXT, project TEXT
 );
 CREATE TABLE IF NOT EXISTS brains (name TEXT PRIMARY KEY, ord INTEGER, root TEXT, records INTEGER, error TEXT);
+DROP TABLE IF EXISTS spoke_order;
+CREATE TABLE spoke_order (brain TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL);
 `;
 
 export interface HubIndexResult {
@@ -410,8 +434,8 @@ export async function openHubDb(hub: Brain): Promise<Db> {
   return db;
 }
 
-/** Refresh every connected brain's own index, then copy its records into the hub's index. The hub's own brain counts too. */
-/** A connected brain's folder: `~` is the home folder, and a relative path is relative to the hub's folder. */
+/** Refresh every spoke brain's own index, then copy its records into the hub's index. The hub's own brain counts too. */
+/** A spoke brain's folder: `~` is the home folder, and a relative path is relative to the hub's folder. */
 export function connectPath(hub: Brain, p: string): string {
   return path.resolve(hub.root, expandHome(p));
 }
@@ -420,9 +444,10 @@ export async function indexHub(hub: Brain, db: Db): Promise<HubIndexResult> {
   const result: HubIndexResult = { brains: [] };
   db.exec('BEGIN');
   try {
-    db.exec('DELETE FROM items; DELETE FROM brains;');
+    db.exec('DELETE FROM items; DELETE FROM brains; DELETE FROM spoke_order;');
     const ins = db.prepare('INSERT OR REPLACE INTO items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     const insB = db.prepare('INSERT OR REPLACE INTO brains VALUES (?,?,?,?,?)');
+    const insO = db.prepare('INSERT INTO spoke_order VALUES (?,?,?,?)');
     const sources = [{ name: hub.config.name, path: hub.root }, ...hub.config.spokes];
     for (const [ord, c] of sources.entries()) {
       const root = c.path ? locateBrain(connectPath(hub, c.path)) : undefined;
@@ -440,6 +465,12 @@ export async function indexHub(hub: Brain, db: Db): Promise<HubIndexResult> {
       }
       result.brains.push({ name: c.name, root, records: rows.length });
       insB.run(c.name, ord, root, rows.length, null);
+      // A spoke's own order (its brain/priorities.md), keyed as the hub names it. The hub's own file is the hub's ranking.
+      if (ord > 0) {
+        const own = readPrioritiesFile(opened.brain, c.name);
+        own.goals.forEach((k, i) => insO.run(c.name, 'goal', k, i));
+        own.tasks.forEach((k, i) => insO.run(c.name, 'pin', k, i));
+      }
     }
     db.exec('COMMIT');
   } catch (e) {
@@ -473,14 +504,15 @@ function goalMap(hub: Brain, db: Db): GoalMap {
   const titles = new Map<string, string>();
   for (const g of db.prepare("SELECT key, title FROM items WHERE type = 'goal'").all()) titles.set(String(g.key), String(g.title));
   const coveredBy = new Map<string, string>();
-  for (const g of db.prepare("SELECT key, covers FROM items WHERE type = 'goal' AND brain = ? AND status IN ('active','blocked') ORDER BY created").all(hub.config.name)) {
+  // covers: and hub goals belong to a hub; a brain ordering its own work has only its own goals.
+  if (hub.config.hub) for (const g of db.prepare("SELECT key, covers FROM items WHERE type = 'goal' AND brain = ? AND status IN ('active','blocked') ORDER BY created").all(hub.config.name)) {
     for (const k of JSON.parse(String(g.covers ?? '[]')) as string[]) if (!coveredBy.has(k)) coveredBy.set(k, String(g.key));
   }
   return {
     resolve(key, brain, serves) {
       const projectGoal = serves ? `${brain}/${serves}` : null;
       let hubGoal = coveredBy.get(key) ?? (projectGoal ? coveredBy.get(projectGoal) : undefined) ?? null;
-      if (!hubGoal && projectGoal && brain === hub.config.name) hubGoal = projectGoal; // a task in the hub serving a hub goal
+      if (!hubGoal && projectGoal && brain === hub.config.name && hub.config.hub) hubGoal = projectGoal; // a task in the hub serving a hub goal
       const goal = projectGoal ?? hubGoal;
       return {
         goal,
@@ -492,7 +524,7 @@ function goalMap(hub: Brain, db: Db): GoalMap {
   };
 }
 
-/** Every open goal (the hub's own and each connected brain's), ranked ones first, with how many open tasks serve each. */
+/** Every open goal (the hub's own and each spoke brain's), ranked ones first, with how many open tasks serve each. */
 export function goals(hub: Brain, db: Db, opts: { prune?: boolean } = {}): { ranked: (GoalItem & { rank: number })[]; unranked: GoalItem[]; not_ranked: GoalItem[]; dropped: string[] } {
   const gm = goalMap(hub, db);
   const tasks = db.prepare("SELECT * FROM items WHERE type = 'task' AND status IN ('active','blocked')").all().map((r) => toItem(r, gm));
@@ -501,7 +533,7 @@ export function goals(hub: Brain, db: Db, opts: { prune?: boolean } = {}): { ran
     const key = base.key;
     return {
       ...base,
-      level: base.brain === hub.config.name ? 'hub' : 'project',
+      level: base.brain === hub.config.name && hub.config.hub ? 'hub' : 'project',
       measure: (r.measure as string) ?? null,
       done_when: (r.done_when as string) ?? null,
       covers: JSON.parse(String(r.covers ?? '[]')),
@@ -532,8 +564,8 @@ export function goals(hub: Brain, db: Db, opts: { prune?: boolean } = {}): { ran
 /** Put a goal at a position in the Goals section of priorities.md. */
 export function placeGoal(hub: Brain, db: Db, key: string, pos: Position): number {
   const item = db.prepare('SELECT * FROM items WHERE key = ?').get(key);
-  if (!item) throw new Error(`no item "${key}" in the hub index (use <brain>/<id>)`);
-  if (item.type !== 'goal') throw new Error(`${key} is a ${item.type}, not a goal: use reinstall-hub place for tasks`);
+  if (!item) throw new Error(`no record "${key}" here${hub.config.hub ? ' (use <brain>/<id>)' : ''}`);
+  if (item.type !== 'goal') throw new Error(`${key} is a ${item.type}, not a goal: use place for tasks`);
   const file = readPrioritiesFile(hub);
   const keys = file.goals.filter((k) => k !== key);
   const i = positionIndex(keys, pos);
@@ -574,15 +606,28 @@ export function prioritiesPath(hub: Brain): string {
   return path.join(hub.dir, 'priorities.md');
 }
 
-const LINE = /^\s*(?:\d+[.)]|[-*])\s+([a-z0-9-]+\/[^\s]+)/;
-const HEADER = '# Priorities\n\nGoals are ranked here (line order is the rank). Tasks under `## Tasks` are pinned ahead of the derived\norder (project, goal, plan, due date). Edit by moving lines, or with `reinstall-hub place-goal` and\n`reinstall-hub place`. Projects are ranked by the order of `connects:` in brain.yaml.\n';
+/** A ranked line: `1. <key>  <title>`. A key is `<brain>/<id>`, `<brain>/plan:<path>`, or in a brain's own file a bare id or `plan:<path>`. */
+const LINE = /^\s*(?:\d+[.)]|[-*])\s+((?:[a-z0-9-]+\/)?plan:\S+|[a-z0-9-]+\/\S+|[a-z0-9]{1,8})(?=\s|$)/;
+const BRAIN_HEADER = '# Priorities\n\nThis brain\'s own order. Goals are ranked here (line order is the rank). Tasks under `## Tasks` are pinned ahead of\nthe derived order (goal, plan, due date). Edit by moving lines, or with `reinstall-brain place-goal` and\n`reinstall-brain place`. A hub that connects this brain uses this order for the goals it has not ranked itself.\n';
+const HEADER = '# Priorities\n\nGoals are ranked here (line order is the rank). Tasks under `## Tasks` are pinned ahead of the derived\norder (project, goal, plan, due date). Edit by moving lines, or with `reinstall-hub place-goal` and\n`reinstall-hub place`. Projects are ranked by the order of `spokes:` in brain.yaml.\n';
+
+/** `k3x9` -> `<name>/k3x9`, `plan:p` -> `<name>/plan:p`; a key that names its brain is kept. */
+export function qualifyKey(name: string, k: string): string {
+  return /^[a-z0-9-]+\//.test(k) ? k : `${name}/${k}`;
+}
+
+/** How a brain's own priorities.md writes a key: a hub keeps `<brain>/<id>`; a brain on its own drops its own name. */
+function fileKey(brain: Brain, k: string): string {
+  const own = `${brain.config.name}/`;
+  return !brain.config.hub && k.startsWith(own) ? k.slice(own.length) : k;
+}
 
 /**
  * priorities.md holds an optional `## Goals` section (ranked goals) and the pinned tasks (under
  * `## Tasks`, or before any heading). Any other `##` section is the owner's own: it is not read as
  * a ranking, and it is kept as written when the file is rewritten.
  */
-export function readPrioritiesFile(hub: Brain): { goals: string[]; tasks: string[]; extra: string } {
+export function readPrioritiesFile(hub: Brain, name: string = hub.config.name): { goals: string[]; tasks: string[]; extra: string } {
   const file = prioritiesPath(hub);
   const out = { goals: [] as string[], tasks: [] as string[], extra: '' };
   if (!existsSync(file)) return out;
@@ -597,16 +642,17 @@ export function readPrioritiesFile(hub: Brain): { goals: string[]; tasks: string
     }
     if (section === 'other') { extra.push(line); continue; }
     const m = LINE.exec(line);
-    if (m && !out[section].includes(m[1])) out[section].push(m[1]);
+    const k = m && qualifyKey(name, m[1]);
+    if (k && !out[section].includes(k)) out[section].push(k);
   }
   out.extra = extra.join('\n').replace(/\s+$/, '');
   return out;
 }
 
 export function writePrioritiesFile(hub: Brain, lists: { goals: string[]; tasks: string[]; extra?: string }, titles: Map<string, string>): void {
-  const fmt = (keys: string[]) => keys.map((k, i) => `${i + 1}. ${k}  ${titles.get(k) ?? ''}`.trimEnd()).join('\n');
+  const fmt = (keys: string[]) => keys.map((k, i) => `${i + 1}. ${fileKey(hub, k)}  ${titles.get(k) ?? ''}`.trimEnd()).join('\n');
   const extra = lists.extra ?? readPrioritiesFile(hub).extra;
-  let text = HEADER;
+  let text = hub.config.hub ? HEADER : BRAIN_HEADER;
   if (lists.goals.length) text += `\n## Goals\n\n${fmt(lists.goals)}\n\n## Tasks\n`;
   text += lists.tasks.length ? `\n${fmt(lists.tasks)}\n` : '';
   if (extra) text += `\n${extra}\n`;
@@ -629,8 +675,8 @@ function goalTitlesFromFile(hub: Brain): Map<string, string> {
   const file = prioritiesPath(hub);
   if (!existsSync(file)) return out;
   for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const m = /^\s*\d+[.)]\s+([a-z0-9-]+\/\S+)\s+(.*)$/.exec(line);
-    if (m) out.set(m[1], m[2]);
+    const m = /^\s*\d+[.)]\s+(\S+)\s+(.*)$/.exec(line);
+    if (m) out.set(qualifyKey(hub.config.name, m[1]), m[2]);
   }
   return out;
 }
@@ -648,7 +694,7 @@ function positionIndex(keys: string[], pos: Position): number {
 /**
  * The order of every open task (D1 of the hub's design): pinned tasks first, in the order of
  * priorities.md; then everything else, derived, by
- *   1. project order (`connects:` in file order). A task in the hub's own brain ranks as the project it
+ *   1. project order (`spokes:` in file order). A task in the hub's own brain ranks as the project it
  *      is for: its `project:` field, else the plan folder it belongs to when that names a project
  *      (`brain/plans/<project>/…`); one for no project comes after every project,
  *   2. the rank of the goal the task rolls up to (ranked goals first, then unranked goals, then none),
@@ -782,7 +828,7 @@ function derivedOrder(hub: Brain, db: Db, gm: GoalMap): Record<string, unknown>[
   const rows = db.prepare("SELECT * FROM items WHERE type = 'task' AND status IN ('active','blocked')").all();
   const goalRank = new Map(readPrioritiesFile(hub).goals.map((k, i) => [k, i]));
   const NONE = Number.MAX_SAFE_INTEGER;
-  // Project rank from the live connects: list (the index may predate a reorder).
+  // Project rank from the live spokes: list (the index may predate a reorder).
   const projectRank = new Map<string, number>(hub.config.spokes.map((c, i) => [c.name, i] as [string, number]));
   const rankOfProject = (r: Record<string, unknown>): number => {
     if (r.brain !== hub.config.name) return projectRank.get(String(r.brain)) ?? NONE;
@@ -791,11 +837,24 @@ function derivedOrder(hub: Brain, db: Db, gm: GoalMap): Record<string, unknown>[
     const p = [r.project as string | undefined, scope].find((n) => n && projectRank.has(n));
     return p ? projectRank.get(p)! : hub.config.spokes.length;
   };
-  const rankOf = (r: Record<string, unknown>): number => {
+  // Each spoke's own order (D5): its ranked goals sort the goals the hub has not ranked, and its pins
+  // lead its unpinned tasks inside the spoke's place. A pinned plan brings its open phases, in order.
+  const spokeGoal = new Map<string, number>();
+  const spokePin = new Map<string, number>();
+  for (const o of db.prepare('SELECT kind, key, ord FROM spoke_order ORDER BY brain, kind, ord').all()) {
+    const k = String(o.key);
+    const ord = Number(o.ord);
+    if (o.kind === 'goal') { spokeGoal.set(k, ord); continue; }
+    const pk = parsePlanKey(k);
+    if (!pk) { if (!spokePin.has(k)) spokePin.set(k, ord); continue; }
+    planTasks(db, pk.brain, pk.path).forEach((t, i) => { if (!spokePin.has(String(t.key))) spokePin.set(String(t.key), ord + i / 1000); });
+  }
+  const rankOf = (r: Record<string, unknown>): [number, number] => {
     const g = gm.resolve(String(r.key), String(r.brain), (r.serves as string) ?? null);
     const ranked = [g.hub_goal, g.goal].map((k) => (k ? goalRank.get(k) : undefined)).find((x) => x !== undefined);
-    if (ranked !== undefined) return ranked;
-    return g.goal || g.hub_goal ? NONE - 1 : NONE;
+    const own = g.goal ? spokeGoal.get(g.goal) ?? NONE : NONE;
+    if (ranked !== undefined) return [ranked, own];
+    return [g.goal || g.hub_goal ? NONE - 1 : NONE, own];
   };
   // A plan's phases form one group, placed by the group's earliest due date, then its oldest phase.
   const groups = new Map<string, { due: string; created: string }>();
@@ -809,7 +868,7 @@ function derivedOrder(hub: Brain, db: Db, gm: GoalMap): Record<string, unknown>[
   const keyed = rows.map((r) => {
     const g = groupOf(r);
     const gi = groups.get(g)!;
-    return { r, k: [rankOfProject(r), rankOf(r), gi.due, gi.created, g, phaseNumber(String(r.title)) ?? NONE, (r.due as string) || '9999', String(r.created)] as (number | string)[] };
+    return { r, k: [rankOfProject(r), spokePin.get(String(r.key)) ?? NONE, ...rankOf(r), gi.due, gi.created, g, phaseNumber(String(r.title)) ?? NONE, (r.due as string) || '9999', String(r.created)] as (number | string)[] };
   });
   keyed.sort((a, b) => {
     for (let i = 0; i < a.k.length; i++) if (a.k[i] !== b.k[i]) return a.k[i] < b.k[i] ? -1 : 1;
@@ -901,7 +960,7 @@ export interface MoveResult {
 }
 
 /**
- * Move a record to another connected brain, keeping its id: write it there, mark the source
+ * Move a record to another spoke brain, keeping its id: write it there, mark the source
  * dropped with a pointer, and repoint the hub (goal covers:, pins). Links that cannot resolve in
  * the target become notes in the body: a parent, a goal it serves. A plan link stays resolvable
  * through meta.plan_brain. Goals are not moved (their tasks would lose them).
@@ -981,7 +1040,7 @@ export async function moveRecord(hub: Brain, db: Db, key: string, toBrain: strin
   return { from: key, to: newKey, file, covers, pinned };
 }
 
-// ---- projects: the order of connects: is the project ranking ----
+// ---- projects: the order of spokes: is the project ranking ----
 
 export interface ProjectItem {
   name: string;
@@ -1003,7 +1062,7 @@ export function projects(hub: Brain, db: Db): ProjectItem[] {
   });
 }
 
-/** Move a project in connects: (its rank). Returns its new rank and the pins that still go ahead of the derived order. */
+/** Move a project in spokes: (its rank). Returns its new rank and the pins that still go ahead of the derived order. */
 export function placeProject(hub: Brain, db: Db, name: string, pos: Position): { rank: number; pins: string[] } {
   const names = hub.config.spokes.map((c) => c.name);
   if (!names.includes(name)) throw new Error(`no project "${name}" in this hub (see reinstall-hub projects)`);

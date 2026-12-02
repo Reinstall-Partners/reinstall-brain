@@ -23,6 +23,7 @@ All project knowledge lives in `brain/`: one markdown file per record, committed
   A task names the one goal it serves with `serves: <goal id>`. When you add a task, ask which goal it
   serves; `reinstall-brain goals` shows each goal with the open tasks serving it, and the tasks
   serving none.
-- **No rankings in a brain.** Priority lives in a hub's `priorities.md`, never in a record.
+- **No rankings in a record.** Order lives in `brain/priorities.md` (this brain's own, on the owner's
+  word: `reinstall-brain place-goal`, `place`) or in a hub's; never in a field.
 - **Long documents** (plans, research, specs) live in their own files; a record points at one with
   `--set docs=<path relative to brain/>`.

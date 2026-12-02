@@ -180,6 +180,23 @@ describe('hubs', () => {
       expect(disconnectRepo(hub, 'kappa')).toBe(true);
       expect(openBrain(hubDir).config.spokes.map((c) => c.name)).toEqual(['lambda']);
     }
+    // sync folds an older hub's connects: into spokes:, keeping comments and order; lint names a file with both.
+    writeFileSync(yml, `format: 1\nname: spoke-keys\nhub: true\n# my projects, most important first\nconnects:\n  - name: kappa # the first\n    path: ${a}\n  - name: lambda\n    path: ${b}\n`);
+    syncHub(openBrain(hubDir));
+    const synced = readFileSync(yml, 'utf8');
+    expect(synced).toContain('# my projects, most important first\nspokes:\n  - name: kappa # the first');
+    expect(synced).not.toMatch(/^connects:/m);
+    expect(openBrain(hubDir).config.spokes.map((c) => c.name)).toEqual(['kappa', 'lambda']);
+    writeFileSync(yml, `${synced}connects:\n  - name: kappa\n    path: ${a}\n`);
+    const { lintBrain } = await import('../src/core/indexer.js');
+    const o = await openFresh(openBrain(hubDir));
+    expect(lintBrain(o.brain, o.db).some((i) => i.path === 'brain.yaml' && i.level === 'error')).toBe(true);
+    o.db.close();
+    // A new hub writes spokes:.
+    const fresh = path.join(base, 'spoke-keys-new');
+    initHub(fresh);
+    expect(readFileSync(path.join(fresh, 'brain', 'brain.yaml'), 'utf8')).toMatch(/^spokes:/m);
+
     // A brain.yaml with no hub: line is still a hub when it lists spokes.
     writeFileSync(yml, `format: 1\nname: spoke-keys\nspokes:\n  - name: kappa\n    path: ${a}\n`);
     expect(openBrain(hubDir).config.hub).toBe(true);
@@ -195,7 +212,7 @@ describe('hubs', () => {
     createRecord(o, { type: 'task', title: 'Widget task' });
     o.db.close();
     const yml = path.join(hubDir, 'brain', 'brain.yaml');
-    writeFileSync(yml, readFileSync(yml, 'utf8').replace(/^connects:.*$/m, 'connects:\n  - name: widgets\n    path: ../widgets'));
+    writeFileSync(yml, readFileSync(yml, 'utf8').replace(/^(?:spokes|connects):.*$/m, 'spokes:\n  - name: widgets\n    path: ../widgets'));
     expect(openBrain(hubDir).config.spokes.map((c) => c.path)).toEqual(['../widgets']);
     const db = await openHubDb(openBrain(hubDir));
     await indexHub(openBrain(hubDir), db);
