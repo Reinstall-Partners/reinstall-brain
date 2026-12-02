@@ -75,7 +75,33 @@ When the piece of work is done, or the session must stop:
 2. Report in a line or two: what was done, what is next.
 3. End the turn. Never ask "want me to keep going?" and never start a second piece of work on your own:
    plain `/next` is one piece of work. A loop starts only from `/next loop` (below), or `/loop` after `/next`.
+   Inside an agreed loop, go back to step 2 of the loop instead of ending.
 
 ## /next loop
 
-Loop mode is not built yet: say so in one line, then do plain `/next`.
+Only on the user's word: `/next loop`, or `/loop` around `/next`. Plain `/next` never becomes a loop.
+
+1. **Propose, once.** Run `reinstall-brain next --json`, then propose the scope and a stop condition the
+   brain can check, in one line, and wait for one yes:
+
+   ```confirm
+   Loop on [Plan 008](brain/plans/008_2026-11-30_website.md) until its open phases reach zero, stopping for anything only you can do. Go?
+   ```
+
+   | Scope (`--within`) | Stop condition |
+   |---|---|
+   | `plan:<plan id>`, the pick's plan | its open phases reach zero (`within.done`) |
+   | `goal:<goal id>`, the pick's goal | a reading of its `measure_cmd` (`reinstall-brain pace --run`) reaches the finish line, or nothing open serves it |
+   | `pins` | the pinned list is empty |
+
+   Every loop also stops when the next item is the owner's (below). In a hub, prefix the spoke:
+   `--within <spoke>/plan:<id>`.
+2. **Each round,** with no confirmation: `reinstall-brain next --within <scope> --json`; do that piece of
+   work (section 3); write its `left_off` line (section 4, step 1); check the stop condition.
+3. **Stop and report** when the condition is met, when `within.done` is true (the next candidate would be
+   outside the scope), when the next item is the owner's (a task assigned to a person, or one only a person
+   can do: approve, sign, send to a client, spend, decide), or when a failure repeats after two honest
+   fixes. The report lists what was done and what waits, as links, in a few lines. Then end.
+4. **`/loop` after `/next`** (Claude Code): the first round's confirmation carries the proposed stop
+   condition, as in step 1. Later rounds see the agreed scope earlier in the conversation and do not ask
+   again: each round is step 2. When a stop in step 3 is reached, end the loop (stop the wakeups) and report.

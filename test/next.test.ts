@@ -8,7 +8,7 @@ import path from 'node:path';
 import { initBrain, openFresh, createRecord, updateRecord } from '../src/core/ops.js';
 import { openBrain } from '../src/core/brain.js';
 import { openHubDb, indexHub, placeGoal, locateHub } from '../src/core/hub.js';
-import { next, readPlan, planOfPath, WEIGHTS } from '../src/core/next.js';
+import { next, readPlan, planOfPath, WEIGHTS, inScope } from '../src/core/next.js';
 
 const DAY = 86400;
 
@@ -270,5 +270,38 @@ describe('next', () => {
     const done = updateRecord(o, t.id, { status: 'done' });
     o.db.close();
     expect(readFileSync(path.join(dir, done.path), 'utf8')).not.toContain('left_off');
+  });
+});
+
+describe('loop mode', () => {
+  it('keeps to its scope, says when the scope is done, and plain next stays one piece of work', async () => {
+    const dir = repo('acme');
+    const a = 'brain/plans/001_2026-01-01_alpha.md';
+    const b = 'brain/plans/002_2026-01-01_beta.md';
+    await addPlan(dir, a, 'Alpha', [{ num: 1, title: 'One', items: [[false, 'A1']] }, { num: 2, title: 'Two', items: [[false, 'A2']] }]);
+    await addPlan(dir, b, 'Beta', [{ num: 1, title: 'One', items: [[false, 'B1']] }]);
+    commit(dir, 'plans', 20 * DAY);
+    // Recent work is on Beta: plain next follows the thread there, but a loop on Alpha stays in Alpha.
+    writeFileSync(path.join(dir, b), `${readFileSync(path.join(dir, b), 'utf8')}\nNotes.\n`);
+    commit(dir, 'beta notes', 3600);
+    expect((await run(dir)).pick?.key).toBe(`acme/plan:${b}`);
+    let r = await run(dir, { within: 'plan:001' });
+    expect(r.pick?.key).toBe(`acme/plan:${a}`);
+    expect(r.within).toEqual({ scope: 'plan:001', open: 1, done: false });
+    // Alpha's phases all done: the loop's stop condition, though Beta is still open (outside the scope).
+    writeFileSync(path.join(dir, a), planText('Alpha', [{ num: 1, title: 'One', done: true, items: [[true, 'A1']] }, { num: 2, title: 'Two', done: true, items: [[true, 'A2']] }]));
+    const o = await openFresh(openBrain(dir));
+    for (const t of o.db.prepare("SELECT id FROM records WHERE type = 'task' AND title LIKE 'Plan 001%'").all()) updateRecord(o, String(t.id), { status: 'done' });
+    o.db.close();
+    commit(dir, 'alpha done', 60);
+    r = await run(dir, { within: 'plan:001' });
+    expect(r.within?.done).toBe(true);
+    expect(r.pick).toBeNull();
+    expect((await run(dir)).pick?.key).toBe(`acme/plan:${b}`);
+    expect(() => inScope(openBrain(dir), null as never, 'nonsense')).toThrow(/--within takes/);
+    // The skill: plain /next ends after one piece of work; a loop only from /next loop or /loop.
+    const skill = readFileSync(path.join(__dirname, '..', 'skills', 'next', 'SKILL.md'), 'utf8');
+    expect(skill).toMatch(/Never ask "want me to keep going\?" and never start a second piece of work/);
+    expect(skill).toMatch(/Plain `\/next` never becomes a loop/);
   });
 });

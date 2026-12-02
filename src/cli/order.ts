@@ -16,8 +16,10 @@ export const ORDER_COMMANDS = ['next', 'priorities', 'inbox', 'place', 'unrank',
 export function orderHelp(hub: boolean): string {
   const key = hub ? '<brain/id>' : '<id>';
   const plan = hub ? '<brain>/plan:<id|path>' : 'plan:<id|path>';
-  return `  next [words] [--alternatives N]   what to work on now, and why: the thread you were on, else the top of
-                                   the order (a plan's next batch, or a task); words pick the best match
+  return `  next [words] [--alternatives N] [--within SCOPE]   what to work on now, and why: the thread you were on,
+                                   else the top of the order (a plan's next batch, or a task); words pick the
+                                   best match; --within plan:<id>|goal:<id>|pins keeps to a loop's scope and
+                                   says when nothing open is left in it
   priorities [--pins] [--limit N]  every open task in order, pins first (--pins: only the pins)
   inbox [--brain NAME] [--unserved] [--limit N] [--flat]   what is not pinned, in order: each plan is one row
                                    (its next open phase); --flat lists every task; --unserved: serving no goal
@@ -68,14 +70,16 @@ export async function orderCommand(cmd: string, pos: string[], a: Args, scope: B
   switch (cmd) {
     case 'next': {
       const n = Number(a.value('alternatives') ?? 0);
-      const r = next(scope, db, { words: pos, alternatives: Number.isFinite(n) ? n : 0 });
+      const within = a.value('within');
+      const r = next(scope, db, { words: pos, alternatives: Number.isFinite(n) ? n : 0, within });
       const line = (c: Candidate) => {
         const where = c.plan?.item ? `, from "${c.plan.item}"` : '';
         const count = c.plan?.total ? ` (${c.plan.done} of ${c.plan.total} done)` : '';
         return `${c.title}${where}${count}: ${c.why}`;
       };
       out(r, () => {
-        if (!r.pick) console.log(pos.length ? `nothing open matches "${pos.join(' ')}"` : '(nothing open)');
+        if (r.within?.done) console.log(`nothing open left within ${r.within.scope}`);
+        else if (!r.pick) console.log(pos.length ? `nothing open matches "${pos.join(' ')}"` : '(nothing open)');
         else {
           console.log(line(r.pick));
           if (r.pick.left_off) console.log(`  left off: ${r.pick.left_off}`);

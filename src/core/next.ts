@@ -182,6 +182,8 @@ export function gitActivity(root: string, brain: string, days = RECENT_DAYS): Ac
 export interface PlanInfo {
   /** `<brain>:<plan path>`. */
   key: string;
+  /** The plan's handle for people: its tasks' plan_id, else its file's number. */
+  id: string;
   file: string;
   title: string;
   /** The first open phase, the item to resume at, and items ticked of all in that phase. */
@@ -217,6 +219,8 @@ export interface Candidate {
   blocked: boolean;
   /** Unix seconds of the latest commit that touched it, in the recent window. */
   last_activity: number | null;
+  /** Who the task is assigned to, when someone is: work for a person, not an agent, may be theirs. */
+  assignee: string | null;
 }
 
 export interface DeadlineFlag {
@@ -228,6 +232,13 @@ export interface DeadlineFlag {
   file: string;
 }
 
+/** A loop's scope (D4): only work inside it is picked, and `done` says when nothing open is left in it. */
+export interface Within {
+  scope: string;
+  open: number;
+  done: boolean;
+}
+
 export interface NextResult {
   pick: Candidate | null;
   /** How the pick was made. */
@@ -235,6 +246,7 @@ export interface NextResult {
   confident: boolean;
   flag: DeadlineFlag | null;
   alternatives: Candidate[];
+  within?: Within;
 }
 
 type Row = Record<string, unknown>;
@@ -387,11 +399,11 @@ export function candidates(scope: Brain, db: Db, opts: { activity?: Activity[] }
       group, why, goal, goal_title: goal ? goalTitle.get(goal) ?? null : null, goal_rank: rankOfGoal(goal),
       file, task: t ? String(t.key) : null, left_off: t?.left_off ? String(t.left_off) : null,
       plan: {
-        key: k, file, title: doc.title, phase: first?.num ?? null, phase_title: first?.title || null, item,
+        key: k, id: handle, file, title: doc.title, phase: first?.num ?? null, phase_title: first?.title || null, item,
         done: first?.items.filter((i) => i.done).length ?? 0, total, open_phases: openPhases.length,
         open_questions: doc.open_questions, review: doc.review.length,
       },
-      differs, blocked, last_activity: last || null,
+      differs, blocked, last_activity: last || null, assignee: t?.assignee ? String(t.assignee) : null,
     });
   }
 
@@ -407,7 +419,7 @@ export function candidates(scope: Brain, db: Db, opts: { activity?: Activity[] }
       why: t.left_off ? 'you left off here' : last ? 'recent work on this task' : 'next in your order',
       goal, goal_title: goal ? goalTitle.get(goal) ?? null : null, goal_rank: rankOfGoal(goal),
       file: String(t.file), task: String(t.key), left_off: t.left_off ? String(t.left_off) : null,
-      differs: [], blocked: isBlocked(t), last_activity: last,
+      differs: [], blocked: isBlocked(t), last_activity: last, assignee: t.assignee ? String(t.assignee) : null,
     };
   }
 }
@@ -481,10 +493,32 @@ function deadline(scope: Brain, db: Db, pick: Candidate | null, record: boolean)
  * What to work on now. `words` narrows to the best match; `alternatives` returns that many more,
  * in order. `record: false` leaves the shown-today state for overdue flags alone.
  */
-export function next(scope: Brain, db: Db, opts: { words?: string[]; alternatives?: number; record?: boolean; days?: number } = {}): NextResult {
+/**
+ * Does a candidate fall inside a loop's scope? `plan:<id or path>` (a hub may prefix `<brain>/`), `goal:<id>`
+ * (`<brain>/<id>` in a hub), or `pins` (the owner's pinned work).
+ */
+export function inScope(scope: Brain, db: Db, within: string): (c: Candidate) => boolean {
+  const own = scope.config.name;
+  const m = /^(?:([a-z0-9-]+)\/)?(plan|goal):(.+)$/.exec(within);
+  if (within === 'pins') {
+    const pinned = new Set([...orderBuckets(scope, db)].filter(([, b]) => b[0] === -1).map(([k]) => k));
+    return (c) => pinned.has(c.key) || (!!c.task && pinned.has(c.task));
+  }
+  if (!m) throw new Error(`--within takes plan:<id or path>, goal:<id> or pins, not "${within}"`);
+  const brain = m[1] ?? (scope.config.hub ? null : own);
+  if (m[2] === 'plan') {
+    const ref = m[3];
+    return (c) => c.kind === 'plan' && !!c.plan && (c.plan.id === ref || c.plan.key.endsWith(`:${ref}`) || c.plan.key.split(':')[1]?.includes(ref)) && (!brain || c.key.startsWith(`${brain}/`));
+  }
+  const goal = brain ? `${brain}/${m[3]}` : m[3];
+  return (c) => !!c.goal && (c.goal === goal || c.goal.endsWith(`/${goal}`));
+}
+
+export function next(scope: Brain, db: Db, opts: { words?: string[]; alternatives?: number; record?: boolean; days?: number; within?: string } = {}): NextResult {
   const roots = brainRoots(db);
   const activity = [...roots].flatMap(([name, root]) => gitActivity(root, name, opts.days ?? RECENT_DAYS)).sort((a, b) => b.time - a.time);
-  const all = candidates(scope, db, { activity });
+  const fits = opts.within ? inScope(scope, db, opts.within) : () => true;
+  const all = candidates(scope, db, { activity }).filter(fits);
   const ranked = rankCandidates(scope, db, all);
   const words = (opts.words ?? []).map((w) => w.toLowerCase()).filter(Boolean);
 
@@ -514,7 +548,9 @@ export function next(scope: Brain, db: Db, opts: { words?: string[]; alternative
   const spokeOrder = Number(db.prepare('SELECT count(*) AS n FROM spoke_order').get()?.n ?? 0);
   const confident = reason === 'match' || reason === 'thread' || (reason === 'order' && (prio.goals.length > 0 || prio.tasks.length > 0 || spokeOrder > 0));
   const alternatives = opts.alternatives ? ranked.filter((c) => c.key !== pick?.key && !c.blocked).slice(0, opts.alternatives) : [];
-  return { pick, reason, confident, flag: deadline(scope, db, pick, opts.record !== false), alternatives };
+  const open = all.filter((c) => c.group !== 'questions').length;
+  const within = opts.within ? { scope: opts.within, open, done: open === 0 } : undefined;
+  return { pick, reason, confident: within ? true : confident, flag: deadline(scope, db, pick, opts.record !== false), alternatives, ...(within ? { within } : {}) };
 }
 
 function ago(t: number | null): string {

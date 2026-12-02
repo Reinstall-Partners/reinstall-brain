@@ -319,7 +319,9 @@ progress. A hub runs the same commands across its spokes (`reinstall-hub priorit
 A plan's candidate is its next batch: the first open phase and the item to resume at. With the pick come
 `why`, the goal and its rank, the file, `left_off` when the task has one, and one deadline heads-up: the
 nearest open task or goal overdue or due within 3 days (an overdue one once a day). `confident` is false
-when there is no recent work and nothing ranked: then ask the owner what matters most.
+when there is no recent work and nothing ranked: then ask the owner what matters most. `next --within <scope>`
+(`plan:<id>`, `goal:<id>`, or `pins`) keeps to a loop's scope and reports `within.done` once nothing open
+is left in it: the stop condition a loop of `/next` checks.
 
 ## Hub
 
