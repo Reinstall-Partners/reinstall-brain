@@ -403,6 +403,14 @@ keeps its pair at dispatch. Escalation after a failure applies to every unit, pi
 - **One swarm per plan at a time.** A `ready` or `running` row blocks a second setup for the same plan.
 - **Point at the line.** Every message to the owner that mentions part of the plan, `SWARM.md` or `REPORT.md` cites its path and line, looked up just before sending (`/plan`, **Pointing at a line**). The files themselves name parts by stable ids (unit keys, D-numbers, review item numbers), never by line.
 
+## Plan usage
+
+A run cut off by the account's plan limit leaves half-done units in worktrees. `~/.reinstall-brain/tools/usage --json` gives the 5-hour and weekly windows (`used`, `resets_at`), the threshold (80% unless set) and `past_threshold`; each `Agent` spawn past it also brings a reminder.
+
+- **Read it at each wave boundary**: in R2 before dispatching a new round, and at Resume before re-entering the loop. Not between.
+- **Under the threshold**, or no figure: carry on and say nothing about usage.
+- **At or past it**: dispatch nothing new. Units in flight finish, are reviewed and merged as usual. Then pause: the run stays `running` so Resume picks it up; REPORT.md and the `swarm-run` record name the units left and when the window resets. Tell the owner that time and, when the JSON names one (`room`), the account with room; switching is theirs.
+
 ## Project overrides
 
 The project's settings (`reinstall-brain settings`) — `swarm.maxAgents` (default 4) caps how many units build at once (**Machine budget**); `swarm.checks` is the project's verification command list (reviewers run these verbatim; when absent, setup determines and records them in SWARM.md); `rules."swarm"` applies as an additional instruction. For PR-mode plans (see **Team repositories**):

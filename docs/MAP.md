@@ -24,6 +24,7 @@ types and fields, links).
 | A project's settings for the brain's skills (`settings:`, `reinstall-brain settings`) | `docs/brain-spec.md` (brain.yaml) | `src/core/settings.ts`, the skills |
 | How `next` picks: the thread, plan markers, the order | `docs/brain-spec.md` (Plans and phases, Order) | `README.md`, `skills/next/SKILL.md` |
 | Goals: levels, `serves`, `covers`, pace | `docs/hub.md` (Goals at two levels) | `docs/brain-spec.md`, `templates/hub/HUB.md`, `skills/hub/SKILL.md` |
+| Plan usage: the session line, the spawn reminder, the stop at a wave boundary, `tools/usage` | `docs/brain-spec.md` (Plan usage); the mechanics in `hooks/usage.mjs`'s header | `README.md`, `skills/orchestrate/SKILL.md`, `skills/swarm/SKILL.md`, `skills/plan/SKILL.md` |
 | Wiring: skills, session hook, CLAUDE.md / AGENTS.md blocks | `docs/brain-spec.md` (Wiring) | `README.md`, `skills/brain/SKILL.md`, `skills/hub/SKILL.md` |
 | Working a brain day to day (agent guide) | `templates/brain/README.md` | `guide/session.md` |
 | Working a hub day to day (agent guide) | `templates/hub/HUB.md` | `skills/hub/SKILL.md` |

@@ -429,10 +429,31 @@ Tools set up the folders that use a brain or a hub so an agent can work in them 
 - a session hook that loads the brain's context: in `.claude/settings.json` per folder, and for Codex once
   per machine in `~/.codex/hooks.json`. `reinstall-brain context` prints the same text for an agent with no
   hook;
+- a `PreToolUse` hook on subagent spawns (`Agent`) in `.claude/settings.json`, the plan-usage reminder
+  (below);
 - a managed block in `CLAUDE.md` and `AGENTS.md` pointing at the guide, the skill and `reinstall-brain context`.
 
 The links are git-ignored, since they hold one machine's paths; everything else is committed.
-`reinstall-brain unwire` removes all of it and leaves `brain/` alone.
+`reinstall-brain unwire` removes all of it and leaves `brain/` alone. A folder wired before a newer
+version added a skill, an agent or the reminder hook gets it at its next session start.
+
+### Plan usage
+
+So that no Claude Code session is cut off mid-work by its subscription limit, the agent sees the
+account's plan usage (the 5-hour and weekly windows' percent used, and when each resets) at the moments
+that spend the most, and nowhere else:
+
+- **Session start:** one line, from the session hook.
+- **A subagent spawn, at or past the threshold** (80% by default): a short reminder from the
+  `PreToolUse` hook, which never blocks the spawn. Below the threshold it says nothing.
+- **Wave boundaries:** `/orchestrate`, `/swarm` and `/plan` read `tools/usage`. Past the threshold they
+  finish the unit in hand, write the handoff, start nothing new, and say when the window resets.
+
+The figures come from the endpoint behind Claude Code's `/usage`, asked with the account's own sign-in;
+the account is the Claude config folder the session runs under (`CLAUDE_CONFIG_DIR`). When it is past the
+threshold, the line names another account on the machine that has room. The endpoint is undocumented,
+so every failure is silent: no figure, no line. The threshold, the account list and the cache are
+explained in `hooks/usage.mjs`'s header.
 
 ## Versioning
 

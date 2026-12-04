@@ -204,7 +204,7 @@ It doesn't replace a team's issue tracker; plenty of teams use both.
 |---|---|---|
 | `brain/` | the records, the guide (`brain/README.md`), record templates | yes |
 | `CLAUDE.md`, `AGENTS.md` | a short block between `reinstall-brain` markers pointing the agent at `brain/README.md` | yes |
-| `.claude/settings.json` | a session-start hook that loads the brain's goals, open tasks, questions and decisions | yes |
+| `.claude/settings.json` | a session-start hook that loads the brain's goals, open tasks, questions and decisions, with one line of plan usage; and a hook on subagent spawns that reminds the agent when that usage is near the limit ([Plan usage](docs/brain-spec.md#plan-usage)) | yes |
 | `.claude/skills/` and `.agents/skills/`: `brain`, `next`, `epic`, `plan`, `orchestrate`, `swarm` (and `hub` in a hub) | links to the skills in the clone, for Claude Code and for every agent that reads the open `.agents/skills` folder | no: git-ignored (managed block in `.gitignore`) |
 | `.claude/agents/swarm-agent.md` | a link to the agent type `/swarm` dispatches (a copy on Windows) | no: git-ignored (same block) |
 | in a hub only: `brain/HUB.md`, `brain/priorities.md` | the hub's agent guide, and the owner's goal ranking | yes |

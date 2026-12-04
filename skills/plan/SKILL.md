@@ -566,6 +566,14 @@ only when everything left is the owner's. A **goal check** keeps it pointed: eve
 it at milestones and at least daily. The full rules are in `<this skill's folder>/autopilot.md` and
 `goal-check.md`: read both at Resume's R3, before the batch starts.
 
+## Plan usage
+
+Before proposing a long run (a batch, `/orchestrate`, `/swarm`), and at each milestone of one, read
+`~/.reinstall-brain/tools/usage`: the account's 5-hour and weekly percent used and when each resets.
+Under the threshold (80% unless set) say nothing about it. At or past it, size the proposal to what fits
+before the window resets and say so; mid-run, finish the unit in hand, write the handoff, start nothing
+new, and tell the owner when the window resets (and which account has room, when the line names one).
+
 ---
 
 ## During the session
