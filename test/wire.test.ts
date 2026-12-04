@@ -105,6 +105,19 @@ describe('wiring', () => {
     mkdirSync(path.join(r2, '.claude', 'skills', 'brain'), { recursive: true });
     expect(wire(r2, 'brain').find((l) => l.what === '.claude/skills/brain')!.kind).toBe('occupied');
   });
+
+  it.skipIf(process.platform === 'win32')('points a skill reached through another tool\'s link (its old home) straight at ours', () => {
+    const r = repo('epsilon');
+    initBrain(r, 'epsilon');
+    const shim = path.join(base, 'old-kit', 'skills', 'epic');
+    mkdirSync(path.dirname(shim), { recursive: true });
+    symlinkSync(path.join(packageRoot(), 'skills', 'epic'), shim, 'dir');
+    mkdirSync(path.join(r, '.claude', 'skills'), { recursive: true });
+    symlinkSync(shim, path.join(r, '.claude', 'skills', 'epic'), 'dir');
+    expect(wire(r, 'brain').find((l) => l.what === '.claude/skills/epic')!.kind).toBe('relink');
+    expect(wire(r, 'brain').find((l) => l.what === '.claude/skills/epic')!.kind).toBe('ok');
+    expect(existsSync(path.join(r, '.claude', 'skills', 'epic', 'SKILL.md'))).toBe(true);
+  });
 });
 
 describe('hubs', () => {

@@ -110,7 +110,10 @@ function linkDir(target: string, at: string, dryRun: boolean): WireLine['kind'] 
     try {
       cur = readlinkSync(at);
     } catch {}
-    if (norm(cur) === norm(target) || sameRealPath(at, target)) return 'ok';
+    // On Windows a junction may report its target in another form, so the same real folder counts. Elsewhere the
+    // link's own text must match: a link that reaches our folder through another tool's link (the old home of a
+    // skill that moved here, say) is pointed straight at ours, so that tool can drop its link later.
+    if (norm(cur) === norm(target) || (IS_WIN && sameRealPath(at, target))) return 'ok';
     if (!dryRun) {
       removeLink(at);
       mkdirSync(path.dirname(at), { recursive: true });
