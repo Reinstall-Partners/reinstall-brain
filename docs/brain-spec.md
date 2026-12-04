@@ -447,7 +447,7 @@ account's plan usage (the 5-hour and weekly windows' percent used, and when each
 that spend the most, and nowhere else:
 
 - **Session start:** one line, from the session hook.
-- **A subagent spawn, at or past the threshold** (80% by default): a short reminder from the
+- **A subagent spawn, at or past the threshold** (90% by default): a short reminder from the
   `PreToolUse` hook, which never blocks the spawn. Below the threshold it says nothing.
 - **Wave boundaries:** `/orchestrate`, `/swarm` and `/plan` read `tools/usage`. Past the threshold they
   finish the unit in hand, write the handoff, start nothing new, and say when the window resets.

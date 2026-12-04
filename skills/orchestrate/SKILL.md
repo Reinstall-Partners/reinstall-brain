@@ -172,7 +172,7 @@ was simply oversized; "seven projects in the account" were two live ones.
 - **No waiting periods.** Ship when it is proven; never wait for measurements. That binds the mode:
   once a step is proven, the next one starts.
 - **Plan usage, at wave boundaries only.** Before each wave, read `~/.reinstall-brain/tools/usage`
-  (the account's 5-hour and weekly percent used and their reset times). Under the threshold (80% unless
+  (the account's 5-hour and weekly percent used and their reset times). Under the threshold (90% unless
   set) say nothing about it. At or past it, or when a spawn's reminder says so: finish the unit in hand,
   write the handoff (the plan's state, what is half done and where), start nothing new, and tell the
   owner when the window resets and, if the line names one, which account has room (switching is

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The PreToolUse hook on subagent spawns (the Agent tool): when the account's plan usage is at or past the
-// threshold (80% unless set otherwise, see usage.mjs), it adds a short reminder to the agent's context:
+// threshold (90% unless set otherwise, see usage.mjs), it adds a short reminder to the agent's context:
 // finish the unit in hand, write the handoff, start nothing new, say when the window resets. Below the
 // threshold, or with no figure, it says nothing. It never blocks or asks: the spawn always goes ahead.
 //

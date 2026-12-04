@@ -170,14 +170,14 @@ describe('plan usage: what the agent hears', () => {
     expect(usage.reminderText(null, 80, null)).toBe('');
   });
 
-  it('the reminder hook, forced to 85%: finish the unit in hand, start nothing new, the reset time', () => {
-    plant(path.join(home, '.claude'), 85);
+  it('the reminder hook, forced to 92%: finish the unit in hand, start nothing new, the reset time', () => {
+    plant(path.join(home, '.claude'), 92);
     const r = runHook(REMINDER, [], { hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: {} });
     expect(r.status).toBe(0);
     const out = JSON.parse(r.stdout);
     expect(out.hookSpecificOutput.hookEventName).toBe('PreToolUse');
     expect(out.hookSpecificOutput.permissionDecision).toBeUndefined(); // never blocks
-    expect(out.hookSpecificOutput.additionalContext).toMatch(/weekly window is at 85% \(resets .+\) on account default, past the 80% line\. Finish the unit in hand/);
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/weekly window is at 92% \(resets .+\) on account default, past the 90% line\. Finish the unit in hand/);
     expect(out.hookSpecificOutput.additionalContext).toMatch(/do not start a new wave or unit/);
   });
 
@@ -210,11 +210,11 @@ describe('plan usage: what the agent hears', () => {
   });
 
   it('the usage command answers when run through a link to the install, as the skills run it', () => {
-    plant(path.join(home, '.claude'), 85);
+    plant(path.join(home, '.claude'), 92);
     const link = path.join(base, 'install');
     symlinkSync(path.resolve('.'), link, process.platform === 'win32' ? 'junction' : 'dir');
     const r = runHook(path.join(link, 'hooks', 'usage.mjs'), [], {});
-    expect(r.stdout).toMatch(/weekly 85%/);
+    expect(r.stdout).toMatch(/weekly 92%/);
   });
 
   it('the session hook adds the one line, and none for Codex or without a figure', () => {

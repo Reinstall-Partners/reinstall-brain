@@ -25,7 +25,7 @@
 // <config>/usage.json as { "accounts": [{ "name": "work", "dir": "~/.claude-work" }] }, else ~/.claude and
 // every ~/.claude-<name> folder that holds a .claude.json or settings.json.
 //
-// The threshold: $REINSTALL_BRAIN_USAGE_THRESHOLD, else "threshold" in <config>/usage.json, else 80 (percent).
+// The threshold: $REINSTALL_BRAIN_USAGE_THRESHOLD, else "threshold" in <config>/usage.json, else 90 (percent).
 // $REINSTALL_BRAIN_USAGE_OFFLINE=1 reads the cache only: no sign-in, no network (the tests set it).
 //
 //   node usage.mjs            one line for the current account (nothing when there is no figure)
@@ -41,7 +41,7 @@ import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const DEFAULT_THRESHOLD = 80;
+export const DEFAULT_THRESHOLD = 90;
 export const FRESH_MS = 60_000;
 const HOST = 'https://api.anthropic.com';
 const ENDPOINT = `${HOST}/api/oauth/usage`;

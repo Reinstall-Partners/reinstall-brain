@@ -405,7 +405,7 @@ keeps its pair at dispatch. Escalation after a failure applies to every unit, pi
 
 ## Plan usage
 
-A run cut off by the account's plan limit leaves half-done units in worktrees. `~/.reinstall-brain/tools/usage --json` gives the 5-hour and weekly windows (`used`, `resets_at`), the threshold (80% unless set) and `past_threshold`; each `Agent` spawn past it also brings a reminder.
+A run cut off by the account's plan limit leaves half-done units in worktrees. `~/.reinstall-brain/tools/usage --json` gives the 5-hour and weekly windows (`used`, `resets_at`), the threshold (90% unless set) and `past_threshold`; each `Agent` spawn past it also brings a reminder.
 
 - **Read it at each wave boundary**: in R2 before dispatching a new round, and at Resume before re-entering the loop. Not between.
 - **Under the threshold**, or no figure: carry on and say nothing about usage.

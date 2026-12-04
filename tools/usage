@@ -2,7 +2,7 @@
 # usage — the signed-in Claude account's plan usage: the 5-hour and weekly windows' percent used and when
 # each resets, for the account of the current Claude config folder ($CLAUDE_CONFIG_DIR, else ~/.claude).
 #
-#   usage            one line; past the threshold (80% unless set) it adds what to do and which other
+#   usage            one line; past the threshold (90% unless set) it adds what to do and which other
 #                    account has room. Prints nothing when there is no figure.
 #   usage --json     the figures as JSON: five_hour and weekly ({ used, resets_at } or null), threshold,
 #                    past_threshold, room. {} when there is no figure.
