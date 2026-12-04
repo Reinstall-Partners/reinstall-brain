@@ -224,7 +224,10 @@ settings:                 # optional: this project's settings for the brain's sk
 
 **`settings:`** holds what this project tells the brain's own skills: `rules.<skill>` (an extra
 instruction the skill applies), `plan.roots` and `plan.issues` (`/plan`), `swarm.*` and `prune.*`
-(`/swarm`; `swarm.machine` is read by its `machine.sh`), each as the skill's own file names them. `reinstall-brain settings [<key>]`
+(`/swarm`; `swarm.machine` is read by its `machine.sh`), each as the skill's own file names them, and
+`commands.check` and `commands.test`: the project's quick check and its unit tests, each one command
+for the repository or a map from a package folder to that package's command, which every planning
+skill runs instead of inventing its own (`/plan`, **Checks**). `reinstall-brain settings [<key>]`
 prints them. A project set up before these skills shipped with the brain may keep the same keys
 (`plan`, `swarm`, `prune`, `issues`, `rules`) in `.claude/kit.json`: they are still read, and
 `settings:` wins key by key where both set one.

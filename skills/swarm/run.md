@@ -85,7 +85,7 @@ When all units are terminal — and for a PR-mode run that means `shipped`, stac
 `failed` or `skipped`, since the build run ends at the push (**Team repositories**). A PR-mode run
 has no integration branch to verify: skip to R4, then continue into **Landing**.
 
-1. Run the plan's Verification table end-to-end in the integration worktree, plus the project's standard checks.
+1. Run the plan's Verification table end-to-end in the integration worktree, plus the project's standard checks for the packages the run touched (`/plan`, **Checks**). List every proof script the units reported in REPORT.md's loose ends: the plan deletes or promotes each when it closes.
 2. Spawn a final reviewer over the integration branch's full diff against `base_commit`: cross-unit coherence, plan coverage, nothing half-merged. Always `swarm-agent` at `opus · high` (`model: "opus"`, `effort: "high"`) — this is the last line of defense, never economized.
 3. Fix findings directly (orchestrator or a fix agent). This is the last line of defense before the merge target.
 

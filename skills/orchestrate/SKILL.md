@@ -132,6 +132,12 @@ Report: what you did; what you verified, and against what; what you assumed; cal
 Heavy steps (a test run, a build) go through `~/.reinstall-brain/skills/swarm/machine.sh run -- <command>`;
 say so in the brief of any agent that runs them.
 
+Checks follow `/plan`'s **Checks** (`~/.reinstall-brain/skills/plan/SKILL.md`): in the brief of any
+agent that checks its work, name the project's commands (`reinstall-brain settings commands`) and the
+package it may check, and copy the limits: only that package, never again on unchanged code, over two
+minutes only with a reason and in the background, no new test tooling, and any proof script it
+writes for this plan alone listed in its report.
+
 ## Where agents write
 
 Code changes happen in a worktree (`isolation: "worktree"`), one writer per branch or file
@@ -156,7 +162,8 @@ session.
 ## Check before relaying
 
 A subagent's report is a claim. Before a decision rests on it, verify the claim that matters: read
-the diff, re-run the one query, open the file. Label the rest as the agent's ("the agent reports…").
+the diff, re-run the one query, open the file. A check the agent reports passing is not run again on
+the same code: read its output. Label the rest as the agent's ("the agent reports…").
 Reports go wrong in confident words: a database said to be "kept awake by polling" in fact slept and
 was simply oversized; "seven projects in the account" were two live ones.
 
