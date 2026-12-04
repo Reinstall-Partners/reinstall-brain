@@ -2,8 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // Windows runners are slow at git init and links.
 vi.setConfig({ testTimeout: 30000 });
-import { mkdtempSync, readFileSync, writeFileSync, lstatSync, existsSync, mkdirSync, symlinkSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync, lstatSync, existsSync, mkdirSync, symlinkSync, unlinkSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { initBrain, openFresh, createRecord } from '../src/core/ops.js';
@@ -39,6 +39,23 @@ function repo(name: string): string {
 }
 
 describe('wiring', () => {
+  it('the session hook links a skill and an agent the folder lacks, and says so once', () => {
+    const r = repo('widgets');
+    initBrain(r, 'widgets');
+    wire(r, 'brain');
+    // A folder wired by an older version: no /epic, no swarm-agent.
+    for (const d of ['.claude', '.agents']) unlinkSync(path.join(r, d, 'skills', 'epic'));
+    unlinkSync(path.join(r, '.claude', 'agents', 'swarm-agent.md'));
+    const hook = path.join(packageRoot(), 'hooks', 'session-start.mjs');
+    const run = () => spawnSync(process.execPath, [hook, '--text'], { cwd: r, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: r } }).stdout;
+    const first = run();
+    expect(first).toMatch(/linked the \/epic skill, the swarm-agent agent/);
+    expect(first).not.toMatch(/is missing/);
+    for (const d of ['.claude', '.agents']) expect(existsSync(path.join(r, d, 'skills', 'epic', 'SKILL.md')), d).toBe(true);
+    expect(existsSync(path.join(r, '.claude', 'agents', 'swarm-agent.md'))).toBe(true);
+    expect(run()).not.toMatch(/linked the|is missing/);
+  });
+
   it('links the brain skill, adds the session hook and guide blocks, and is idempotent', () => {
     const r = repo('alpha');
     initBrain(r, 'alpha');

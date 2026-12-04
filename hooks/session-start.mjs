@@ -9,7 +9,8 @@
 //   - a brain that keeps its own order (brain/priorities.md): its ranked goals and the top of its order.
 //   - a hub: the same for the hub's own brain, plus its projects and goals in rank order and the top
 //     of the task order.
-//   - upkeep notices: wiring that drifted, or an install that was pulled but not rebuilt.
+//   - upkeep: links any skill or agent this version added since the folder was wired (and says so), and
+//     notices for wiring it could not fix or an install that was pulled but not rebuilt.
 //
 // Node standard library only. It never fails the session: any error becomes a one-line notice.
 import fs from 'node:fs';
@@ -92,10 +93,26 @@ await (async () => { try { await (async () => {
 })(); } catch (e) { notice(`⚠️ reinstall-brain session-start (freshness) failed: ${String((e && e.message) || e).split('\n')[0]}`); } })();
 guard('wiring', () => {
   const want = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', ...(isHub ? ['hub'] : [])];
-  const missing = want.filter((n) => ['.claude', '.agents'].some((d) => !fs.existsSync(path.join(root, d, 'skills', n, 'SKILL.md'))));
   const agents = (() => { try { return fs.readdirSync(path.join(PKG, 'agents')).filter((n) => n.endsWith('.md')); } catch { return []; } })();
-  const lost = agents.filter((n) => !fs.existsSync(path.join(root, '.claude', 'agents', n)));
-  if (missing.length || lost.length) notice(`🔌 This ${isHub ? 'hub' : 'repo'} is missing ${[...missing.map((m) => `the /${m} skill`), ...lost.map((n) => `the ${n.replace(/\.md$/, '')} agent`)].join(', ')}. Fix it with \`${isHub ? 'reinstall-hub sync' : 'reinstall-brain wire'}\` (offer to run it).`);
+  const gaps = () => ({
+    missing: want.filter((n) => ['.claude', '.agents'].some((d) => !fs.existsSync(path.join(root, d, 'skills', n, 'SKILL.md')))),
+    lost: agents.filter((n) => !fs.existsSync(path.join(root, '.claude', 'agents', n))),
+  });
+  const names = (g) => [...g.missing.map((m) => `the /${m} skill`), ...g.lost.map((n) => `the ${n.replace(/\.md$/, '')} agent`)].join(', ');
+  const before = gaps();
+  if (!before.missing.length && !before.lost.length) return;
+  // A skill or agent this version added since the folder was wired: link it now (wire is idempotent and
+  // never replaces a real folder or file), so every brain has the current set from its next session on.
+  let failed = '';
+  try {
+    cli(BRAIN_CLI, ['wire', '--json']);
+  } catch (e) {
+    failed = String((e && e.message) || e).split('\n')[0];
+  }
+  const after = gaps();
+  const fixed = { missing: before.missing.filter((n) => !after.missing.includes(n)), lost: before.lost.filter((n) => !after.lost.includes(n)) };
+  if (fixed.missing.length || fixed.lost.length) notice(`🔌 reinstall-brain linked ${names(fixed)} into this ${isHub ? 'hub' : 'repo'} (new since it was last wired).`);
+  if (after.missing.length || after.lost.length) notice(`🔌 This ${isHub ? 'hub' : 'repo'} is missing ${names(after)}${failed ? ` and linking failed (${failed})` : ''}. Fix it with \`reinstall-brain wire\` (offer to run it).`);
 });
 
 // ---- the brain ----
