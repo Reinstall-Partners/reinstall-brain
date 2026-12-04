@@ -50,7 +50,7 @@ try {
 const cwd = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
 
 function cli(script, args) {
-  const out = execFileSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20000 });
+  const out = execFileSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20000, maxBuffer: 256 * 1024 * 1024 });
   return JSON.parse(out);
 }
 function git(args, dir) {
