@@ -413,7 +413,7 @@ A run cut off by the account's plan limit leaves half-done units in worktrees. `
 
 ## Project overrides
 
-The project's settings (`reinstall-brain settings`) — `swarm.maxAgents` (default 4) caps how many units build at once (**Machine budget**); `swarm.checks` is the project's verification command list (reviewers run these verbatim; when absent, setup determines and records them in SWARM.md); `rules."swarm"` applies as an additional instruction. For PR-mode plans (see **Team repositories**):
+The project's settings (`reinstall-brain settings`) — `swarm.maxAgents` (default 4) caps how many units build at once (**Machine budget**); `swarm.checks` is the project's verification command list (reviewers run these verbatim; when absent, setup records the project's named `commands.check` and `commands.test` in SWARM.md, `/plan` **Checks**); `rules."swarm"` applies as an additional instruction. For PR-mode plans (see **Team repositories**):
 
 | Key | What it holds |
 |---|---|

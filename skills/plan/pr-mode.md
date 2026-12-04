@@ -67,7 +67,8 @@ The rules:
 
 1. **Build with quick checks only:** type-check the package being edited and run only the tests
    related to the changed files (the test runner's related or changed-files mode, or the files by
-   name). Seconds, not minutes. Never a whole suite mid-build, never the whole repo.
+   name), with the project's named commands (`SKILL.md`, **Checks**). Seconds, not minutes. Never
+   a whole suite mid-build, never the whole repo, never again on code that has not changed.
 2. **Verify the UI yourself, in order, then move on.** Code first: types, tests, the logic that
    renders it. A headless browser of your own second (`/look`, **Headless**), when code cannot
    settle it. What neither can check cheaply is written down as unverified in the plan's review

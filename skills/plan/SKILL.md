@@ -237,7 +237,7 @@ Present the proposed plan to the user. Do NOT write any files yet.
 - <items explicitly excluded>
 
 **Verification:**
-- <concrete test for each phase>
+- <for each phase, the check that proves it, from the project's named commands (**Checks**)>
 
 **Open questions:**
 - Q1 — <question> · bites: <phases> · recommended: <option>
@@ -278,7 +278,8 @@ under the plan's title in G3 and add it with `/epic <ref> add <plan>`.
      **Batches** format (leave it out when there are none)
    - `## Build Order` — phased breakdown with `- [ ]` checkboxes for each item
    - `## Out of Scope`
-   - `## Verification` — concrete test per phase
+   - `## Verification` — the check per phase (**Checks**), and each proof script made for this
+     plan alone, with what happens to it when the plan closes (deleted or promoted)
 3. Link each source task to the plan:
    ```bash
    reinstall-brain set <id> meta.plan_id=<plan_id> meta.plan_path=<repo-relative path to the plan file> \
@@ -623,6 +624,29 @@ In `<this skill's folder>/handoff.md`. Read it before running `handoff`.
 
 ---
 
+## Checks
+
+A check is a command that proves work correct: a type-check, a test run, a build. Checks are cheap
+one at a time and costly in bulk, so they stay narrow and run once. `/swarm` and `/orchestrate`
+follow this section too.
+
+- **Use the project's named commands.** `reinstall-brain settings commands` prints them:
+  `commands.check` (the quick check, usually the type-check) and `commands.test` (the unit tests),
+  each one command for the repository or a map from a package folder to that package's command.
+  Without them, use the touched package's own `check` and `test` scripts. Never invent a check.
+- **Only the package touched.** Every change: its type-check. Logic over money, data or permissions:
+  its unit tests too. A UI change: one look at the page working, at the end (**Verify UI in order**).
+  Before a deploy: the build and that package's tests. Never the whole repository.
+- **Never repeat a check that passed** while nothing it covers has changed since.
+- **Over two minutes:** a check expected to run longer needs a stated reason and runs in the
+  background.
+- **No new test tooling** (a test runner, a browser harness, a fixture server) without the owner's yes.
+- **A plan's own proof scripts** (a one-off `verify-…` or `check-…` script, a scripted walk through a
+  whole document or flow) are listed in its `## Verification` and never run for unrelated work. When
+  the plan closes, each is deleted or, on purpose, promoted into its package's tests.
+
+---
+
 ## Global rules
 
 - **No permission needed** — Execute immediately without asking. The one exception is the team's
@@ -659,7 +683,7 @@ For **PR mode**, the override is where a project names:
 - its issue-first rule;
 - its priority tiers;
 - whether it opts back into owner looks before shipping (`swarm.look`), and how its pages are served for one;
-- its quick and full check commands;
+- its quick and full check commands, where they differ from `commands` (**Checks**);
 - its slice-size signal;
 - the map of which paths trigger what in its CI;
 - its prior-art sweep agent or script, and its rules for who gets mentioned where;

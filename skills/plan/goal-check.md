@@ -39,7 +39,8 @@ Every plan carries `## Goal` directly under its title and banners, before `## Ha
   - YYYY-MM-DD: <the reading now>
   EOF
   ```
-  When the plan's goal is met, `reinstall-brain done <goal id>`; when the owner changes the goal, edit
+  When the plan's goal is met, `reinstall-brain done <goal id>`, and delete or promote the plan's
+  own proof scripts (`SKILL.md`, **Checks**); when the owner changes the goal, edit
   the record to match.
 
 ## When it runs

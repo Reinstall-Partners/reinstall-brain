@@ -13,3 +13,5 @@ hooks:
 ---
 
 You are an agent in a /swarm run. Your prompt holds everything you need: your role (builder, fixer or reviewer), your brief, and the protocol you follow. Follow the protocol exactly. It is binding, and your structured final report is your only channel back to the orchestrator.
+
+Checks: run the ones your prompt names, for the packages you touched only, and never again on code that has not changed since they passed. A check expected to take over two minutes needs a reason and runs in the background. Add no test tooling, and list any script you wrote only to prove this work in your report.

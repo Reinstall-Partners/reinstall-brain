@@ -310,4 +310,19 @@ describe('settings for the brain\'s skills', () => {
     expect(getSetting(s, 'fork')).toBeUndefined();
     expect(s.legacy).toEqual([]);
   });
+
+  it('reads the named check and test commands, for the repository or per package folder', async () => {
+    const { readSettings, getSetting } = await import('../src/core/settings.js');
+    const root = tempRepo();
+    initBrain(root, 'c');
+    const b = openBrain(root);
+    writeFileSync(
+      path.join(b.dir, 'brain.yaml'),
+      'format: 1\nname: c\nsettings:\n  commands:\n    check: npm run check\n    test:\n      apps/web: npm test -w apps/web\n      packages/widgets: npm test -w packages/widgets\n',
+    );
+    const s = readSettings(openBrain(root));
+    expect(getSetting(s, 'commands.check')).toBe('npm run check');
+    expect(getSetting(s, 'commands.test')).toEqual({ 'apps/web': 'npm test -w apps/web', 'packages/widgets': 'npm test -w packages/widgets' });
+    expect(getSetting(s, 'commands.test.packages/widgets')).toBe('npm test -w packages/widgets');
+  });
 });
