@@ -45,6 +45,7 @@ on brains for its own workflows (planning, research, agent swarms); the core nev
     │   └── tasks/
     ├── priorities.md    optional: this brain's own order (ranked goals, pinned tasks; see Order)
     ├── epics/           optional: epic records, the order across many plans (see Epics)
+    ├── swarm/           optional: swarm-run records, one per finished /swarm run (see Epics)
     ├── <kit folders>/   optional folders owned by kits (for example plans/, research/)
     ├── .gitignore       contains `.local/`
     └── .local/          NOT committed: index.db and any kit's live state
@@ -191,6 +192,10 @@ is tagged `epic-NNN` too, and its order is written as pins in `priorities.md`. T
 (`skills/epic/SKILL.md`) writes and works epics. A `brain.yaml` written before `epic` was built in may
 still list it under `types:` with `path: epics`: that entry is harmless.
 
+`swarm-run` is built in the same way: one record per finished `/swarm` run, anywhere under
+`brain/swarm/`, written by the `/swarm` skill (its live state stays in `brain/.local/swarm.db`, through
+`reinstall-brain kitdb swarm`). An older `types:` entry for it is harmless too.
+
 ## brain.yaml
 
 ```yaml
@@ -217,8 +222,9 @@ settings:                 # optional: this project's settings for the brain's sk
     epic: Keep every epic to three tracks at most.
 ```
 
-**`settings:`** holds what this project tells the brain's own skills (`rules.<skill>`: an extra
-instruction the skill applies; other keys as each skill names them). `reinstall-brain settings [<key>]`
+**`settings:`** holds what this project tells the brain's own skills: `rules.<skill>` (an extra
+instruction the skill applies), `plan.roots` and `plan.issues` (`/plan`), `swarm.*` and `prune.*`
+(`/swarm`; `swarm.machine` is read by its `machine.sh`), each as the skill's own file names them. `reinstall-brain settings [<key>]`
 prints them. A project set up before these skills shipped with the brain may keep the same keys
 (`plan`, `swarm`, `prune`, `issues`, `rules`) in `.claude/kit.json`: they are still read, and
 `settings:` wins key by key where both set one.
@@ -416,8 +422,10 @@ A hub also carries `brain/HUB.md`, the agent guide for working it, refreshed by 
 Tools set up the folders that use a brain or a hub so an agent can work in them straight away
 (`reinstall-brain init|wire`, `reinstall-hub init|connect|sync`):
 
-- the `brain`, `next` and `epic` skills (and the `hub` skill in a hub) linked into `.claude/skills/` (Claude Code) and
+- the `brain`, `next`, `epic`, `plan`, `orchestrate` and `swarm` skills (and the `hub` skill in a hub) linked into `.claude/skills/` (Claude Code) and
   `.agents/skills/` (the open Agent Skills folder that Codex, Cursor, Copilot and Gemini read);
+- the agent definitions those skills dispatch (`swarm-agent.md`) linked into `.claude/agents/` (copied on
+  Windows);
 - a session hook that loads the brain's context: in `.claude/settings.json` per folder, and for Codex once
   per machine in `~/.codex/hooks.json`. `reinstall-brain context` prints the same text for an agent with no
   hook;

@@ -2,9 +2,11 @@
 // own skills and agent guidance from this package; wiring links them into the folder and keeps them
 // current:
 //
-//   - .claude/skills/brain, next and epic (every brain), .claude/skills/hub (hubs only): links into this
-//     package's skills/ folder, through the machine pointer ~/.reinstall-brain when it points here,
-//     so a `git pull` in the clone updates every wired folder at once. Windows gets junctions.
+//   - .claude/skills/<brain, next, epic, plan, orchestrate, swarm> (every brain), .claude/skills/hub (hubs
+//     only): links into this package's skills/ folder, through the machine pointer ~/.reinstall-brain when it
+//     points here, so a `git pull` in the clone updates every wired folder at once. Windows gets junctions.
+//   - .claude/agents/<file>: the agent definitions the skills dispatch (swarm-agent.md), linked the same way
+//     (Windows: copies, refreshed on every wiring).
 //   - .claude/settings.json: a SessionStart hook that loads the brain's (or hub's) context.
 //   - CLAUDE.md and AGENTS.md: a short managed block telling any agent where the guide is.
 //   - .gitignore: the links hold this machine's paths, so they are ignored (managed block).
@@ -14,8 +16,8 @@
 // replaces a real file or folder: those are reported as occupied.
 
 import {
-  existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, symlinkSync, unlinkSync,
-  writeFileSync,
+  copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmdirSync, symlinkSync,
+  unlinkSync, writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,7 +35,8 @@ const IGNORE_BEGIN = '# >>> reinstall-brain (managed by reinstall-brain; edit ou
 const IGNORE_END = '# <<< reinstall-brain <<<';
 const HOOK_MARK = 'reinstall-brain/hooks/session-start.mjs';
 const HOOK_MARK_RE = /reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/;
-const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic)$/;
+const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic|plan|orchestrate|swarm)$/;
+const AGENT_RE = /reinstall-brain[\\/]+agents[\\/]+[^\\/]+\.md$/;
 
 export type Role = 'brain' | 'hub';
 
@@ -66,8 +69,21 @@ export function sourceRoot(): { abs: string; shown: string; viaPointer: boolean 
   return { abs: pkg, shown: pkg, viaPointer: false };
 }
 
+/** The skills every brain gets: the brain itself, what to do next, and the planning skills built on it. */
+const BRAIN_SKILLS = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm'];
+
 export function skillsFor(role: Role): string[] {
-  return role === 'hub' ? ['brain', 'next', 'epic', 'hub'] : ['brain', 'next', 'epic'];
+  return role === 'hub' ? [...BRAIN_SKILLS, 'hub'] : [...BRAIN_SKILLS];
+}
+
+/** Agent definitions the skills dispatch (Claude Code reads them from .claude/agents/). */
+export const AGENTS_DIR = '.claude/agents';
+export function agentFiles(): string[] {
+  try {
+    return readdirSync(path.join(packageRoot(), 'agents')).filter((n) => n.endsWith('.md')).sort();
+  } catch {
+    return [];
+  }
 }
 
 function lstat(p: string) {
@@ -125,6 +141,40 @@ function linkDir(target: string, at: string, dryRun: boolean): WireLine['kind'] 
   if (!dryRun) {
     mkdirSync(path.dirname(rel), { recursive: true });
     symlinkSync(target, at, IS_WIN ? 'junction' : 'dir');
+  }
+  return 'link';
+}
+
+/** One agent file: a link to ours (a copy on Windows, where file links need rights a user may not have). */
+function linkAgent(target: string, at: string, dryRun: boolean): WireLine['kind'] {
+  const st = lstat(at);
+  if (IS_WIN) {
+    const want = readFileSync(target, 'utf8');
+    if (st && !st.isSymbolicLink() && readFileSync(at, 'utf8') === want) return 'ok';
+    if (st && st.isSymbolicLink() && sameRealPath(at, target)) return 'ok';
+    if (!dryRun) {
+      if (st && st.isSymbolicLink()) removeLink(at);
+      mkdirSync(path.dirname(at), { recursive: true });
+      copyFileSync(target, at);
+    }
+    return st ? 'write' : 'link';
+  }
+  if (st && st.isSymbolicLink()) {
+    let cur = '';
+    try {
+      cur = readlinkSync(at);
+    } catch {}
+    if (norm(cur) === norm(target)) return 'ok';
+    if (!dryRun) {
+      removeLink(at);
+      symlinkSync(target, at, 'file');
+    }
+    return 'relink';
+  }
+  if (st) return 'occupied';
+  if (!dryRun) {
+    mkdirSync(path.dirname(at), { recursive: true });
+    symlinkSync(target, at, 'file');
   }
   return 'link';
 }
@@ -268,6 +318,14 @@ export function wire(root: string, role: Role, opts: { dryRun?: boolean } = {}):
       if (kind !== 'occupied') links.push(rel);
     }
   }
+  // Agents.
+  for (const name of agentFiles()) {
+    const rel = `${AGENTS_DIR}/${name}`;
+    const target = IS_WIN ? path.join(packageRoot(), 'agents', name) : path.join(src.abs, 'agents', name);
+    const kind = linkAgent(target, path.join(root, rel), dryRun);
+    out.push({ kind, what: rel, note: kind === 'occupied' ? 'a real file is there; remove it to let the shared agent in' : undefined });
+    if (kind !== 'occupied') links.push(rel);
+  }
   if (links.length) out.push(gitignoreBlock(root, links, dryRun));
 
   // Session hook.
@@ -332,6 +390,24 @@ export function unwire(root: string, opts: { dryRun?: boolean } = {}): WireLine[
     if (!dryRun) removeLink(at);
     out.push({ kind: 'remove', what: rel, note: dryRun ? 'would remove the link' : 'link removed' });
   }
+  for (const name of agentFiles()) {
+    const rel = `${AGENTS_DIR}/${name}`;
+    const at = path.join(root, rel);
+    const st = lstat(at);
+    if (!st) continue;
+    let cur = '';
+    try {
+      cur = readlinkSync(at);
+    } catch {}
+    const copy = IS_WIN && !st.isSymbolicLink() && readFileSync(at, 'utf8') === readFileSync(path.join(packageRoot(), 'agents', name), 'utf8');
+    const ours = copy || (st.isSymbolicLink() && (AGENT_RE.test(cur) || sameRealPath(at, path.join(packageRoot(), 'agents', name))));
+    if (!ours) {
+      out.push({ kind: 'occupied', what: rel, note: 'not reinstall-brain\'s; left alone' });
+      continue;
+    }
+    if (!dryRun) unlinkSync(at);
+    out.push({ kind: 'remove', what: rel, note: dryRun ? 'would remove' : 'removed' });
+  }
   const strip = (rel: string, begin: string, end: string) => {
     const p = path.join(root, rel);
     let text: string;
@@ -387,6 +463,7 @@ export function wiringGaps(root: string, role: Role): string[] {
   for (const name of skillsFor(role)) {
     for (const dir of SKILL_DIRS) if (!lstat(path.join(root, dir, name))) gaps.push(`${dir}/${name}`);
   }
+  for (const name of agentFiles()) if (!lstat(path.join(root, AGENTS_DIR, name))) gaps.push(`${AGENTS_DIR}/${name}`);
   return gaps;
 }
 

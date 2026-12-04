@@ -27,6 +27,8 @@ All project knowledge lives in `brain/`: one markdown file per record, committed
   word: `reinstall-brain place-goal`, `place`) or in a hub's; never in a field.
 - **`/next`** says what to work on now, in one line, and does it once the user agrees (`reinstall-brain
   next` picks it). Nothing is picked at session start; wait for the user.
+- **`/plan`** writes and resumes plans (`brain/plans/`); **`/orchestrate`** and **`/swarm`** work one
+  through subagents (Claude Code). Their project settings: `reinstall-brain settings`.
 - **`/epic`** puts work piled up across many plans into one order (`brain/epics/`), written as pins in
   `brain/priorities.md`; `reinstall-brain list --type epic` lists them.
 - **Long documents** (plans, research, specs) live in their own files; a record points at one with

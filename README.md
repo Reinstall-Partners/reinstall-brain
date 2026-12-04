@@ -205,7 +205,8 @@ It doesn't replace a team's issue tracker; plenty of teams use both.
 | `brain/` | the records, the guide (`brain/README.md`), record templates | yes |
 | `CLAUDE.md`, `AGENTS.md` | a short block between `reinstall-brain` markers pointing the agent at `brain/README.md` | yes |
 | `.claude/settings.json` | a session-start hook that loads the brain's goals, open tasks, questions and decisions | yes |
-| `.claude/skills/` and `.agents/skills/`: `brain`, `next`, `epic` (and `hub` in a hub) | links to the skills in the clone, for Claude Code and for every agent that reads the open `.agents/skills` folder | no: git-ignored (managed block in `.gitignore`) |
+| `.claude/skills/` and `.agents/skills/`: `brain`, `next`, `epic`, `plan`, `orchestrate`, `swarm` (and `hub` in a hub) | links to the skills in the clone, for Claude Code and for every agent that reads the open `.agents/skills` folder | no: git-ignored (managed block in `.gitignore`) |
+| `.claude/agents/swarm-agent.md` | a link to the agent type `/swarm` dispatches (a copy on Windows) | no: git-ignored (same block) |
 | in a hub only: `brain/HUB.md`, `brain/priorities.md` | the hub's agent guide, and the owner's goal ranking | yes |
 | `brain/priorities.md` in a repo, once something is ranked there | that repo's own goal ranking and pins | yes |
 
@@ -223,7 +224,7 @@ the two commands on the PATH (`npm link`), and, when Codex is installed, a sessi
 | | Claude Code | Codex | Cursor, Copilot, Gemini and others |
 |---|---|---|---|
 | Reads the guide block | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` |
-| `/brain`, `/next`, `/epic` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$next`, `$epic`, `$hub`) | `.agents/skills/` |
+| `/brain`, `/next`, `/epic`, `/plan`, `/orchestrate`, `/swarm` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$next`, `$plan`…; `/orchestrate` and `/swarm` need Claude Code) | `.agents/skills/` |
 | Brain loaded at session start | hook in `.claude/settings.json` | hook in `~/.codex/hooks.json`, added by `setup.mjs` (trust it once: `/hooks`) | `reinstall-brain context`, which the guide block tells the agent to run |
 
 Codex is tested; the others read the same files by their docs. Whatever the agent, the brain is plain
@@ -282,6 +283,8 @@ refreshes the index from the files first, so hand edits are always picked up.
 - [The brain format](docs/brain-spec.md): records, fields, types, plans, the order, the hub, extending a brain.
 - [The `/next` skill](skills/next/SKILL.md): exactly what the agent says and does, and the loop.
 - [The `/epic` skill](skills/epic/SKILL.md): one order across many plans, and how `/next` follows it.
+- [The `/plan` skill](skills/plan/SKILL.md): write a plan, resume it, hand it off, or run it as a team's pull-request slices.
+- [The `/orchestrate` skill](skills/orchestrate/SKILL.md) and [the `/swarm` skill](skills/swarm/SKILL.md): a plan worked through subagents, one lead at a time or as a parallel swarm (Claude Code).
 - [Where each idea is explained](docs/MAP.md): for contributors keeping the docs in step.
 
 ## Maintainer

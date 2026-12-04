@@ -51,6 +51,16 @@ describe('wiring', () => {
     expect(existsSync(path.join(r, '.claude', 'skills', 'next', 'SKILL.md'))).toBe(true);
     expect(existsSync(path.join(r, '.agents', 'skills', 'next', 'SKILL.md'))).toBe(true);
     expect(existsSync(path.join(r, '.claude', 'skills', 'hub'))).toBe(false);
+    for (const skill of ['epic', 'plan', 'orchestrate', 'swarm']) {
+      expect(existsSync(path.join(r, '.claude', 'skills', skill, 'SKILL.md')), skill).toBe(true);
+      expect(existsSync(path.join(r, '.agents', 'skills', skill, 'SKILL.md')), skill).toBe(true);
+    }
+    // The agent /swarm dispatches, and the guard its definition runs from the project's skill link.
+    const agent = readFileSync(path.join(r, '.claude', 'agents', 'swarm-agent.md'), 'utf8');
+    expect(agent).toMatch(/^name: swarm-agent$/m);
+    const guardPath = /\$CLAUDE_PROJECT_DIR\\?"?\/(\.claude\/skills\/swarm\/bash-guard\.py)/.exec(agent)![1];
+    expect(existsSync(path.join(r, guardPath))).toBe(true);
+    expect(readFileSync(path.join(r, '.gitignore'), 'utf8')).toContain('/.claude/agents/swarm-agent.md');
     expect(readFileSync(path.join(r, 'AGENTS.md'), 'utf8')).toContain('reinstall-brain context');
     const settings = JSON.parse(readFileSync(path.join(r, '.claude', 'settings.json'), 'utf8'));
     expect(JSON.stringify(settings.hooks.SessionStart)).toMatch(/reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/);
@@ -80,6 +90,8 @@ describe('wiring', () => {
     unwire(r);
     expect(existsSync(path.join(r, '.claude', 'skills', 'brain'))).toBe(false);
     expect(existsSync(path.join(r, '.agents', 'skills', 'brain'))).toBe(false);
+    expect(existsSync(path.join(r, '.claude', 'skills', 'swarm'))).toBe(false);
+    expect(existsSync(path.join(r, '.claude', 'agents', 'swarm-agent.md'))).toBe(false);
     expect(readFileSync(path.join(r, 'CLAUDE.md'), 'utf8')).toBe('# Delta\n\nOwn notes.\n');
     expect(existsSync(path.join(r, 'AGENTS.md'))).toBe(false);
     const settings = JSON.parse(readFileSync(path.join(r, '.claude', 'settings.json'), 'utf8'));

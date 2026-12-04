@@ -1,0 +1,43 @@
+#!/bin/bash
+# wt-path — where a git worktree named <slug> belongs, for the repo at [dir] (default: the current one).
+#
+#   wt-path <slug> [dir]     print the absolute path; creates nothing
+#
+# One rule for every worktree a skill makes (/plan's PR slices, /swarm's integration and review
+# worktrees), and for any tool that asks it:
+#   - REINSTALL_WORKTREE_DIR, when set (set but empty: the repo itself), else worktreeDir in
+#     ~/.config/reinstall-brain/worktrees.json (REINSTALL_WORKTREE_CONFIG names another file), as
+#     <dir>/<repo>-<hash>/<slug>; a toolkit that manages this machine's drives writes that file;
+#   - otherwise, or when that drive isn't mounted, <repo>/.claude/worktrees/<slug>.
+# Always anchored on the main checkout, so a call from inside a worktree gives the same answer.
+set -euo pipefail
+
+SLUG="${1:?usage: wt-path <slug> [repo-dir]}"
+REPO=$(git -C "${2:-$PWD}" rev-parse --show-toplevel)
+REPO=$(git -C "$REPO" worktree list --porcelain | awk 'NR==1{print $2}')
+CONFIG="${REINSTALL_WORKTREE_CONFIG:-$HOME/.config/reinstall-brain/worktrees.json}"
+
+if [ -n "${REINSTALL_WORKTREE_DIR+set}" ]; then
+  base="$REINSTALL_WORKTREE_DIR"
+else
+  base=""
+  if [ -f "$CONFIG" ] && command -v jq >/dev/null 2>&1; then
+    base=$(jq -r '.worktreeDir // empty' "$CONFIG" 2>/dev/null || true)
+  fi
+fi
+base="${base/#\~/$HOME}"
+
+# Never place anything under /Volumes/<x> unless <x> is really mounted: the folder would land on the
+# internal drive, where the missing drive should be.
+case "$base" in
+  /Volumes/*)
+    vol="/Volumes/$(cut -d/ -f3 <<<"$base")"
+    /sbin/mount | grep -q " on $vol (" || { echo "wt-path: $vol not mounted, using the repo" >&2; base=""; } ;;
+esac
+
+if [ -n "$base" ]; then
+  # repo name + a short hash of its path, so two repos named "app" don't collide.
+  echo "$base/$(basename "$REPO")-$(printf %s "$REPO" | { shasum 2>/dev/null || sha1sum; } | cut -c1-8)/$SLUG"
+else
+  echo "$REPO/.claude/worktrees/$SLUG"
+fi

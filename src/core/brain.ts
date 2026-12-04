@@ -7,11 +7,12 @@ import { CORE_TYPES } from './record.js';
 /**
  * Built-in types whose records live in a folder of their own under brain/ (searched recursively) and may
  * be named freely, like a kit's `path` type: `epic` files are `brain/epics/NNN_YYYY-MM-DD_<slug>.md` (the
- * /epic skill). A brain.yaml that still registers one of them (written before it was built in) is harmless:
+ * /epic skill), and `swarm-run` records sit anywhere under `brain/swarm/` (the /swarm skill). A brain.yaml that still registers one of them (written before it was built in) is harmless:
  * its entry points at the same folder.
  */
 export const BUILTIN_PATH_TYPES: Record<string, string> = {
   epic: 'epics',
+  'swarm-run': 'swarm',
 };
 
 export const FORMAT = 1;

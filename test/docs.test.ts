@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, existsSync, statSync, cpSync, mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { CORE_TYPES, FIELD_ORDER } from '../src/core/record.js';
 import { openBrain } from '../src/core/brain.js';
 import { openHubDb, indexHub, priorities } from '../src/core/hub.js';
@@ -78,6 +79,40 @@ describe('docs match the code', () => {
     expect(skillsFor('hub')).toContain('next');
     expect(skillsFor('brain')).toContain('epic');
     expect(existsSync(path.join(ROOT, 'skills', 'epic', 'SKILL.md'))).toBe(true);
+  });
+
+  it('stands alone: nothing it ships names a path in another toolkit', () => {
+    // The brain is the base layer: a toolkit may build on it, never the reverse. Every shipped file is
+    // read for another toolkit's folder, its machine pointer or its config folder.
+    const shipped = (JSON.parse(read('package.json')).files as string[]).filter((f) => !['dist', 'LICENSE'].includes(f));
+    const files: string[] = [];
+    const add = (rel: string) => {
+      const abs = path.join(ROOT, rel);
+      if (!existsSync(abs)) return;
+      if (statSync(abs).isDirectory()) for (const n of readdirSync(abs)) add(path.join(rel, n));
+      else if (!/__pycache__|\.pyc$/.test(rel)) files.push(rel);
+    };
+    for (const f of [...shipped, 'src', 'templates']) add(f);
+    const bad = files.filter((f) => /reinstall-kit|\.reinstall-kit|config\/reinstall-kit/.test(readFileSync(path.join(ROOT, f), 'utf8')));
+    expect(bad).toEqual([]);
+  });
+
+  it('every ~/.reinstall-brain path the skills, agents and tools name exists in this package', () => {
+    const bad: string[] = [];
+    for (const dir of ['skills', 'agents', 'tools']) {
+      const walk = (rel: string): string[] => (statSync(path.join(ROOT, rel)).isDirectory() ? readdirSync(path.join(ROOT, rel)).flatMap((n) => walk(path.join(rel, n))) : [rel]);
+      for (const f of walk(dir).filter((x) => !/__pycache__/.test(x))) {
+        for (const [, rel] of readFileSync(path.join(ROOT, f), 'utf8').matchAll(/~\/\.reinstall-brain\/([A-Za-z0-9._\/-]+[A-Za-z0-9_-])/g)) {
+          if (!rel.startsWith('shim/') && !existsSync(path.join(ROOT, rel))) bad.push(`${f}: ${rel}`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('the swarm Bash guard refuses what its own test says', () => {
+    const r = spawnSync('bash', [path.join(ROOT, 'skills', 'swarm', 'test-bash-guard.sh')], { encoding: 'utf8' });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
   });
 
   it('package.json and the CLI report the same version', async () => {

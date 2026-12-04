@@ -19,6 +19,9 @@ types and fields, links).
 | `/next`: what the agent says and does, the loop | `skills/next/SKILL.md` | `README.md`, `guide/session.md` |
 | Epics: the `epic` type, `brain/epics/`, the `epic-NNN` tag, `next --within epic:` | `docs/brain-spec.md` (Epics, Order) | `skills/epic/SKILL.md`, `README.md`, `templates/brain/README.md`, `guide/session.md` |
 | `/epic`: making and working an epic | `skills/epic/SKILL.md` | `README.md`, `guide/session.md` |
+| `/plan`, `/orchestrate`, `/swarm`: writing a plan and working it through subagents; model tiers; the machine budget | `skills/plan/SKILL.md`, `skills/orchestrate/SKILL.md`, `skills/swarm/SKILL.md` (Model tiers), `skills/swarm/machine-budget.md` | `README.md`, `guide/session.md` |
+| Worktree placement and tidying (`tools/wt-path`, `tools/worktree-sweep`, `~/.config/reinstall-brain/worktrees.json`) | the two tools' header comments | `skills/plan/SKILL.md`, `skills/swarm/SKILL.md` |
+| A project's settings for the brain's skills (`settings:`, `reinstall-brain settings`) | `docs/brain-spec.md` (brain.yaml) | `src/core/settings.ts`, the skills |
 | How `next` picks: the thread, plan markers, the order | `docs/brain-spec.md` (Plans and phases, Order) | `README.md`, `skills/next/SKILL.md` |
 | Goals: levels, `serves`, `covers`, pace | `docs/hub.md` (Goals at two levels) | `docs/brain-spec.md`, `templates/hub/HUB.md`, `skills/hub/SKILL.md` |
 | Wiring: skills, session hook, CLAUDE.md / AGENTS.md blocks | `docs/brain-spec.md` (Wiring) | `README.md`, `skills/brain/SKILL.md`, `skills/hub/SKILL.md` |

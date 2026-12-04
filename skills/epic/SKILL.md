@@ -17,15 +17,13 @@ It never copies a plan's steps: it names them.
 Not to be confused with `/plan NNN epic`, which publishes one PR-mode plan's epic issue on a team's
 tracker. This skill works inside the repo and its brain.
 
-**Where it comes from.** This skill and the `epic` record type ship in the package that gives `reinstall-brain`
-(beside `/brain` and `/next`), and `reinstall-brain next --within epic:<ref>` follows an epic. It works with the brain
-alone. It names three skills from Reinstall Kit, which may not be installed: `/plan` (writes and
-resumes plans), `/orchestrate` (a lead session handing work to subagents) and `/swarm` (a plan run by
-parallel agents). **Without them:** plans are any markdown files under `brain/plans/` that the brain's
-plan markers read (`docs/brain-spec.md`, Plans and phases; number a new one as the highest `NNN_` in
-its folder plus one); the sweep in **New** is done by reading the plans yourself, or with whatever
-subagents your agent has; a wave of slices is worked one slice at a time in this session; and a
-reference below to one of those skills' sections is advice to follow by hand, not a step to skip.
+**Where it comes from.** This skill and the `epic` record type ship in the package that gives
+`reinstall-brain`, beside `/brain`, `/next`, `/plan` (writes and resumes plans), `/orchestrate` (a lead
+session handing work to subagents) and `/swarm` (a plan run by parallel agents), and
+`reinstall-brain next --within epic:<ref>` follows an epic. `/orchestrate` and `/swarm` need Claude
+Code's subagents: **in another agent,** the sweep in **New** is done by reading the plans yourself, or
+with whatever subagents your agent has, and a wave of slices is worked one slice at a time in this
+session.
 
 ## Input
 
@@ -145,8 +143,6 @@ tasks first, in file order. The epic writes its order there, with no change to t
   next open phase). `<ref>` is the epic's number (`001`, `<scope>-001`) or its record id. This is why
   every slice's task carries the tag. `within.done` turns true when no tagged task is open.
 
-These need Reinstall Kit; without it, follow the order by hand as **Where it comes from** says.
-
 **`/plan`:** resuming a plan whose header names an epic reads the epic and says where it puts this
 plan (its slice, what that waits on, what comes after it). A new plan written while an epic is active
 is offered to it.
@@ -177,5 +173,6 @@ in a fresh session; the slice is running until the swarm's run ends.
 ## Project overrides
 
 `reinstall-brain settings rules.epic` prints this project's extra instruction for `/epic`, if it has
-one (`settings:` in `brain/brain.yaml`; older projects keep it in `.claude/kit.json`, still read).
+one (`settings:` in `brain/brain.yaml`; an older project's settings file is still read, as
+`docs/brain-spec.md` says).
 Apply it.
