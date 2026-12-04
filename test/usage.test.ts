@@ -2,7 +2,7 @@
 // real sign-in: unit tests inject `exec` and `fetch`, and the hooks read a planted figures file (the test
 // config sets REINSTALL_BRAIN_USAGE_OFFLINE, so a spawned hook reads its cache and nothing else).
 import { describe, it, expect, beforeEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, symlinkSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import os from 'node:os';
@@ -207,6 +207,14 @@ describe('plan usage: what the agent hears', () => {
     const bad = spawnSync(process.execPath, [REMINDER], { input: 'nonsense', encoding: 'utf8', env: { ...process.env, ...env, CLAUDE_CONFIG_DIR: path.join(home, '.claude') } });
     expect(bad.status).toBe(0);
     expect(bad.stdout).toBe('');
+  });
+
+  it('the usage command answers when run through a link to the install, as the skills run it', () => {
+    plant(path.join(home, '.claude'), 85);
+    const link = path.join(base, 'install');
+    symlinkSync(path.resolve('.'), link, process.platform === 'win32' ? 'junction' : 'dir');
+    const r = runHook(path.join(link, 'hooks', 'usage.mjs'), [], {});
+    expect(r.stdout).toMatch(/weekly 85%/);
   });
 
   it('the session hook adds the one line, and none for Codex or without a figure', () => {

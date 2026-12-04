@@ -359,7 +359,17 @@ export async function look(opts = {}) {
 
 // ---- command line ----
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Run as a command (also through a link to this install, which is how the skills reach it).
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  const here = fileURLToPath(import.meta.url);
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(here);
+  } catch {
+    return path.resolve(process.argv[1]) === here;
+  }
+})();
+if (isMain) {
   const args = process.argv.slice(2);
   try {
     if (args.includes('--refresh')) {
