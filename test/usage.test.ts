@@ -1,0 +1,226 @@
+// Plan usage (hooks/usage.mjs, hooks/usage-reminder.mjs, the session hook's line). Never the network or a
+// real sign-in: unit tests inject `exec` and `fetch`, and the hooks read a planted figures file (the test
+// config sets REINSTALL_BRAIN_USAGE_OFFLINE, so a spawned hook reads its cache and nothing else).
+import { describe, it, expect, beforeEach } from 'vitest';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { spawnSync, execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
+// @ts-ignore: a plain .mjs module, Node standard library only
+import * as usage from '../hooks/usage.mjs';
+import { initBrain } from '../src/core/ops.js';
+
+const ROOT = path.resolve(__dirname, '..');
+const REMINDER = path.join(ROOT, 'hooks', 'usage-reminder.mjs');
+const SESSION = path.join(ROOT, 'hooks', 'session-start.mjs');
+const TOKEN = 'sk-test-widgets-0123456789';
+const HOUR = 3600_000;
+
+let base: string;
+let home: string;
+let cache: string;
+let env: Record<string, string>;
+
+beforeEach(() => {
+  base = mkdtempSync(path.join(os.tmpdir(), 'rb-usage-'));
+  home = path.join(base, 'home');
+  cache = path.join(base, 'cache');
+  mkdirSync(path.join(home, '.claude'), { recursive: true });
+  // Online for unit tests (fetch and exec are injected); the spawned hooks get the offline flag back.
+  env = { HOME: home, USER: 'acme', REINSTALL_BRAIN_USAGE_DIR: cache, REINSTALL_BRAIN_CONFIG_DIR: path.join(base, 'config') };
+});
+
+const account = (dir = path.join(home, '.claude'), extra = {}) => ({ dir, name: path.basename(dir) === '.claude' ? 'default' : path.basename(dir).replace(/^\.claude-/, ''), configEnv: null, current: true, ...extra });
+const creds = (expiresAt = Date.now() + HOUR) => JSON.stringify({ claudeAiOauth: { accessToken: TOKEN, expiresAt, subscriptionType: 'max' } });
+const body = (weekly: number, five: number | null = null) => ({
+  five_hour: five === null ? null : { utilization: five, resets_at: new Date(Date.now() + 2 * HOUR).toISOString() },
+  seven_day: { utilization: weekly, resets_at: new Date(Date.now() + 50 * HOUR).toISOString() },
+  extra_usage: { is_enabled: false },
+});
+function fakeFetch(status: number, json: unknown, calls: any[] = [], delayMs = 0) {
+  return async (url: string, init: any) => {
+    calls.push({ url, init });
+    if (delayMs) await new Promise((r, j) => { const t = setTimeout(r, delayMs); init.signal?.addEventListener('abort', () => { clearTimeout(t); j(new Error('aborted')); }); });
+    return { status, json: async () => json } as any;
+  };
+}
+/** Plant a figures file for an account, as the module itself writes it. */
+function plant(dir: string, weekly: number, five: number | null = null, at = Date.now()) {
+  const a = { dir, name: dir.endsWith('.claude') ? 'default' : path.basename(dir).replace(/^\.claude-/, '') };
+  const f = usage.cacheFile(a, { REINSTALL_BRAIN_USAGE_DIR: cache });
+  mkdirSync(path.dirname(f), { recursive: true });
+  const b = body(weekly, five);
+  writeFileSync(f, JSON.stringify({ account: a.name, at, five_hour: b.five_hour && { used: five, resets_at: b.five_hour.resets_at }, weekly: { used: weekly, resets_at: b.seven_day.resets_at } }));
+}
+function runHook(script: string, args: string[], input: unknown, extra: Record<string, string> = {}, cwd = base) {
+  const r = spawnSync(process.execPath, [script, ...args], {
+    cwd,
+    input: JSON.stringify(input),
+    encoding: 'utf8',
+    env: { ...process.env, ...env, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), REINSTALL_BRAIN_USAGE_OFFLINE: '1', ...extra },
+  });
+  return r;
+}
+
+describe('plan usage: reading the figures', () => {
+  it('names the Keychain item the way Claude Code does, per config folder', () => {
+    expect(usage.keychainService(null)).toBe('Claude Code-credentials');
+    const dir = '/home/acme/.claude-widgets';
+    const h = crypto.createHash('sha256').update(dir).digest('hex').slice(0, 8);
+    expect(usage.keychainService(dir)).toBe(`Claude Code-credentials-${h}`);
+    expect(usage.currentAccount({ CLAUDE_CONFIG_DIR: dir }).configEnv).toBe(dir);
+    expect(usage.currentAccount({}).configEnv).toBe(null);
+  });
+
+  it('reads the endpoint\'s answer: both windows, a missing one, the newer limits list, and nonsense', () => {
+    expect(usage.parse(body(92))).toEqual({ five_hour: null, weekly: { used: 92, resets_at: expect.any(String) } });
+    expect(usage.parse(body(40, 12.6))!.five_hour!.used).toBe(13);
+    expect(usage.parse({ limits: [{ kind: 'weekly_all', percent: 71, percent_precise: 71.4, resets_at: '2030-01-01T00:00:00Z' }] })!.weekly!.used).toBe(71);
+    for (const bad of [null, 'html', {}, { five_hour: { utilization: 'x' } }]) expect(usage.parse(bad)).toBe(null);
+  });
+
+  it('reads the sign-in from the Keychain on macOS and from the credentials file elsewhere; an expired one is left alone', async () => {
+    const asked: string[][] = [];
+    const exec = async (_cmd: string, args: string[]) => (asked.push(args), creds());
+    expect(await usage.readToken(account(), { env, platform: 'darwin', exec })).toBe(TOKEN);
+    expect(asked[0]).toEqual(['find-generic-password', '-a', 'acme', '-w', '-s', 'Claude Code-credentials']);
+    expect(await usage.readToken(account(), { env, platform: 'darwin', exec: async () => creds(Date.now() - 1000) })).toBe(null);
+    const dir = path.join(home, '.claude');
+    writeFileSync(path.join(dir, '.credentials.json'), creds());
+    expect(await usage.readToken(account(dir), { env, platform: 'linux' })).toBe(TOKEN);
+    expect(await usage.readToken(account(path.join(home, '.claude-none')), { env, platform: 'linux' })).toBe(null);
+    expect(await usage.readToken(account(), { env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: 'env-token' }, platform: 'linux' })).toBe('env-token');
+  });
+
+  it('asks only Anthropic over https, caches the figures and never the token, and answers from the cache for a minute', async () => {
+    const calls: any[] = [];
+    const deps = { platform: 'darwin', exec: async () => creds(), fetch: fakeFetch(200, body(42, 7), calls) };
+    const f = await usage.figures(account(), { env, deps });
+    expect(f).toMatchObject({ account: 'default', weekly: { used: 42 }, five_hour: { used: 7 } });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('https://api.anthropic.com/api/oauth/usage');
+    expect(calls[0].init.headers.Authorization).toBe(`Bearer ${TOKEN}`);
+    const files = readdirSync(cache);
+    expect(files).toHaveLength(1);
+    expect(readFileSync(path.join(cache, files[0]), 'utf8')).not.toContain(TOKEN);
+    await usage.figures(account(), { env, deps });
+    expect(calls).toHaveLength(1); // from the cache
+    await usage.figures(account(), { env, deps, now: Date.now() + 61_000 });
+    expect(calls).toHaveLength(2); // a minute later, asked again
+  });
+
+  it('fails silent: no sign-in, a refusal, a throw or a slow answer give no figure and no error', async () => {
+    const calls: any[] = [];
+    expect(await usage.figures(account(), { env, deps: { platform: 'darwin', exec: async () => null, fetch: fakeFetch(200, body(1), calls) } })).toBe(null);
+    expect(calls).toHaveLength(0); // no sign-in: nothing is sent
+    const fresh = { env, fresh: true };
+    expect(await usage.figures(account(), { ...fresh, deps: { platform: 'darwin', exec: async () => creds(), fetch: fakeFetch(401, { error: 'x' }) } })).toBe(null);
+    expect(await usage.figures(account(), { ...fresh, deps: { platform: 'darwin', exec: async () => creds(), fetch: async () => { throw new Error(`boom ${TOKEN}`); } } })).toBe(null);
+    const t0 = Date.now();
+    expect(await usage.figures(account(), { ...fresh, budgetMs: 200, deps: { platform: 'darwin', exec: async () => creds(), fetch: fakeFetch(200, body(5), [], 5000) } })).toBe(null);
+    expect(Date.now() - t0).toBeLessThan(1500);
+    // A slow answer falls back to a figure that is old but not too old.
+    plant(path.join(home, '.claude'), 61, null, Date.now() - 5 * 60_000);
+    const slow = await usage.figures(account(), { ...fresh, budgetMs: 200, staleMs: 30 * 60_000, deps: { platform: 'darwin', exec: async () => creds(), fetch: fakeFetch(200, body(5), [], 5000) } });
+    expect(slow!.weekly!.used).toBe(61);
+    // Offline: the cache only.
+    expect(await usage.figures(account(), { env: { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' }, fresh: true, staleMs: HOUR })).toMatchObject({ weekly: { used: 61 } });
+  });
+
+  it('finds the other accounts: every ~/.claude-<name> folder with settings, or the list in usage.json', () => {
+    for (const n of ['.claude-work', '.claude-chrome-cache']) mkdirSync(path.join(home, n));
+    writeFileSync(path.join(home, '.claude-work', 'settings.json'), '{}');
+    const prev = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const cur = usage.currentAccount({ CLAUDE_CONFIG_DIR: path.join(home, '.claude-work') });
+      expect(cur.name).toBe('work');
+      expect(usage.otherAccounts(env, cur).map((a: any) => [a.name, a.configEnv])).toEqual([['default', null]]);
+      const def = usage.currentAccount({});
+      expect(usage.otherAccounts(env, def).map((a: any) => a.name)).toEqual(['work']);
+      mkdirSync(path.join(base, 'config'), { recursive: true });
+      writeFileSync(path.join(base, 'config', 'usage.json'), JSON.stringify({ threshold: 90, accounts: [{ name: 'acme', dir: '~/.claude-acme' }] }));
+      expect(usage.otherAccounts(env, def).map((a: any) => a.name)).toEqual(['acme']);
+      expect(usage.settings(env).threshold).toBe(90);
+      expect(usage.settings({ ...env, REINSTALL_BRAIN_USAGE_THRESHOLD: '70' }).threshold).toBe(70);
+    } finally {
+      process.env.HOME = prev;
+    }
+  });
+});
+
+describe('plan usage: what the agent hears', () => {
+  const f = (weekly: number, five: number | null = null) => ({ account: 'default', at: Date.now(), weekly: { used: weekly, resets_at: new Date(Date.now() + 50 * HOUR).toISOString() }, five_hour: five === null ? null : { used: five, resets_at: new Date(Date.now() + 2 * HOUR + 60_000).toISOString() } });
+
+  it('one line at session start; past the threshold it says to stop at a boundary and when the window resets', () => {
+    const low = usage.sessionLine(f(30, 12), 80, null);
+    expect(low.split('\n')).toHaveLength(1);
+    expect(low).toMatch(/^Plan usage \(account default\): 5-hour 12% \(resets in 2h 01m\), weekly 30% \(resets /);
+    expect(low).not.toMatch(/finish/);
+    const high = usage.sessionLine(f(30, 86), 80, { ...f(10), account: 'work' });
+    expect(high.split('\n')).toHaveLength(1);
+    expect(high).toMatch(/5-hour window is past the 80% line: finish the unit in hand, write the handoff, start nothing new before it resets in 2h/);
+    expect(high).toMatch(/Account work has room/);
+    expect(usage.sessionLine(null, 80, null)).toBe('');
+  });
+
+  it('the reminder says nothing below the threshold', () => {
+    expect(usage.reminderText(f(79), 80, null)).toBe('');
+    expect(usage.reminderText(null, 80, null)).toBe('');
+  });
+
+  it('the reminder hook, forced to 85%: finish the unit in hand, start nothing new, the reset time', () => {
+    plant(path.join(home, '.claude'), 85);
+    const r = runHook(REMINDER, [], { hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: {} });
+    expect(r.status).toBe(0);
+    const out = JSON.parse(r.stdout);
+    expect(out.hookSpecificOutput.hookEventName).toBe('PreToolUse');
+    expect(out.hookSpecificOutput.permissionDecision).toBeUndefined(); // never blocks
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/weekly window is at 85% \(resets .+\) on account default, past the 80% line\. Finish the unit in hand/);
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/do not start a new wave or unit/);
+  });
+
+  it('the reminder hook, forced to 99%: cut off any moment, spawn only what the unit in hand needs', () => {
+    plant(path.join(home, '.claude'), 40, 99);
+    const out = JSON.parse(runHook(REMINDER, [], { tool_name: 'Agent' }).stdout);
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/5-hour window is at 99% \(resets in 2h/);
+    expect(out.hookSpecificOutput.additionalContext).toMatch(/cut off any moment\. Spawn only what the unit in hand needs/);
+  });
+
+  it('the reminder hook names an account with room, and is silent below the threshold, with no figure, or for other tools', () => {
+    mkdirSync(path.join(home, '.claude-work'));
+    writeFileSync(path.join(home, '.claude-work', 'settings.json'), '{}');
+    plant(path.join(home, '.claude'), 90);
+    plant(path.join(home, '.claude-work'), 12);
+    const named = JSON.parse(runHook(REMINDER, [], { tool_name: 'Agent' }).stdout).hookSpecificOutput.additionalContext;
+    expect(named).toMatch(/Account work has room \(5-hour: no window open, weekly 12%/);
+    expect(runHook(REMINDER, [], { tool_name: 'Bash' }).stdout).toBe('');
+    expect(runHook(REMINDER, [], { tool_name: 'Agent' }, { REINSTALL_BRAIN_USAGE_THRESHOLD: '95' }).stdout).toBe('');
+    plant(path.join(home, '.claude'), 50);
+    expect(runHook(REMINDER, [], { tool_name: 'Agent' }).stdout).toBe('');
+    const empty = runHook(REMINDER, [], { tool_name: 'Agent' }, { REINSTALL_BRAIN_USAGE_DIR: path.join(base, 'nothing') });
+    expect(empty.status).toBe(0);
+    expect(empty.stdout + empty.stderr).toBe('');
+    // Garbage on stdin, a broken figures file: still silent, still exit 0.
+    writeFileSync(usage.cacheFile({ dir: path.join(home, '.claude'), name: 'default' }, { REINSTALL_BRAIN_USAGE_DIR: cache }), '{not json');
+    const bad = spawnSync(process.execPath, [REMINDER], { input: 'nonsense', encoding: 'utf8', env: { ...process.env, ...env, CLAUDE_CONFIG_DIR: path.join(home, '.claude') } });
+    expect(bad.status).toBe(0);
+    expect(bad.stdout).toBe('');
+  });
+
+  it('the session hook adds the one line, and none for Codex or without a figure', () => {
+    const r = path.join(base, 'widgets');
+    execFileSync('git', ['init', '-q', r]);
+    initBrain(r, 'widgets');
+    plant(path.join(home, '.claude'), 33, 5);
+    const run = (args: string[], extra = {}) => runHook(SESSION, args, {}, { CLAUDE_PROJECT_DIR: r, ...extra }, r).stdout;
+    const text = run(['--text']);
+    expect(text.match(/^Plan usage \(account default\): 5-hour 5% .*weekly 33% .*$/m)).not.toBe(null);
+    expect(text.match(/Plan usage/g)).toHaveLength(1);
+    expect(run(['--text', '--agent', 'codex'])).not.toMatch(/Plan usage/);
+    expect(run(['--text'], { REINSTALL_BRAIN_USAGE_DIR: path.join(base, 'nothing') })).not.toMatch(/Plan usage/);
+    const json = JSON.parse(run([]));
+    expect(json.hookSpecificOutput.additionalContext).toMatch(/Plan usage \(account default\)/);
+  });
+});

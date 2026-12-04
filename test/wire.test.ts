@@ -81,6 +81,11 @@ describe('wiring', () => {
     expect(readFileSync(path.join(r, 'AGENTS.md'), 'utf8')).toContain('reinstall-brain context');
     const settings = JSON.parse(readFileSync(path.join(r, '.claude', 'settings.json'), 'utf8'));
     expect(JSON.stringify(settings.hooks.SessionStart)).toMatch(/reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/);
+    // The plan-usage reminder, on subagent spawns only, with a short timeout.
+    expect(settings.hooks.PreToolUse).toHaveLength(1);
+    expect(settings.hooks.PreToolUse[0].matcher).toBe('Agent|Task');
+    expect(settings.hooks.PreToolUse[0].hooks[0].command).toMatch(/reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/);
+    expect(settings.hooks.PreToolUse[0].hooks[0].timeout).toBe(5);
     const claude = readFileSync(path.join(r, 'CLAUDE.md'), 'utf8');
     expect(claude).toContain('Own notes.');
     expect(claude).toContain('brain/README.md');
@@ -92,6 +97,30 @@ describe('wiring', () => {
     // One hook, not two.
     const again = JSON.parse(readFileSync(path.join(r, '.claude', 'settings.json'), 'utf8'));
     expect(JSON.stringify(again).match(/session-start\.mjs/g)!.length).toBe(1);
+    expect(JSON.stringify(again).match(/usage-reminder\.mjs/g)!.length).toBe(1);
+  });
+
+  it('keeps the owner\'s own PreToolUse hooks beside the reminder, and the session hook adds the reminder to a folder wired before it', () => {
+    const r = repo('gadgets');
+    initBrain(r, 'gadgets');
+    mkdirSync(path.join(r, '.claude'), { recursive: true });
+    const own = { matcher: 'Bash', hooks: [{ type: 'command', command: 'echo own' }] };
+    writeFileSync(path.join(r, '.claude', 'settings.json'), JSON.stringify({ hooks: { PreToolUse: [own] } }));
+    wire(r, 'brain');
+    const sp = path.join(r, '.claude', 'settings.json');
+    let s = JSON.parse(readFileSync(sp, 'utf8'));
+    expect(s.hooks.PreToolUse).toHaveLength(2);
+    expect(s.hooks.PreToolUse[0]).toEqual(own);
+    // A folder wired by an older version: our session hook, no reminder.
+    s.hooks.PreToolUse = [own];
+    writeFileSync(sp, JSON.stringify(s));
+    const hook = path.join(packageRoot(), 'hooks', 'session-start.mjs');
+    const out = spawnSync(process.execPath, [hook, '--text'], { cwd: r, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: r } }).stdout;
+    expect(out).toMatch(/linked the plan-usage reminder hook/);
+    s = JSON.parse(readFileSync(sp, 'utf8'));
+    expect(JSON.stringify(s.hooks.PreToolUse).match(/usage-reminder\.mjs/g)!.length).toBe(1);
+    unwire(r);
+    expect(JSON.parse(readFileSync(sp, 'utf8'))).toEqual({ hooks: { PreToolUse: [own] } });
   });
 
   it('unwire removes only what wire added, and keeps brain/ and the owner\'s own lines', () => {

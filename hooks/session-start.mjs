@@ -9,8 +9,9 @@
 //   - a brain that keeps its own order (brain/priorities.md): its ranked goals and the top of its order.
 //   - a hub: the same for the hub's own brain, plus its projects and goals in rank order and the top
 //     of the task order.
-//   - upkeep: links any skill or agent this version added since the folder was wired (and says so), and
+//   - upkeep: links any skill, agent or hook this version added since the folder was wired (and says so), and
 //     notices for wiring it could not fix or an install that was pulled but not rebuilt.
+//   - plan usage: one line with the Claude account's 5-hour and weekly percent used (hooks/usage.mjs).
 //
 // Node standard library only. It never fails the session: any error becomes a one-line notice.
 import fs from 'node:fs';
@@ -94,13 +95,25 @@ await (async () => { try { await (async () => {
 guard('wiring', () => {
   const want = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', ...(isHub ? ['hub'] : [])];
   const agents = (() => { try { return fs.readdirSync(path.join(PKG, 'agents')).filter((n) => n.endsWith('.md')); } catch { return []; } })();
+  // The plan-usage reminder hook, in a folder whose own settings.json carries our session hook (a folder
+  // wired before the reminder existed); a session hook wired some other way is left as it is.
+  const hookGap = () => {
+    if (AGENT !== 'claude') return [];
+    try {
+      const s = fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8');
+      return /reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/.test(s) && !/reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/.test(s) ? ['the plan-usage reminder hook'] : [];
+    } catch {
+      return [];
+    }
+  };
   const gaps = () => ({
     missing: want.filter((n) => ['.claude', '.agents'].some((d) => !fs.existsSync(path.join(root, d, 'skills', n, 'SKILL.md')))),
     lost: agents.filter((n) => !fs.existsSync(path.join(root, '.claude', 'agents', n))),
+    hooks: hookGap(),
   });
-  const names = (g) => [...g.missing.map((m) => `the /${m} skill`), ...g.lost.map((n) => `the ${n.replace(/\.md$/, '')} agent`)].join(', ');
+  const names = (g) => [...g.missing.map((m) => `the /${m} skill`), ...g.lost.map((n) => `the ${n.replace(/\.md$/, '')} agent`), ...g.hooks].join(', ');
   const before = gaps();
-  if (!before.missing.length && !before.lost.length) return;
+  if (!before.missing.length && !before.lost.length && !before.hooks.length) return;
   // A skill or agent this version added since the folder was wired: link it now (wire is idempotent and
   // never replaces a real folder or file), so every brain has the current set from its next session on.
   let failed = '';
@@ -110,10 +123,27 @@ guard('wiring', () => {
     failed = String((e && e.message) || e).split('\n')[0];
   }
   const after = gaps();
-  const fixed = { missing: before.missing.filter((n) => !after.missing.includes(n)), lost: before.lost.filter((n) => !after.lost.includes(n)) };
-  if (fixed.missing.length || fixed.lost.length) notice(`🔌 reinstall-brain linked ${names(fixed)} into this ${isHub ? 'hub' : 'repo'} (new since it was last wired).`);
-  if (after.missing.length || after.lost.length) notice(`🔌 This ${isHub ? 'hub' : 'repo'} is missing ${names(after)}${failed ? ` and linking failed (${failed})` : ''}. Fix it with \`reinstall-brain wire\` (offer to run it).`);
+  const fixed = {
+    missing: before.missing.filter((n) => !after.missing.includes(n)),
+    lost: before.lost.filter((n) => !after.lost.includes(n)),
+    hooks: before.hooks.filter((n) => !after.hooks.includes(n)),
+  };
+  if (fixed.missing.length || fixed.lost.length || fixed.hooks.length) notice(`🔌 reinstall-brain linked ${names(fixed)} into this ${isHub ? 'hub' : 'repo'} (new since it was last wired).`);
+  if (after.missing.length || after.lost.length || after.hooks.length) notice(`🔌 This ${isHub ? 'hub' : 'repo'} is missing ${names(after)}${failed ? ` and linking failed (${failed})` : ''}. Fix it with \`reinstall-brain wire\` (offer to run it).`);
 });
+
+// ---- plan usage: one line (hooks/usage.mjs); nothing when there is no figure ----
+// A minute-old cache answers at once; else a live read gets a second, then a figure up to half an hour old
+// does and a background refresh fills the cache for the next read. Claude accounts only: not for Codex.
+const usageLine = AGENT !== 'claude' ? '' : await (async () => {
+  try {
+    const u = await import(new URL('./usage.mjs', import.meta.url));
+    const { figures, threshold, room } = await u.look({ budgetMs: 1000, staleMs: 30 * 60_000, background: true });
+    return u.sessionLine(figures, threshold, room);
+  } catch {
+    return '';
+  }
+})();
 
 // ---- the brain ----
 guard('brain', () => {
@@ -199,7 +229,7 @@ if (isHub) {
 
 const guide = guard('guide', () => fs.readFileSync(path.join(PKG, 'guide', 'session.md'), 'utf8').trim());
 if (guide) sections.push(guide);
-emit([notices.join('\n\n'), ...sections].filter(Boolean).join('\n\n'));
+emit([notices.join('\n\n'), usageLine, ...sections].filter(Boolean).join('\n\n'));
 
 function emit(ctx) {
   if (TEXT) process.stdout.write(ctx ? `${ctx}\n` : '');

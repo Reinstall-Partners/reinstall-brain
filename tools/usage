@@ -1,0 +1,16 @@
+#!/bin/bash
+# usage — the signed-in Claude account's plan usage: the 5-hour and weekly windows' percent used and when
+# each resets, for the account of the current Claude config folder ($CLAUDE_CONFIG_DIR, else ~/.claude).
+#
+#   usage            one line; past the threshold (80% unless set) it adds what to do and which other
+#                    account has room. Prints nothing when there is no figure.
+#   usage --json     the figures as JSON: five_hour and weekly ({ used, resets_at } or null), threshold,
+#                    past_threshold, room. {} when there is no figure.
+#   usage --all      one line per Claude account found on this machine
+#   usage --fresh    ask again instead of answering from the minute-old cache
+#
+# /orchestrate, /swarm and /plan read it at wave boundaries. How it reads the figures, where it caches
+# them, how it finds other accounts and how to set the threshold: hooks/usage.mjs (its header comment).
+# Never fails: any error is silence and exit 0.
+here=$(cd "$(dirname "$0")" && pwd)
+exec node "$here/../hooks/usage.mjs" "$@" 2>/dev/null

@@ -1,0 +1,383 @@
+#!/usr/bin/env node
+// Plan usage: how much of the signed-in Claude account's 5-hour and weekly limits is used, and when each
+// window resets. One module for the session hook's line (session-start.mjs), the reminder before a
+// subagent spawn (usage-reminder.mjs) and the `tools/usage` command the skills read at wave boundaries.
+//
+// Where the figures come from: the endpoint behind Claude Code's /usage (GET /api/oauth/usage on
+// api.anthropic.com), asked with the account's own sign-in. It is not documented and can change with any
+// Claude Code release, so everything here fails silent: no sign-in, no network, a changed answer, a slow
+// answer all give no figure and no line, never an error.
+//
+// The account is the Claude config folder the session runs under: $CLAUDE_CONFIG_DIR, else ~/.claude.
+// Its sign-in is where Claude Code keeps it:
+//   - macOS: the login Keychain, service "Claude Code-credentials", plus "-<first 8 hex of sha256(the
+//     CLAUDE_CONFIG_DIR value)>" when that variable is set; account $USER.
+//   - elsewhere: <config folder>/.credentials.json.
+// The token is read into memory, sent only to https://api.anthropic.com, and never printed, logged, cached
+// or put in a message. A token past its expiry is left alone (Claude Code refreshes it when it next runs);
+// that read gives no figure.
+//
+// Only the figures are cached, per account, for about a minute: <config>/usage/<account>-<hash>.json, where
+// <config> is $REINSTALL_BRAIN_CONFIG_DIR or ~/.config/reinstall-brain ($REINSTALL_BRAIN_USAGE_DIR names the
+// folder itself).
+//
+// Other accounts (when the current one is past the threshold, which one has room): the folders listed in
+// <config>/usage.json as { "accounts": [{ "name": "work", "dir": "~/.claude-work" }] }, else ~/.claude and
+// every ~/.claude-<name> folder that holds a .claude.json or settings.json.
+//
+// The threshold: $REINSTALL_BRAIN_USAGE_THRESHOLD, else "threshold" in <config>/usage.json, else 80 (percent).
+// $REINSTALL_BRAIN_USAGE_OFFLINE=1 reads the cache only: no sign-in, no network (the tests set it).
+//
+//   node usage.mjs            one line for the current account (nothing when there is no figure)
+//   node usage.mjs --json     the figures as JSON ({} when there are none)
+//   node usage.mjs --all      one line per account found
+//   node usage.mjs --fresh    skip the cache
+//
+// Node standard library only.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const DEFAULT_THRESHOLD = 80;
+export const FRESH_MS = 60_000;
+const HOST = 'https://api.anthropic.com';
+const ENDPOINT = `${HOST}/api/oauth/usage`;
+
+// ---- settings and accounts ----
+
+function configDir(env) {
+  return env.REINSTALL_BRAIN_CONFIG_DIR || path.join(os.homedir(), '.config', 'reinstall-brain');
+}
+export function cacheDir(env = process.env) {
+  return env.REINSTALL_BRAIN_USAGE_DIR || path.join(configDir(env), 'usage');
+}
+function readJson(p) {
+  try {
+    return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+export function settings(env = process.env) {
+  const file = readJson(path.join(configDir(env), 'usage.json')) || {};
+  const n = Number(env.REINSTALL_BRAIN_USAGE_THRESHOLD ?? file.threshold);
+  return {
+    threshold: Number.isFinite(n) && n > 0 && n <= 100 ? n : DEFAULT_THRESHOLD,
+    accounts: Array.isArray(file.accounts) ? file.accounts.filter((a) => a && typeof a.dir === 'string') : null,
+  };
+}
+const tilde = (p) => (p.startsWith('~/') || p === '~' ? path.join(os.homedir(), p.slice(1)) : p);
+const DEFAULT_DIR = () => path.join(os.homedir(), '.claude');
+function same(a, b) {
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return path.resolve(a) === path.resolve(b);
+  }
+}
+export function accountName(dir) {
+  const base = path.basename(dir.replace(/[\\/]+$/, ''));
+  if (same(dir, DEFAULT_DIR()) || base === '.claude') return 'default';
+  return base.startsWith('.claude-') ? base.slice('.claude-'.length) : base;
+}
+
+/**
+ * An account: the config folder, its name, and the value of CLAUDE_CONFIG_DIR Claude Code runs it under
+ * (null for the default folder run without the variable), which names its Keychain item.
+ */
+export function currentAccount(env = process.env) {
+  const secure = env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
+  const raw = env.CLAUDE_CONFIG_DIR || '';
+  const dir = raw || DEFAULT_DIR();
+  return { dir, name: accountName(dir), configEnv: secure !== undefined ? secure || null : raw || null, current: true };
+}
+export function otherAccounts(env = process.env, current = currentAccount(env)) {
+  const listed = settings(env).accounts;
+  let found;
+  if (listed) {
+    found = listed.map((a) => {
+      const dir = tilde(a.dir);
+      return { dir, name: a.name || accountName(dir), configEnv: same(dir, DEFAULT_DIR()) && !a.env ? null : dir };
+    });
+  } else {
+    found = [{ dir: DEFAULT_DIR(), name: 'default', configEnv: null }];
+    try {
+      for (const n of fs.readdirSync(os.homedir()).sort()) {
+        if (!n.startsWith('.claude-')) continue;
+        const dir = path.join(os.homedir(), n);
+        if (['.claude.json', 'settings.json'].some((f) => fs.existsSync(path.join(dir, f)))) found.push({ dir, name: accountName(dir), configEnv: dir });
+      }
+    } catch {}
+  }
+  return found.filter((a) => !same(a.dir, current.dir)).slice(0, 8);
+}
+
+/** The Keychain service Claude Code keeps an account's sign-in under (macOS). */
+export function keychainService(configEnv) {
+  if (!configEnv) return 'Claude Code-credentials';
+  return `Claude Code-credentials-${crypto.createHash('sha256').update(configEnv.normalize('NFC')).digest('hex').slice(0, 8)}`;
+}
+function keychainUser(env) {
+  let u = env.USER;
+  try {
+    u ||= os.userInfo().username;
+  } catch {}
+  return u && /^[a-zA-Z0-9._-]+$/.test(u) ? u : 'claude-code-user';
+}
+export function cacheFile(account, env = process.env) {
+  const h = crypto.createHash('sha256').update(path.resolve(account.dir)).digest('hex').slice(0, 10);
+  return path.join(cacheDir(env), `${account.name.replace(/[^A-Za-z0-9._-]/g, '_')}-${h}.json`);
+}
+
+// ---- the sign-in (in memory only) ----
+
+function run(cmd, args, timeoutMs) {
+  return new Promise((resolve) => {
+    try {
+      execFile(cmd, args, { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => resolve(err ? null : stdout));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+function tokenFrom(text, now) {
+  try {
+    const o = JSON.parse(text)?.claudeAiOauth;
+    if (!o || typeof o.accessToken !== 'string' || !o.accessToken) return null;
+    if (typeof o.expiresAt === 'number' && o.expiresAt < now + 30_000) return null; // expired: Claude Code refreshes it, not us
+    return o.accessToken;
+  } catch {
+    return null;
+  }
+}
+/** The account's access token, or null. `deps.exec` and `deps.platform` are for tests. */
+export async function readToken(account, deps = {}) {
+  const env = deps.env || process.env;
+  const now = deps.now ?? Date.now();
+  if (account.current && env.CLAUDE_CODE_OAUTH_TOKEN) return env.CLAUDE_CODE_OAUTH_TOKEN;
+  const platform = deps.platform || process.platform;
+  if (platform === 'darwin') {
+    const exec = deps.exec || run;
+    const out = await exec('security', ['find-generic-password', '-a', keychainUser(env), '-w', '-s', keychainService(account.configEnv)], Math.min(deps.timeoutMs ?? 2500, 2500));
+    const t = out ? tokenFrom(out.trim(), now) : null;
+    if (t) return t;
+  }
+  try {
+    return tokenFrom(fs.readFileSync(path.join(account.dir, '.credentials.json'), 'utf8'), now);
+  } catch {
+    return null;
+  }
+}
+
+// ---- the figures ----
+
+const pct = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : null);
+const iso = (v) => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+function window(w) {
+  if (!w || typeof w !== 'object') return null;
+  const used = pct(w.utilization ?? w.used_percentage);
+  return used === null ? null : { used, resets_at: iso(w.resets_at) };
+}
+/** The endpoint's answer, reduced to { five_hour, weekly }, each { used, resets_at } or null. Null when neither is there. */
+export function parse(body) {
+  if (!body || typeof body !== 'object') return null;
+  const five_hour = window(body.five_hour);
+  const weekly = window(body.seven_day);
+  if (!five_hour && !weekly) {
+    // Not even the weekly window: the answer changed shape. Read the newer `limits` list if it is there.
+    const all = Array.isArray(body.limits) ? body.limits.find((l) => l && l.kind === 'weekly_all') : null;
+    if (!all) return null;
+    return { five_hour: null, weekly: window({ utilization: all.percent_precise ?? all.percent, resets_at: all.resets_at }) };
+  }
+  return { five_hour, weekly };
+}
+
+async function ask(token, deps) {
+  const fetcher = deps.fetch || globalThis.fetch;
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), deps.timeoutMs ?? 4000);
+  try {
+    const r = await fetcher(ENDPOINT, {
+      headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20', 'User-Agent': 'reinstall-brain-usage', Accept: 'application/json' },
+      redirect: 'error',
+      signal: ac.signal,
+    });
+    if (r.status !== 200) return { none: true };
+    const figures = parse(await r.json());
+    return figures ? { figures } : { none: true };
+  } catch (e) {
+    return ac.signal.aborted ? { timeout: true } : { none: true };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+function writeCache(account, data, env) {
+  try {
+    const p = cacheFile(account, env);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const tmp = `${p}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ account: account.name, ...data }) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, p);
+  } catch {}
+}
+export function readCache(account, env = process.env) {
+  const c = readJson(cacheFile(account, env));
+  return c && typeof c.at === 'number' ? c : null;
+}
+
+/**
+ * The figures for an account: { account, at, five_hour, weekly } or null.
+ *   - a cache younger than a minute answers (a cached "none" answers null);
+ *   - else the endpoint is asked, within opts.budgetMs; the answer (or a "none") is cached;
+ *   - when that is too slow, a cache younger than opts.staleMs answers, and opts.background starts a
+ *     refresh that outlives this process, for the next read.
+ */
+export async function figures(account, opts = {}) {
+  const env = opts.env || process.env;
+  const now = opts.now ?? Date.now();
+  const cached = readCache(account, env);
+  if (cached && !opts.fresh && now - cached.at < FRESH_MS && now >= cached.at) return cached.none ? null : cached;
+  const stale = () => (cached && !cached.none && now - cached.at < (opts.staleMs ?? 0) ? cached : null);
+  if (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1') return stale();
+  const budget = opts.budgetMs ?? 4000;
+  const live = (async () => {
+    const token = await readToken(account, { ...opts.deps, env, now, timeoutMs: budget });
+    if (!token) return { none: true };
+    return ask(token, { ...opts.deps, timeoutMs: budget });
+  })();
+  const timer = new Promise((r) => {
+    const t = setTimeout(() => r({ timeout: true }), budget);
+    t.unref?.();
+  });
+  const got = await Promise.race([live, timer]).catch(() => ({ none: true }));
+  if (got.figures) {
+    const data = { at: now, five_hour: got.figures.five_hour, weekly: got.figures.weekly };
+    writeCache(account, data, env);
+    return { account: account.name, ...data };
+  }
+  if (got.none) {
+    writeCache(account, { at: now, none: true }, env);
+    return null;
+  }
+  if (opts.background) refreshInBackground(env);
+  return stale();
+}
+
+/** Start `node usage.mjs --refresh` detached, so a slow answer still lands in the cache for the next read. */
+export function refreshInBackground(env = process.env) {
+  try {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--refresh'], { env, detached: true, stdio: 'ignore' });
+    child.unref();
+  } catch {}
+}
+
+// ---- words ----
+
+/** The window nearer its limit: { key, label, used, resets_at }. */
+export function peak(f) {
+  const ws = [
+    f.five_hour && { key: 'five_hour', label: '5-hour', ...f.five_hour },
+    f.weekly && { key: 'weekly', label: 'weekly', ...f.weekly },
+  ].filter(Boolean);
+  return ws.sort((a, b) => b.used - a.used)[0] || null;
+}
+export function resetWords(at, now = Date.now()) {
+  if (!at) return '';
+  const ms = Date.parse(at) - now;
+  if (ms <= 0) return 'resets now';
+  const m = Math.round(ms / 60000);
+  if (m < 60) return `resets in ${m} min`;
+  if (ms < 24 * 3600_000) return `resets in ${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+  const d = new Date(at);
+  const day = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  const time = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+  return `resets ${day} ${time}`;
+}
+export function figureWords(f, now = Date.now()) {
+  const part = (label, w) => (w ? `${label} ${w.used}%${w.resets_at ? ` (${resetWords(w.resets_at, now)})` : ''}` : `${label}: no window open`);
+  return `${part('5-hour', f.five_hour)}, ${part('weekly', f.weekly)}`;
+}
+const over = (f, threshold) => (peak(f)?.used ?? 0) >= threshold;
+
+/** The other account with the most room (every window under the threshold), or null. */
+export async function roomElsewhere(current, threshold, opts = {}) {
+  const env = opts.env || process.env;
+  const others = opts.others || otherAccounts(env, current);
+  const read = await Promise.all(others.map((a) => figures(a, { ...opts, background: false }).catch(() => null)));
+  const ok = read.filter((f) => f && !over(f, threshold)).sort((a, b) => (peak(a)?.used ?? 0) - (peak(b)?.used ?? 0));
+  return ok[0] || null;
+}
+
+/**
+ * The session-start line: the figures, and past the threshold what to do and which account has room.
+ * Empty when there is no figure.
+ */
+export function sessionLine(f, threshold, room, now = Date.now()) {
+  if (!f) return '';
+  let s = `Plan usage (account ${f.account}): ${figureWords(f, now)}.`;
+  if (over(f, threshold)) {
+    const p = peak(f);
+    s += ` The ${p.label} window is past the ${threshold}% line: finish the unit in hand, write the handoff, start nothing new`;
+    s += p.resets_at ? ` before it ${resetWords(p.resets_at, now)}.` : '.';
+    if (room) s += ` Account ${room.account} has room (${figureWords(room, now)}); switching is the owner's call.`;
+  }
+  return s;
+}
+
+/** The reminder before a subagent spawn: only at or past the threshold, else ''. */
+export function reminderText(f, threshold, room, now = Date.now()) {
+  if (!f || !over(f, threshold)) return '';
+  const p = peak(f);
+  const when = p.resets_at ? resetWords(p.resets_at, now) : 'resets later';
+  let s;
+  if (p.used >= 95) {
+    s = `Plan usage: the ${p.label} window is at ${p.used}% (${when}) on account ${f.account}. The session can be cut off any moment. Spawn only what the unit in hand needs to finish; then write the handoff, start nothing new, and tell the owner the window ${when}.`;
+  } else {
+    s = `Plan usage: the ${p.label} window is at ${p.used}% (${when}) on account ${f.account}, past the ${threshold}% line. Finish the unit in hand at a clean boundary; do not start a new wave or unit. Write the handoff and tell the owner the window ${when}.`;
+  }
+  if (room) s += ` Account ${room.account} has room (${figureWords(room, now)}); switching is the owner's call.`;
+  return s;
+}
+
+/** Everything a hook needs, in one call: { figures, threshold, room }. Never throws. */
+export async function look(opts = {}) {
+  try {
+    const env = opts.env || process.env;
+    const { threshold } = settings(env);
+    const current = currentAccount(env);
+    const f = await figures(current, opts);
+    const room = f && over(f, threshold) ? await roomElsewhere(current, threshold, { ...opts, budgetMs: Math.min(opts.budgetMs ?? 4000, 2500) }) : null;
+    return { figures: f, threshold, room };
+  } catch {
+    return { figures: null, threshold: DEFAULT_THRESHOLD, room: null };
+  }
+}
+
+// ---- command line ----
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  try {
+    if (args.includes('--refresh')) {
+      await figures(currentAccount(), { fresh: true, budgetMs: 8000 });
+    } else if (args.includes('--all')) {
+      const cur = currentAccount();
+      const { threshold } = settings();
+      for (const a of [cur, ...otherAccounts(process.env, cur)]) {
+        const f = await figures(a, { fresh: args.includes('--fresh'), budgetMs: 5000 });
+        if (f) process.stdout.write(`${a.current ? '* ' : '  '}${a.name}: ${figureWords(f)}${over(f, threshold) ? ` (past ${threshold}%)` : ''}\n`);
+      }
+    } else {
+      const { figures: f, threshold, room } = await look({ fresh: args.includes('--fresh'), budgetMs: 5000 });
+      if (args.includes('--json')) process.stdout.write(JSON.stringify(f ? { ...f, threshold, past_threshold: over(f, threshold), room: room ? { account: room.account, five_hour: room.five_hour, weekly: room.weekly } : null } : {}) + '\n');
+      else {
+        const line = sessionLine(f, threshold, room);
+        if (line) process.stdout.write(`${line}\n`);
+      }
+    }
+  } catch {}
+}

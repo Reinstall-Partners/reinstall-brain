@@ -7,7 +7,8 @@
 //     points here, so a `git pull` in the clone updates every wired folder at once. Windows gets junctions.
 //   - .claude/agents/<file>: the agent definitions the skills dispatch (swarm-agent.md), linked the same way
 //     (Windows: copies, refreshed on every wiring).
-//   - .claude/settings.json: a SessionStart hook that loads the brain's (or hub's) context.
+//   - .claude/settings.json: a SessionStart hook that loads the brain's (or hub's) context and a line of plan
+//     usage, and a PreToolUse hook on subagent spawns that reminds the agent when that usage is near the limit.
 //   - CLAUDE.md and AGENTS.md: a short managed block telling any agent where the guide is.
 //   - .gitignore: the links hold this machine's paths, so they are ignored (managed block).
 //   - hubs only: brain/HUB.md, the hub guide, refreshed from the package on every wiring.
@@ -35,6 +36,7 @@ const IGNORE_BEGIN = '# >>> reinstall-brain (managed by reinstall-brain; edit ou
 const IGNORE_END = '# <<< reinstall-brain <<<';
 const HOOK_MARK = 'reinstall-brain/hooks/session-start.mjs';
 const HOOK_MARK_RE = /reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/;
+const REMINDER_MARK_RE = /reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/;
 const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic|plan|orchestrate|swarm)$/;
 const AGENT_RE = /reinstall-brain[\\/]+agents[\\/]+[^\\/]+\.md$/;
 
@@ -225,44 +227,32 @@ function guideBlock(role: Role): string {
   return lines.join('\n');
 }
 
-function settingsHook(root: string, src: { abs: string; shown: string; viaPointer: boolean }, dryRun: boolean): WireLine {
-  const p = path.join(root, '.claude', 'settings.json');
-  let cfg: any = {};
-  if (existsSync(p)) {
-    try {
-      cfg = JSON.parse(readFileSync(p, 'utf8'));
-    } catch {
-      return { kind: 'occupied', what: '.claude/settings.json', note: 'is not valid JSON; add the SessionStart hook by hand' };
-    }
-  }
-  const script = src.viaPointer ? `${src.shown}/hooks/session-start.mjs` : `"${path.join(src.abs, 'hooks', 'session-start.mjs')}"`;
-  const command = `node ${script}`;
+/** Our hooks in .claude/settings.json: the event, the matcher (for tool events), the script, and what marks it as ours. */
+const HOOKS = [
+  { event: 'SessionStart', matcher: undefined as string | undefined, script: 'session-start.mjs', mark: HOOK_MARK_RE, label: 'SessionStart hook' },
+  { event: 'PreToolUse', matcher: 'Agent|Task', script: 'usage-reminder.mjs', mark: REMINDER_MARK_RE, label: 'plan-usage reminder hook (PreToolUse)' },
+];
+
+/** Keep exactly one of our hook in cfg.hooks[event], with this command. True when cfg changed. */
+function upsertHook(cfg: any, event: string, mark: RegExp, command: string, matcher?: string, timeout?: number): boolean {
   cfg.hooks ??= {};
-  const groups: any[] = Array.isArray(cfg.hooks.SessionStart) ? cfg.hooks.SessionStart : [];
+  const groups: any[] = Array.isArray(cfg.hooks[event]) ? cfg.hooks[event] : [];
   let found = false;
   let changed = false;
   for (const g of groups) {
     if (!Array.isArray(g.hooks)) continue;
-    for (const h of g.hooks) {
-      if (typeof h.command === 'string' && HOOK_MARK_RE.test(h.command)) {
-        if (found) continue;
-        found = true;
-        if (h.command !== command) {
-          h.command = command;
-          changed = true;
-        }
-      }
-    }
-  }
-  // Drop duplicates of our hook beyond the first.
-  let seen = false;
-  for (const g of groups) {
-    if (!Array.isArray(g.hooks)) continue;
     const before = g.hooks.length;
     g.hooks = g.hooks.filter((h: any) => {
-      if (typeof h.command === 'string' && HOOK_MARK_RE.test(h.command)) {
-        if (seen) return false;
-        seen = true;
+      if (!(typeof h.command === 'string' && mark.test(h.command))) return true;
+      if (found) return false; // a duplicate of ours beyond the first
+      found = true;
+      if (h.command !== command) {
+        h.command = command;
+        changed = true;
+      }
+      if (matcher !== undefined && g.matcher !== matcher) {
+        g.matcher = matcher;
+        changed = true;
       }
       return true;
     });
@@ -271,13 +261,54 @@ function settingsHook(root: string, src: { abs: string; shown: string; viaPointe
   const kept = groups.filter((g) => !Array.isArray(g.hooks) || g.hooks.length);
   if (kept.length !== groups.length) changed = true;
   if (!found) {
-    kept.push({ hooks: [{ type: 'command', command }] });
+    const hook: any = { type: 'command', command };
+    if (timeout) hook.timeout = timeout;
+    kept.push(matcher !== undefined ? { matcher, hooks: [hook] } : { hooks: [hook] });
     changed = true;
   }
-  cfg.hooks.SessionStart = kept;
-  if (!changed) return { kind: 'ok', what: '.claude/settings.json SessionStart hook' };
-  writeIfChanged(p, `${JSON.stringify(cfg, null, 2)}\n`, dryRun);
-  return { kind: found ? 'write' : 'write', what: '.claude/settings.json SessionStart hook', note: command };
+  cfg.hooks[event] = kept;
+  return changed;
+}
+
+/** Drop our hook from cfg.hooks[event]. True when one was there. */
+function dropHook(cfg: any, event: string, mark: RegExp): boolean {
+  const groups: any[] = Array.isArray(cfg?.hooks?.[event]) ? cfg.hooks[event] : [];
+  let removed = false;
+  for (const g of groups) {
+    if (!Array.isArray(g.hooks)) continue;
+    const before = g.hooks.length;
+    g.hooks = g.hooks.filter((h: any) => !(typeof h.command === 'string' && mark.test(h.command)));
+    if (g.hooks.length !== before) removed = true;
+  }
+  if (removed) {
+    cfg.hooks[event] = groups.filter((g) => !Array.isArray(g.hooks) || g.hooks.length);
+    if (!cfg.hooks[event].length) delete cfg.hooks[event];
+  }
+  return removed;
+}
+
+function settingsHooks(root: string, src: { abs: string; shown: string; viaPointer: boolean }, dryRun: boolean): WireLine[] {
+  const p = path.join(root, '.claude', 'settings.json');
+  let cfg: any = {};
+  if (existsSync(p)) {
+    try {
+      cfg = JSON.parse(readFileSync(p, 'utf8'));
+    } catch {
+      return [{ kind: 'occupied', what: '.claude/settings.json', note: 'is not valid JSON; add the SessionStart and PreToolUse hooks by hand' }];
+    }
+  }
+  const out: WireLine[] = [];
+  let changed = false;
+  for (const h of HOOKS) {
+    const script = src.viaPointer ? `${src.shown}/hooks/${h.script}` : `"${path.join(src.abs, 'hooks', h.script)}"`;
+    const command = `node ${script}`;
+    // The reminder must never slow a spawn: Claude Code gives up on it after 5 seconds (it answers in 1.5).
+    const c = upsertHook(cfg, h.event, h.mark, command, h.matcher, h.event === 'PreToolUse' ? 5 : undefined);
+    changed ||= c;
+    out.push(c ? { kind: 'write', what: `.claude/settings.json ${h.label}`, note: command } : { kind: 'ok', what: `.claude/settings.json ${h.label}` });
+  }
+  if (changed) writeIfChanged(p, `${JSON.stringify(cfg, null, 2)}\n`, dryRun);
+  return out;
 }
 
 function gitignoreBlock(root: string, rels: string[], dryRun: boolean): WireLine {
@@ -328,8 +359,8 @@ export function wire(root: string, role: Role, opts: { dryRun?: boolean } = {}):
   }
   if (links.length) out.push(gitignoreBlock(root, links, dryRun));
 
-  // Session hook.
-  out.push(settingsHook(root, src, dryRun));
+  // Session hook, and the plan-usage reminder before a subagent spawn.
+  out.push(...settingsHooks(root, src, dryRun));
 
   // Guide lines for any agent.
   for (const f of ['CLAUDE.md', 'AGENTS.md']) {
@@ -432,26 +463,17 @@ export function unwire(root: string, opts: { dryRun?: boolean } = {}): WireLine[
   if (existsSync(sp)) {
     try {
       const cfg = JSON.parse(readFileSync(sp, 'utf8'));
-      const groups: any[] = Array.isArray(cfg?.hooks?.SessionStart) ? cfg.hooks.SessionStart : [];
-      let removed = false;
-      for (const g of groups) {
-        if (!Array.isArray(g.hooks)) continue;
-        const before = g.hooks.length;
-        g.hooks = g.hooks.filter((h: any) => !(typeof h.command === 'string' && HOOK_MARK_RE.test(h.command)));
-        if (g.hooks.length !== before) removed = true;
-      }
-      if (removed) {
-        cfg.hooks.SessionStart = groups.filter((g) => !Array.isArray(g.hooks) || g.hooks.length);
-        if (!cfg.hooks.SessionStart.length) delete cfg.hooks.SessionStart;
-        if (!Object.keys(cfg.hooks).length) delete cfg.hooks;
+      const gone = HOOKS.filter((h) => dropHook(cfg, h.event, h.mark));
+      if (gone.length) {
+        if (cfg.hooks && !Object.keys(cfg.hooks).length) delete cfg.hooks;
         if (!dryRun) {
           if (Object.keys(cfg).length) writeFileSync(sp, `${JSON.stringify(cfg, null, 2)}\n`);
           else unlinkSync(sp);
         }
-        out.push({ kind: 'remove', what: '.claude/settings.json SessionStart hook', note: dryRun ? 'would remove' : 'removed' });
+        for (const h of gone) out.push({ kind: 'remove', what: `.claude/settings.json ${h.label}`, note: dryRun ? 'would remove' : 'removed' });
       }
     } catch {
-      out.push({ kind: 'occupied', what: '.claude/settings.json', note: 'is not valid JSON; remove the reinstall-brain hook by hand' });
+      out.push({ kind: 'occupied', what: '.claude/settings.json', note: 'is not valid JSON; remove the reinstall-brain hooks by hand' });
     }
   }
   return out;
