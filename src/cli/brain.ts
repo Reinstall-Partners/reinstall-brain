@@ -9,6 +9,7 @@ import { draftFeedback, fileFeedback, privateHits, KINDS, type Kind } from '../c
 import { openDb } from '../core/sqlite.js';
 import { doctor } from '../core/doctor.js';
 import { VERSION } from '../core/version.js';
+import { readSettings, getSetting, LEGACY_SETTINGS } from '../core/settings.js';
 import { locateBrain, requireBrain } from '../core/brain.js';
 import { lintBrain, refresh, planDrift } from '../core/indexer.js';
 import {
@@ -55,6 +56,8 @@ Maintain
   context [--agent NAME]             print what the session hook loads (open tasks, questions, decisions,
                                      goals; a hub's ranking), for agents with no session hook
   where                              print the brain this folder uses
+  settings [<key>] [--json]          this project's settings for the brain's skills (rules.epic, swarm.maxAgents…):
+                                     brain.yaml's settings:, over the older .claude/kit.json keys; nothing when unset
   feedback "<what>" [--body TEXT|--body-file F] [--kind bug|nit|idea] [--command CMD] [--yes]
                                      report a rough edge to this tool's GitHub repo, as you (your gh login),
                                      with version and OS. Shows the issue; files it only with --yes
@@ -235,6 +238,14 @@ async function main(argv: string[]): Promise<number> {
     case 'where': {
       const brain = requireBrain();
       out({ root: brain.root, dir: brain.dir, name: brain.config.name }, () => console.log(brain.dir));
+      return 0;
+    }
+    case 'settings': {
+      const s = readSettings(requireBrain());
+      const v = getSetting(s, pos[0]);
+      if (json) console.log(JSON.stringify(v ?? null, null, 2));
+      else if (v !== undefined) console.log(typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+      if (!json && !pos[0] && s.legacy.length) console.error(`(${s.legacy.join(', ')} read from ${LEGACY_SETTINGS}; brain.yaml's settings: is their home)`);
       return 0;
     }
   }

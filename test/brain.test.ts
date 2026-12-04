@@ -270,3 +270,44 @@ describe('loose types', () => {
     o.db.close();
   });
 });
+
+describe('epics', () => {
+  it('are a built-in type in brain/epics/, freely named, and an older brain.yaml entry for them is harmless', async () => {
+    for (const yaml of ['format: 1\nname: e\n', 'format: 1\nname: e\ntypes:\n  - name: epic\n    path: epics\n    kit: some-kit\n']) {
+      const root = tempRepo();
+      initBrain(root, 'e');
+      const b0 = openBrain(root);
+      writeFileSync(path.join(b0.dir, 'brain.yaml'), yaml);
+      mkdirSync(path.join(b0.dir, 'epics', 'mvp'), { recursive: true });
+      writeFileSync(path.join(b0.dir, 'epics', '001_2026-01-01_one-order.md'), '---\nid: ep01\ntype: epic\ntitle: "Epic 001: One order"\nstatus: active\ncreated: 2026-01-01T09:00:00Z\ntags: [epic, epic-001]\nmeta:\n  epic_id: "001"\n---\n\n# Epic 001\n');
+      writeFileSync(path.join(b0.dir, 'epics', 'mvp', '001_2026-01-02_scoped.md'), '---\nid: ep02\ntype: epic\ntitle: "Epic mvp-001"\nstatus: active\ncreated: 2026-01-02T09:00:00Z\ntags: [epic, epic-mvp-001]\n---\n');
+      const brain = openBrain(root);
+      const o = await openFresh(brain);
+      expect(listRecords(o, { type: 'epic' }).map((r) => r.id).sort()).toEqual(['ep01', 'ep02']);
+      expect(lintBrain(brain, o.db)).toEqual([]);
+      const made = createRecord(o, { type: 'epic', title: 'Epic 002: Next', tags: ['epic', 'epic-002'] });
+      expect(made.path).toMatch(/^brain\/epics\/[a-z0-9]+-epic-002-next\.md$/);
+      o.db.close();
+    }
+  });
+});
+
+describe('settings for the brain\'s skills', () => {
+  it('reads brain.yaml settings: over the older .claude/kit.json keys, and only the keys the skills use', async () => {
+    const { readSettings, getSetting } = await import('../src/core/settings.js');
+    const root = tempRepo();
+    initBrain(root, 's');
+    const b0 = openBrain(root);
+    expect(getSetting(readSettings(b0), 'rules.epic')).toBeUndefined();
+    mkdirSync(path.join(root, '.claude'), { recursive: true });
+    writeFileSync(path.join(root, '.claude', 'kit.json'), JSON.stringify({ fork: ['x'], swarm: { maxAgents: 3, checks: ['npm test'] }, rules: { plan: 'old plan rule', epic: 'old epic rule' } }));
+    writeFileSync(path.join(b0.dir, 'brain.yaml'), 'format: 1\nname: s\nsettings:\n  swarm:\n    maxAgents: 5\n  rules:\n    epic: new epic rule\n');
+    const s = readSettings(openBrain(root));
+    expect(getSetting(s, 'swarm.maxAgents')).toBe(5);
+    expect(getSetting(s, 'swarm.checks')).toEqual(['npm test']);
+    expect(getSetting(s, 'rules.plan')).toBe('old plan rule');
+    expect(getSetting(s, 'rules.epic')).toBe('new epic rule');
+    expect(getSetting(s, 'fork')).toBeUndefined();
+    expect(s.legacy).toEqual([]);
+  });
+});

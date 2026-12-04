@@ -2,7 +2,7 @@
 // own skills and agent guidance from this package; wiring links them into the folder and keeps them
 // current:
 //
-//   - .claude/skills/brain and .claude/skills/next (every brain), .claude/skills/hub (hubs only): links into this
+//   - .claude/skills/brain, next and epic (every brain), .claude/skills/hub (hubs only): links into this
 //     package's skills/ folder, through the machine pointer ~/.reinstall-brain when it points here,
 //     so a `git pull` in the clone updates every wired folder at once. Windows gets junctions.
 //   - .claude/settings.json: a SessionStart hook that loads the brain's (or hub's) context.
@@ -33,7 +33,7 @@ const IGNORE_BEGIN = '# >>> reinstall-brain (managed by reinstall-brain; edit ou
 const IGNORE_END = '# <<< reinstall-brain <<<';
 const HOOK_MARK = 'reinstall-brain/hooks/session-start.mjs';
 const HOOK_MARK_RE = /reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/;
-const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next)$/;
+const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic)$/;
 
 export type Role = 'brain' | 'hub';
 
@@ -67,7 +67,7 @@ export function sourceRoot(): { abs: string; shown: string; viaPointer: boolean 
 }
 
 export function skillsFor(role: Role): string[] {
-  return role === 'hub' ? ['brain', 'next', 'hub'] : ['brain', 'next'];
+  return role === 'hub' ? ['brain', 'next', 'epic', 'hub'] : ['brain', 'next', 'epic'];
 }
 
 function lstat(p: string) {

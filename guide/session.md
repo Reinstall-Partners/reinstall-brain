@@ -9,8 +9,8 @@ All project knowledge lives in `brain/`: one markdown file per record, committed
   edit the record files as `brain/README.md` says.
 - **Author every write** as `claude (for <owner>)`, where `<owner>` is the repo's `git config
   user.name` (`--author`, and the same form in `--log` lines).
-- **Record types:** note, decision, question, insight, task, milestone, plus any registered in
-  `brain/brain.yaml`.
+- **Record types:** note, decision, question, insight, task, milestone, goal, epic (files under
+  `brain/epics/`), plus any registered in `brain/brain.yaml`.
 - **Ids** are short random strings (`k3x9`). Never compare them or order by them; order by `created`.
   A migrated brain's old numbers still resolve: `reinstall-brain show 512`.
 - **Talk to the user in links, not ids.** In every message to the user, name a record by a markdown
@@ -27,5 +27,7 @@ All project knowledge lives in `brain/`: one markdown file per record, committed
   word: `reinstall-brain place-goal`, `place`) or in a hub's; never in a field.
 - **`/next`** says what to work on now, in one line, and does it once the user agrees (`reinstall-brain
   next` picks it). Nothing is picked at session start; wait for the user.
+- **`/epic`** puts work piled up across many plans into one order (`brain/epics/`), written as pins in
+  `brain/priorities.md`; `reinstall-brain list --type epic` lists them.
 - **Long documents** (plans, research, specs) live in their own files; a record points at one with
   `--set docs=<path relative to brain/>`.

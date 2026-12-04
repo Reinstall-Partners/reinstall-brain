@@ -306,6 +306,33 @@ describe('loop mode', () => {
   });
 });
 
+describe('loop mode on an epic', () => {
+  it('keeps to the tasks tagged epic-NNN and their plans, by number or by the epic record id', async () => {
+    const dir = repo('acme');
+    const a = 'brain/plans/001_2026-01-01_alpha.md';
+    const b = 'brain/plans/002_2026-01-01_beta.md';
+    const ids = await addPlan(dir, a, 'Alpha', [{ num: 1, title: 'One', items: [[false, 'A1']] }]);
+    await addPlan(dir, b, 'Beta', [{ num: 1, title: 'One', items: [[false, 'B1']] }]);
+    const o = await openFresh(openBrain(dir));
+    updateRecord(o, ids[1], { tags: ['epic-001'] });
+    const loose = createRecord(o, { type: 'task', title: 'Loose slice', tags: ['epic-001'] });
+    createRecord(o, { type: 'task', title: 'Not in the epic' });
+    const epic = createRecord(o, { type: 'epic', title: 'Epic 001: One order', tags: ['epic', 'epic-001'], extra: { meta: { epic_id: '001' } } });
+    o.db.close();
+    // epic is a built-in type: no brain.yaml entry, and its file sits under brain/epics/.
+    expect(epic.path).toMatch(/^brain\/epics\//);
+    commit(dir, 'epic', 20 * DAY);
+    for (const ref of ['epic:001', 'epic:1', `epic:${epic.id}`]) {
+      const r = await run(dir, { within: ref, alternatives: 5 });
+      const keys = [r.pick?.key, ...r.alternatives.map((c) => c.key)].sort();
+      expect(keys).toEqual([`acme/${loose.id}`, `acme/plan:${a}`].sort());
+      expect(r.within).toEqual({ scope: ref, open: 2, done: false });
+    }
+    expect((await run(dir, { within: 'epic:002' })).within?.done).toBe(true);
+    await expect(run(dir, { within: 'epic:zzzz' })).rejects.toThrow(/no epic record/);
+  });
+});
+
 describe('a banner past the first open phase', () => {
   it('resumes where the banner is, ahead of an earlier open phase', async () => {
     const dir = repo('acme');

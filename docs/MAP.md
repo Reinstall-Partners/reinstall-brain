@@ -17,6 +17,8 @@ types and fields, links).
 | What a hub is, hub and spoke, why, the demo | `docs/hub.md` | `README.md`, `docs/brain-spec.md` (Hub), `templates/hub/HUB.md` |
 | Ranking: projects, goals, plans, pins | `docs/brain-spec.md` (Hub) | `docs/hub.md`, `templates/hub/HUB.md`, `skills/hub/SKILL.md` |
 | `/next`: what the agent says and does, the loop | `skills/next/SKILL.md` | `README.md`, `guide/session.md` |
+| Epics: the `epic` type, `brain/epics/`, the `epic-NNN` tag, `next --within epic:` | `docs/brain-spec.md` (Epics, Order) | `skills/epic/SKILL.md`, `README.md`, `templates/brain/README.md`, `guide/session.md` |
+| `/epic`: making and working an epic | `skills/epic/SKILL.md` | `README.md`, `guide/session.md` |
 | How `next` picks: the thread, plan markers, the order | `docs/brain-spec.md` (Plans and phases, Order) | `README.md`, `skills/next/SKILL.md` |
 | Goals: levels, `serves`, `covers`, pace | `docs/hub.md` (Goals at two levels) | `docs/brain-spec.md`, `templates/hub/HUB.md`, `skills/hub/SKILL.md` |
 | Wiring: skills, session hook, CLAUDE.md / AGENTS.md blocks | `docs/brain-spec.md` (Wiring) | `README.md`, `skills/brain/SKILL.md`, `skills/hub/SKILL.md` |

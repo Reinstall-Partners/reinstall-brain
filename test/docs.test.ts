@@ -76,6 +76,8 @@ describe('docs match the code', () => {
     const { skillsFor } = await import('../src/core/wire.js');
     expect(skillsFor('brain')).toContain('next');
     expect(skillsFor('hub')).toContain('next');
+    expect(skillsFor('brain')).toContain('epic');
+    expect(existsSync(path.join(ROOT, 'skills', 'epic', 'SKILL.md'))).toBe(true);
   });
 
   it('package.json and the CLI report the same version', async () => {
@@ -131,6 +133,7 @@ describe('docs match the code', () => {
       for (const [, target] of read(f).matchAll(/\]\(([^)\s]+)\)/g)) {
         if (/^(https?:|mailto:|#|\/)/.test(target)) continue;
         if (/^(\.\.\/[^/]+\/)?brain\/(records|plans)\//.test(target)) continue; // an example link into the reader's own brain
+        if (/[<…]|YYYY/.test(target)) continue; // a placeholder in a template (an epic's member list)
         const file = target.split('#')[0];
         if (!existsSync(path.join(ROOT, path.dirname(f), file))) bad.push(`${f}: ${target}`);
       }

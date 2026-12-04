@@ -91,7 +91,7 @@ await (async () => { try { await (async () => {
   if (lines.length) notice(`🔄 ${lines.join(' ')} Tell the user in one line, and offer to run it.`);
 })(); } catch (e) { notice(`⚠️ reinstall-brain session-start (freshness) failed: ${String((e && e.message) || e).split('\n')[0]}`); } })();
 guard('wiring', () => {
-  const want = isHub ? ['brain', 'next', 'hub'] : ['brain', 'next'];
+  const want = isHub ? ['brain', 'next', 'epic', 'hub'] : ['brain', 'next', 'epic'];
   const missing = want.filter((n) => ['.claude', '.agents'].some((d) => !fs.existsSync(path.join(root, d, 'skills', n, 'SKILL.md'))));
   if (missing.length) notice(`🔌 This ${isHub ? 'hub' : 'repo'} is missing the ${missing.map((m) => `/${m}`).join(' and ')} skill. Fix it with \`${isHub ? 'reinstall-hub sync' : 'reinstall-brain wire'}\` (offer to run it).`);
 });

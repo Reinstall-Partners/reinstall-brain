@@ -18,8 +18,9 @@ export function orderHelp(hub: boolean): string {
   const plan = hub ? '<brain>/plan:<id|path>' : 'plan:<id|path>';
   return `  next [words] [--alternatives N] [--within SCOPE]   what to work on now, and why: the thread you were on,
                                    else the top of the order (a plan's next batch, or a task); words pick the
-                                   best match; --within plan:<id>|goal:<id>|pins keeps to a loop's scope and
-                                   says when nothing open is left in it
+                                   best match; --within plan:<id>|goal:<id>|epic:<NNN or id>|pins keeps to a
+                                   loop's scope (epic: the tasks tagged epic-NNN and their plans) and says
+                                   when nothing open is left in it
   priorities [--pins] [--limit N]  every open task in order, pins first (--pins: only the pins)
   inbox [--brain NAME] [--unserved] [--limit N] [--flat]   what is not pinned, in order: each plan is one row
                                    (its next open phase); --flat lists every task; --unserved: serving no goal

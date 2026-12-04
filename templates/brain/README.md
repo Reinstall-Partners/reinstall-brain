@@ -33,8 +33,9 @@ prints its path. Then edit the body.
    Delete any field you leave empty. Write the body.
 
 Types and their folders: `note` → `notes/`, `decision` → `decisions/`, `question` → `questions/`,
-`insight` → `insights/`, `task` → `tasks/`, `milestone` → `milestones/`, `goal` → `goals/`. Extra types are listed
-under `types:` in `brain.yaml`.
+`insight` → `insights/`, `task` → `tasks/`, `milestone` → `milestones/`, `goal` → `goals/`. An `epic`
+(one order across many plans, written by the `/epic` skill) lives in `brain/epics/` under a name of its
+own, `NNN_YYYY-MM-DD_<slug>.md`. Extra types are listed under `types:` in `brain.yaml`.
 
 ## Fields you will use most
 

@@ -500,19 +500,47 @@ function deadline(scope: Brain, db: Db, pick: Candidate | null, record: boolean)
  */
 export function inScope(scope: Brain, db: Db, within: string): (c: Candidate) => boolean {
   const own = scope.config.name;
-  const m = /^(?:([a-z0-9-]+)\/)?(plan|goal):(.+)$/.exec(within);
+  const m = /^(?:([a-z0-9-]+)\/)?(plan|goal|epic):(.+)$/.exec(within);
   if (within === 'pins') {
     const pinned = new Set([...orderBuckets(scope, db)].filter(([, b]) => b[0] === -1).map(([k]) => k));
     return (c) => pinned.has(c.key) || (!!c.task && pinned.has(c.task));
   }
-  if (!m) throw new Error(`--within takes plan:<id or path>, goal:<id> or pins, not "${within}"`);
+  if (!m) throw new Error(`--within takes plan:<id or path>, goal:<id>, epic:<number or id> or pins, not "${within}"`);
   const brain = m[1] ?? (scope.config.hub ? null : own);
+  if (m[2] === 'epic') return epicScope(db, brain, m[3]);
   if (m[2] === 'plan') {
     const ref = m[3];
     return (c) => c.kind === 'plan' && !!c.plan && (c.plan.id === ref || c.plan.key.endsWith(`:${ref}`) || c.plan.key.split(':')[1]?.includes(ref)) && (!brain || c.key.startsWith(`${brain}/`));
   }
   const goal = brain ? `${brain}/${m[3]}` : m[3];
   return (c) => !!c.goal && (c.goal === goal || c.goal.endsWith(`/${goal}`));
+}
+
+/**
+ * `epic:<ref>`: the open tasks tagged `epic-NNN` (the tag every slice's task carries, /epic), and the plans
+ * those tasks belong to. `<ref>` is the epic's number (`001`, `1`, `<scope>-001`) or its record id, whose
+ * own `epic-NNN` tag names it. A plan is in scope when any of its open tasks is tagged; `next` still names
+ * the plan's next open phase, as it does for pins.
+ */
+function epicScope(db: Db, brain: string | null, ref: string): (c: Candidate) => boolean {
+  const inBrain = (k: string) => !brain || k.startsWith(`${brain}/`);
+  const tagsOf = (r: Row) => JSON.parse(String(r.tags ?? '[]')) as string[];
+  let tag: string | null = null;
+  const num = /^(?:([a-z0-9-]+)-)?(\d+)$/.exec(ref);
+  if (num) tag = `epic-${num[1] ? `${num[1]}-` : ''}${num[2].padStart(3, '0')}`;
+  else {
+    const rec = db.prepare("SELECT key, tags FROM items WHERE type = 'epic' AND (id = ? OR key = ?)").all(ref, ref).filter((r) => inBrain(String(r.key)))[0];
+    if (!rec) throw new Error(`--within epic:${ref}: no epic record with that id${brain ? ` in ${brain}` : ''}`);
+    tag = tagsOf(rec).find((t) => /^epic-.+/.test(t)) ?? null;
+    if (!tag) throw new Error(`--within epic:${ref}: that epic carries no epic-NNN tag`);
+  }
+  const keys = new Set<string>();
+  for (const r of db.prepare("SELECT key, brain, plan, plan_brain, tags FROM items WHERE type = 'task' AND status IN ('active','blocked')").all()) {
+    if (!inBrain(String(r.key)) || !tagsOf(r).includes(tag)) continue;
+    keys.add(String(r.key));
+    if (r.plan) keys.add(`${r.plan_brain ?? r.brain}/plan:${r.plan}`);
+  }
+  return (c) => keys.has(c.key) || (!!c.task && keys.has(c.task));
 }
 
 export function next(scope: Brain, db: Db, opts: { words?: string[]; alternatives?: number; record?: boolean; days?: number; within?: string } = {}): NextResult {

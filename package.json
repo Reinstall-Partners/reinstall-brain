@@ -1,6 +1,6 @@
 {
   "name": "reinstall-brain",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Context and project management for agents: a brain of plain markdown in every repo, a hub that orders the work across all of them, and /next to say what to work on now.",
   "keywords": [
     "ai-agents",

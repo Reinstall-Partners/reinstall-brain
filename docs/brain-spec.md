@@ -44,6 +44,7 @@ on brains for its own workflows (planning, research, agent swarms); the core nev
     │   ├── questions/
     │   └── tasks/
     ├── priorities.md    optional: this brain's own order (ranked goals, pinned tasks; see Order)
+    ├── epics/           optional: epic records, the order across many plans (see Epics)
     ├── <kit folders>/   optional folders owned by kits (for example plans/, research/)
     ├── .gitignore       contains `.local/`
     └── .local/          NOT committed: index.db and any kit's live state
@@ -179,6 +180,17 @@ concurrent updates mergeable.
 | `milestone` | `milestones/` | A notable point reached, or a dated target |
 | `goal` | `goals/` | An outcome the work is for, with `done_when`, `measure` and a `## Pace` log; `done` when reached |
 
+### Epics
+
+`epic` is built in too, but its records live in their own folder, `brain/epics/` (subfolders are
+scopes), and are named freely like a kit's `path` type (see [Extending a brain](#extending-a-brain)):
+`brain/epics/NNN_YYYY-MM-DD_<slug>.md`. An epic is one file that puts many plans in one order: tracks of
+slices, the owner's queue, what is parked, a decision log. It carries `meta.epic_id` (`'001'`, or
+`<scope>-001`) and the tags `epic` and `epic-NNN`; every task that carries a slice's place in its order
+is tagged `epic-NNN` too, and its order is written as pins in `priorities.md`. The `/epic` skill
+(`skills/epic/SKILL.md`) writes and works epics. A `brain.yaml` written before `epic` was built in may
+still list it under `types:` with `path: epics`: that entry is harmless.
+
 ## brain.yaml
 
 ```yaml
@@ -200,7 +212,16 @@ spokes: []                # hubs only (see Hub); older hubs: connects:
 kit:                      # hubs only, optional: the toolkit its projects use
   install: node ~/path/to/kit/install.mjs
   marker: .claude/kit-installed.json
+settings:                 # optional: this project's settings for the brain's skills (see below)
+  rules:
+    epic: Keep every epic to three tracks at most.
 ```
+
+**`settings:`** holds what this project tells the brain's own skills (`rules.<skill>`: an extra
+instruction the skill applies; other keys as each skill names them). `reinstall-brain settings [<key>]`
+prints them. A project set up before these skills shipped with the brain may keep the same keys
+(`plan`, `swarm`, `prune`, `issues`, `rules`) in `.claude/kit.json`: they are still read, and
+`settings:` wins key by key where both set one.
 
 ## Extending a brain
 
@@ -321,8 +342,10 @@ A plan's candidate is its next batch: the first open phase and the item to resum
 `why`, the goal and its rank, the file, `left_off` when the task has one, and one deadline heads-up: the
 nearest open task or goal overdue or due within 3 days (an overdue one once a day). `confident` is false
 when there is no recent work and nothing ranked: then ask the owner what matters most. `next --within <scope>`
-(`plan:<id>`, `goal:<id>`, or `pins`) keeps to a loop's scope and reports `within.done` once nothing open
-is left in it: the stop condition a loop of `/next` checks.
+(`plan:<id>`, `goal:<id>`, `epic:<ref>`, or `pins`) keeps to a loop's scope and reports `within.done` once
+nothing open is left in it: the stop condition a loop of `/next` checks. `epic:<ref>` is the open tasks
+tagged `epic-NNN` and the plans those tasks belong to; `<ref>` is the epic's number (`001`, `1`,
+`<scope>-001`) or its record id, whose own `epic-NNN` tag names it.
 
 ## Hub
 
@@ -393,7 +416,7 @@ A hub also carries `brain/HUB.md`, the agent guide for working it, refreshed by 
 Tools set up the folders that use a brain or a hub so an agent can work in them straight away
 (`reinstall-brain init|wire`, `reinstall-hub init|connect|sync`):
 
-- the `brain` and `next` skills (and the `hub` skill in a hub) linked into `.claude/skills/` (Claude Code) and
+- the `brain`, `next` and `epic` skills (and the `hub` skill in a hub) linked into `.claude/skills/` (Claude Code) and
   `.agents/skills/` (the open Agent Skills folder that Codex, Cursor, Copilot and Gemini read);
 - a session hook that loads the brain's context: in `.claude/settings.json` per folder, and for Codex once
   per machine in `~/.codex/hooks.json`. `reinstall-brain context` prints the same text for an agent with no

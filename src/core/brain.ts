@@ -4,6 +4,16 @@ import path from 'node:path';
 import { parse } from 'yaml';
 import { CORE_TYPES } from './record.js';
 
+/**
+ * Built-in types whose records live in a folder of their own under brain/ (searched recursively) and may
+ * be named freely, like a kit's `path` type: `epic` files are `brain/epics/NNN_YYYY-MM-DD_<slug>.md` (the
+ * /epic skill). A brain.yaml that still registers one of them (written before it was built in) is harmless:
+ * its entry points at the same folder.
+ */
+export const BUILTIN_PATH_TYPES: Record<string, string> = {
+  epic: 'epics',
+};
+
 export const FORMAT = 1;
 
 export interface TypeDef {
@@ -129,6 +139,7 @@ export function openBrain(root: string): Brain {
   }
   const typeDirs = new Map<string, string>();
   for (const [name, folder] of Object.entries(CORE_TYPES)) typeDirs.set(name, path.join(dir, 'records', folder));
+  for (const [name, folder] of Object.entries(BUILTIN_PATH_TYPES)) typeDirs.set(name, path.join(dir, folder));
   const looseTypes = new Set<string>();
   for (const t of config.types) {
     typeDirs.set(t.name, t.path ? path.join(dir, t.path) : path.join(dir, 'records', t.folder));
