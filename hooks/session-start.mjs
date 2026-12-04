@@ -93,7 +93,9 @@ await (async () => { try { await (async () => {
 guard('wiring', () => {
   const want = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', ...(isHub ? ['hub'] : [])];
   const missing = want.filter((n) => ['.claude', '.agents'].some((d) => !fs.existsSync(path.join(root, d, 'skills', n, 'SKILL.md'))));
-  if (missing.length) notice(`🔌 This ${isHub ? 'hub' : 'repo'} is missing the ${missing.map((m) => `/${m}`).join(' and ')} skill. Fix it with \`${isHub ? 'reinstall-hub sync' : 'reinstall-brain wire'}\` (offer to run it).`);
+  const agents = (() => { try { return fs.readdirSync(path.join(PKG, 'agents')).filter((n) => n.endsWith('.md')); } catch { return []; } })();
+  const lost = agents.filter((n) => !fs.existsSync(path.join(root, '.claude', 'agents', n)));
+  if (missing.length || lost.length) notice(`🔌 This ${isHub ? 'hub' : 'repo'} is missing ${[...missing.map((m) => `the /${m} skill`), ...lost.map((n) => `the ${n.replace(/\.md$/, '')} agent`)].join(', ')}. Fix it with \`${isHub ? 'reinstall-hub sync' : 'reinstall-brain wire'}\` (offer to run it).`);
 });
 
 // ---- the brain ----
