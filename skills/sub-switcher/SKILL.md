@@ -1,7 +1,7 @@
 ---
 name: sub-switcher
-description: Check and set up the Claude and ChatGPT subscription accounts on this machine (several of each), who is signed in to each, which browser profile and VS Code profile each uses, which account the terminal and each folder are on, and how much of each plan's usage is left. `/sub-switcher` checks; `/sub-switcher add <name>` walks a new account through. The person's own tool is `reinstall-brain sub-switcher`, an arrow-key menu.
-argument-hint: "[check | add <name> | usage]"
+description: Check and set up the Claude and ChatGPT subscription accounts on this machine (several of each), who is signed in to each, which browser profile and VS Code profile each uses, which account the terminal and each folder are on, how much of each plan's usage is left, the priority ladder that orders them all, and removing one. `/sub-switcher` checks; `/sub-switcher add <name>` walks a new account through. The person's own tool is `reinstall-brain sub-switcher`, an arrow-key menu.
+argument-hint: "[check | add <name> | usage | ladder | remove <name>]"
 user_only: true
 ---
 
@@ -17,7 +17,9 @@ This skill works on the **whole machine**, not just the project it runs from.
 |---|---|
 | *(none)* or `check` | Every account, who is signed in, its browser and VS Code profile, its folders, what is off. Changes nothing. |
 | `add <name>` | A new account: point the person at the menu, or do the steps below with them. |
-| `usage` | Plan usage per account, both brands. |
+| `usage` | Plan usage per account, both brands, in ladder order. |
+| `ladder` | The priority ladder; reorder it on the person's word. |
+| `remove <name>` | Remove an account the person names (sign-out, folder to the Trash). |
 
 ## How it works
 
@@ -32,6 +34,9 @@ This skill works on the **whole machine**, not just the project it runs from.
 - **A VS Code profile per account.** The profile's settings set the account's variable for the Claude panel
   and for the integrated terminal (Codex: the terminal). VS Code remembers a profile per folder, so "which
   account" becomes "which profile". Switching: `Profiles: Switch Profile`, then `Developer: Reload Window`.
+- **The priority ladder** is one order across every account of both brands: the account to use first, then
+  the next when it is full. /orchestrate, /swarm and cross-model's `--account auto` take the highest account
+  with room. Accounts it doesn't list follow it, Claude before ChatGPT. `reinstall-brain sub ladder` shows it.
 - **The terminal.** With the shell hook (`eval "$(reinstall-brain sub shell-init zsh)"` in `~/.zshrc`):
   `sub use <name>` switches the current shell, `sub here` goes back, a pinned folder switches as you `cd` into
   it, and new shells start on the machine default. A VS Code profile's own setting stands unless a pin says
@@ -86,6 +91,30 @@ them. Then:
    Reload Window`. Or, in a terminal with the hook: `sub use <name>` / `sub pin <name>`.
 6. **Check again**: the right email, the profile, the folder.
 
+### The ladder
+
+```bash
+reinstall-brain sub ladder                                  # the order
+reinstall-brain sub ladder set claude/default chatgpt/default claude/work
+reinstall-brain sub ladder move chatgpt/work 2              # or up, down, top, bottom
+reinstall-brain sub next [--after claude/default] [--brand chatgpt]   # the highest with room now
+```
+
+In the menu: **Priority ladder**, then enter picks an account up, the arrows carry it, enter puts it down,
+esc saves. Change it only on the person's word.
+
+### Remove an account
+
+```bash
+reinstall-brain sub rm <name> --brand claude|chatgpt [--keep-folder] --yes
+```
+
+It signs the account out, points every VS Code profile that used it back at the default, takes it off the
+registry, pins, machine default and ladder, and moves its folder to the Trash (recoverable from there).
+`--keep-folder` only forgets it. Without `--yes` it asks in a terminal and refuses elsewhere. In the menu: the
+account, then **Remove this account**. Run it only when the person asked for that account to go; say which
+folder went to the Trash.
+
 ### Usage
 
 ```bash
@@ -99,7 +128,7 @@ newest Codex session, so they are as fresh as its last run and say how old they 
 
 /orchestrate, /swarm and /cross-model hand work to other accounts through cross-model's runner:
 `node <reinstall-brain>/skills/cross-model/scripts/peer.mjs --account <name>|auto:<brand> …`. The rules
-(spill-over and on request, same brand first) are in /swarm's **Model tiers**, **Other accounts**.
+(spill-over and on request, down the ladder) are in /swarm's **Model tiers**, **Other accounts**.
 
 ## What goes wrong (all of these happened)
 
@@ -120,11 +149,12 @@ newest Codex session, so they are as fresh as its last run and say how old they 
 
 ## Rules
 
-- **Never sign in or out on the person's behalf.** `sub login` is theirs to run, in their terminal.
+- **Never sign in on the person's behalf.** `sub login` is theirs to run, in their terminal. Signing out
+  happens only as part of a removal they asked for.
 - **Never read, copy or print a credential.** Only the signed-in email and plan are read (Claude: `claude
   auth status`; ChatGPT: those two claims of the id token, in memory).
-- **Never delete an account folder.** It holds session history. `sub rm` only forgets the account; say which
-  folder it was and let the person remove it.
+- **Remove an account only on the person's word**, through `sub rm` (sign-out, folder to the Trash), never by
+  deleting a folder by hand. The default accounts (`~/.claude`, `~/.codex`) are never removed.
 - **Leave a process wrapper alone.** If the check notes `claudeCode.claudeProcessWrapper`, the project has its
   own account routing.
 - **`check` changes nothing.** The `.zshrc` line is added only on the person's yes.

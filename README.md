@@ -270,7 +270,7 @@ reinstall-hub use <name>                   make a hub the default
 Accounts (several Claude and ChatGPT subscriptions on one machine)
 reinstall-brain sub-switcher               an arrow-key menu: add accounts, sign in through each one's browser
                                            profile, tie them to VS Code profiles, switch the terminal, pin folders
-reinstall-brain sub                        the same, scriptable: check, add, login, use, pin, usage… (sub help)
+reinstall-brain sub                        the same, scriptable: check, add, login, use, pin, ladder, rm, usage… (sub help)
 
 Upkeep
 reinstall-brain lint                       check every record; doctor checks the machine

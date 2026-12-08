@@ -161,7 +161,7 @@ describe('plan usage: what the agent hears', () => {
     const high = usage.sessionLine(f(30, 86), 80, { ...f(10), account: 'work' });
     expect(high.split('\n')).toHaveLength(1);
     expect(high).toMatch(/5-hour window is past the 80% line: finish the unit in hand, write the handoff, start nothing new before it resets in 2h/);
-    expect(high).toMatch(/Account work has room/);
+    expect(high).toMatch(/Account work, next on the ladder, has room/);
     expect(usage.sessionLine(null, 80, null)).toBe('');
   });
 
@@ -194,7 +194,7 @@ describe('plan usage: what the agent hears', () => {
     plant(path.join(home, '.claude'), 90);
     plant(path.join(home, '.claude-work'), 12);
     const named = JSON.parse(runHook(REMINDER, [], { tool_name: 'Agent' }).stdout).hookSpecificOutput.additionalContext;
-    expect(named).toMatch(/Account work has room \(5-hour: no window open, weekly 12%/);
+    expect(named).toMatch(/Account work, next on the ladder, has room \(5-hour: no window open, weekly 12%/);
     expect(runHook(REMINDER, [], { tool_name: 'Bash' }).stdout).toBe('');
     expect(runHook(REMINDER, [], { tool_name: 'Agent' }, { REINSTALL_BRAIN_USAGE_THRESHOLD: '95' }).stdout).toBe('');
     plant(path.join(home, '.claude'), 50);

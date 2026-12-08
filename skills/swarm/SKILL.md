@@ -401,13 +401,14 @@ them). The Agent tool always runs on the lead's own account, so work for another
 
 **When.** Only two cases; otherwise every unit goes out through the Agent tool as above.
 - **Spill-over.** **Plan usage** reads past the threshold and its JSON names an account with `room`. Instead
-  of pausing, new units go to an account with room: **another account of the same brand first**, so the
-  ladder keeps meaning what it says; the other brand only when no same-brand account has room or the owner
-  asked for it. `peer.mjs --account auto` picks the account of a brand with the most room.
+  of pausing, new units go **down the owner's priority ladder**: the highest account with room, of either
+  brand (`reinstall-brain sub next --after <the lead's brand/name> --json`). The account decides the brand,
+  and the brand decides the model column below. `peer.mjs --account auto` takes the highest account of one
+  brand with room, for a role that must stay on that brand.
 - **On request.** The owner or the plan names an account or a brand for a unit or a role ("run the
   front-end units on ChatGPT", "use the work account"). SWARM.md records it per unit as `account:`.
 
-**The ChatGPT ladder.** A unit that goes to a ChatGPT account takes the rung's equivalent. Model names change:
+**The ChatGPT column.** A unit that goes to a ChatGPT account takes the rung's equivalent. Model names change:
 take them from `/cross-model`'s `models.md` and probe a model once before a run relies on it.
 
 | Rung | Claude | ChatGPT (Codex) |
@@ -464,7 +465,7 @@ A run cut off by the account's plan limit leaves half-done units in worktrees. `
 
 - **Read it at each wave boundary**: in R2 before dispatching a new round, and at Resume before re-entering the loop. Not between.
 - **Under the threshold**, or no figure: carry on and say nothing about usage.
-- **At or past it, with another account that has room** (`room` in the JSON, or `reinstall-brain sub usage`): keep going on it (**Model tiers**, **Other accounts**: same brand first). Say so in one line.
+- **At or past it, with another account that has room** (`room` in the JSON, or `reinstall-brain sub usage`): keep going on it (**Model tiers**, **Other accounts**: down the ladder). Say so in one line.
 - **At or past it, and no account has room**: dispatch nothing new. Units in flight finish, are reviewed and merged as usual. Then pause: the run stays `running` so Resume picks it up; REPORT.md and the `swarm-run` record name the units left and when the window resets. Tell the owner that time.
 
 ## Project overrides

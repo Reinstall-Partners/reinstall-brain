@@ -46,8 +46,9 @@ Write
 
 Accounts (several Claude and ChatGPT subscriptions on one machine)
   sub-switcher                       an arrow-key menu: add accounts, sign in through each one's browser profile,
-                                     tie them to VS Code profiles, switch the terminal, pin folders
-  sub [check|add|login|use|default|pin|unpin|env|run|set|usage|rm|shell-init] ...
+                                     tie them to VS Code profiles, switch the terminal, pin folders,
+                                     order them on one priority ladder, remove one
+  sub [check|add|login|use|default|pin|unpin|env|run|set|usage|ladder|next|rm|shell-init] ...
                                      the same, scriptable (reinstall-brain sub help)
 
 Maintain

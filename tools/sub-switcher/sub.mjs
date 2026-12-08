@@ -8,6 +8,7 @@ import {
   BRANDS, BRAND_NAMES, HERE, tilde, accountDir, validName, loadRegistry, saveRegistry, accounts, findAccount, brandsFor,
   upsert, machineDefault, envFor, activeName, shellExports, shq, brandBin, signedIn, vscodeProfiles, pointProfile,
   chromeProfiles, openUrl, createAccount, brokenShares, relink, pinFor, realFolder, configDir,
+  ladder, keyOf, parseKey, setLadder, moveOnLadder, moveToTrash,
 } from './core.mjs';
 
 export const HELP = `reinstall-brain sub: several Claude and ChatGPT subscription accounts on one machine.
@@ -27,8 +28,15 @@ export const HELP = `reinstall-brain sub: several Claude and ChatGPT subscriptio
   sub env <name> [--brand B] [--here]     print the shell lines that put a shell on the account (--here: this folder's)
   sub run <name> claude|codex [args...]   start the CLI on that account from any terminal
   sub set <name> --brand B [--profile P] [--browser P] [--label T]
-  sub usage [--all]                       plan usage per account (both brands)
-  sub rm <name> --brand B                 forget an account (its folder stays; delete it yourself if wanted)
+  sub usage                               plan usage per account (both brands), in ladder order
+  sub ladder                              the priority ladder: one order across every account of both brands
+  sub ladder set <brand/name> ...         put it in this order (e.g. claude/default chatgpt/default claude/work)
+  sub ladder move <brand/name> <n|up|down|top|bottom>
+  sub next [--after <brand/name>] [--brand B] [--json]
+                                          the highest account on the ladder with room under the usage threshold
+  sub rm <name> --brand B [--keep-folder] [--yes]
+                                          remove an account: sign it out, point its VS Code profiles back at the
+                                          default, and move its folder to the Trash (--keep-folder: forget it only)
   sub shell-init zsh|bash                 the shell hook: add  eval "$(reinstall-brain sub shell-init zsh)"  to ~/.zshrc
 
 <name> is \`default\` for ~/.claude and ~/.codex, otherwise the part after ~/.claude- or ~/.codex-.
@@ -47,7 +55,7 @@ function parse(argv) {
       const eq = t.indexOf('=');
       const k = eq > 0 ? t.slice(2, eq) : t.slice(2);
       if (eq > 0) opt[k] = t.slice(eq + 1);
-      else if (['json', 'all', 'here', 'separate-config', 'shell', 'fresh', 'yes'].includes(k)) opt[k] = true;
+      else if (['json', 'all', 'here', 'separate-config', 'shell', 'fresh', 'yes', 'keep-folder'].includes(k)) opt[k] = true;
       else opt[k] = argv[++i];
     } else pos.push(t);
   }
@@ -76,13 +84,14 @@ export function pickBrands(name, brand, env = process.env, { mustExist = true } 
 /** Everything `check` shows, as data: { accounts: [...], problems, notes }. */
 export async function survey(env = process.env) {
   const reg = loadRegistry(env);
-  const list = accounts(env, reg).sort((a, b) => ((b.name === 'default') - (a.name === 'default') || a.name.localeCompare(b.name)) || brandOrder(a.brand, b.brand));
+  const list = ladder(env, reg);
   const who = await Promise.all(list.map((a) => signedIn(a, env).catch(() => ({ signedIn: false, email: '', plan: '' }))));
   const profs = vscodeProfiles(env);
   const chrome = chromeProfiles(env);
   const pin = pinFor(realFolder(process.cwd()), reg);
   const problems = [];
   const notes = [];
+  const order = list.map(keyOf);
   const rows = list.map((a, i) => {
     const w = who[i];
     const key = a.brand === 'claude' ? 'claudeDir' : 'codexDir';
@@ -94,7 +103,7 @@ export async function survey(env = process.env) {
     try { if (fs.lstatSync(hist).isSymbolicLink()) sharedWith = path.basename(path.dirname(fs.realpathSync(hist))).replace(/^\.claude-?/, '') || 'default'; } catch {}
     const browser = a.browser ? chrome.find((c) => c.dir === a.browser.profile) || { dir: a.browser.profile, name: a.browser.profile, missing: true } : null;
     return {
-      brand: a.brand, name: a.name, dir: tilde(a.dir, env), label: a.label || '', registered: a.registered,
+      brand: a.brand, name: a.name, rank: order.indexOf(keyOf(a)) + 1, dir: tilde(a.dir, env), label: a.label || '', registered: a.registered,
       signedIn: w.signedIn, email: w.email, plan: w.plan,
       expectedEmail: a.email || '',
       browser, vscodeProfiles: mine.map((p) => ({ name: p.name, folders: p.folders, isDefault: p.id === '__default__profile__', terminal: a.brand !== 'claude' || p.termClaude === p.claudeDir || a.name === 'default', wrapper: p.wrapper })),
@@ -138,10 +147,10 @@ function vscodeHasCodex(env) {
 }
 
 export function formatSurvey(s) {
-  const out = ['Subscription accounts on this machine', ''];
+  const out = ['Subscription accounts on this machine, in ladder order (the first with room is used first)', ''];
   for (const r of s.accounts) {
     const marks = [r.active && '<- this shell', r.machineDefault && r.name !== 'default' && 'machine default', r.pinnedHere && 'pinned here'].filter(Boolean);
-    out.push(`${BRANDS[r.brand].label.padEnd(8)} ${r.name}${r.label ? `  "${r.label}"` : ''}  (${r.dir})${marks.length ? '   ' + marks.join(', ') : ''}`);
+    out.push(`${String(r.rank).padStart(2)}. ${BRANDS[r.brand].label.padEnd(8)} ${r.name}${r.label ? `  "${r.label}"` : ''}  (${r.dir})${marks.length ? '   ' + marks.join(', ') : ''}`);
     out.push(`    signed in:  ${r.signedIn ? r.email + (r.plan ? `  (${r.plan})` : '') : 'nobody'}`);
     out.push(`    browser:    ${r.browser ? `Chrome "${r.browser.name}"${r.browser.email ? ` (${r.browser.email})` : ''}` : 'default browser'}`);
     if (r.vscodeProfiles.length) {
@@ -199,8 +208,58 @@ export function forget(name, brand, env = process.env) {
   reg.accounts = reg.accounts.filter((a) => !(a.brand === brand && a.name === name));
   for (const [f, n] of Object.entries(reg.pins)) if (n === name && brandsFor(name, env, reg).length <= 1) delete reg.pins[f];
   if (reg.default[brand] === name) delete reg.default[brand];
+  reg.ladder = (reg.ladder || []).filter((k) => k !== `${brand}/${name}`);
   saveRegistry(reg, env);
   return [['ok', `forgot ${BRANDS[brand].label} ${name}. Its folder ${tilde(accountDir(brand, name, env), env)} is still there, with its sessions; delete it yourself if it should go.`]];
+}
+
+/**
+ * Remove an account for good: sign it out (its Keychain item or auth.json), point every VS Code profile that
+ * used it back at the default, forget it (registry, pins, default, ladder), and move its folder to the Trash.
+ * keepFolder: forget it only. The person asks for this; an agent never removes an account on its own.
+ */
+export async function removeAccount(name, brand, { keepFolder = false } = {}, env = process.env) {
+  if (name === 'default') throw new Error('the default account is the plain folder itself; it cannot be removed');
+  const acct = findAccount(brand, name, env);
+  if (!acct) throw new Error(`no ${BRANDS[brand].label} account named ${name}`);
+  const lines = [];
+  if (!keepFolder) {
+    const w = await signedIn(acct, env).catch(() => ({ signedIn: false }));
+    if (w.signedIn) {
+      const bin = brandBin(brand, env);
+      const r = bin ? spawnSync(bin, brand === 'claude' ? ['auth', 'logout'] : ['logout'], { env: envFor(brand, name, env), cwd: env.HOME, encoding: 'utf8', timeout: 30000 }) : { status: 1 };
+      lines.push(r.status === 0 ? ['ok', `signed out ${w.email || ''}`.trim()] : ['manual', `could not sign it out; in a terminal: reinstall-brain sub run ${name} ${brand === 'claude' ? 'claude auth logout' : 'codex logout'}`]);
+    }
+  }
+  const key = brand === 'claude' ? 'claudeDir' : 'codexDir';
+  for (const p of vscodeProfiles(env)) {
+    let uses = false;
+    try { uses = fs.realpathSync(p[key]) === fs.realpathSync(acct.dir); } catch { uses = path.resolve(p[key]) === path.resolve(acct.dir); }
+    if (uses) {
+      const r = pointProfile(p.name, brand, 'default', env);
+      lines.push([r.status === 'add' ? 'fix' : r.status, `VS Code profile "${p.name}" back on the default account${r.status === 'manual' ? `: ${r.line}` : ''}`]);
+    }
+  }
+  lines.push(...forget(name, brand, env).map(([st]) => [st, `forgot ${BRANDS[brand].label} ${name} (registry, pins, ladder)`]));
+  if (keepFolder) lines.push(['ok', `its folder ${tilde(acct.dir, env)} is still there`]);
+  else if (fs.existsSync(acct.dir)) lines.push(['ok', `moved ${tilde(acct.dir, env)} to the Trash (${tilde(moveToTrash(acct.dir, env), env)})`]);
+  return lines;
+}
+
+// ---- the ladder ----
+
+/** The highest account on the ladder with room: { brand, name, figures } or null. A ChatGPT account with no figure counts as room. */
+export async function nextWithRoom(env = process.env, { after, brand } = {}) {
+  const usage = await import('../../hooks/usage.mjs');
+  const { threshold } = usage.settings(env);
+  for (const a of ladder(env)) {
+    if (after && keyOf(a) === after) continue;
+    if (brand && a.brand !== brand) continue;
+    const f = await usage.accountFigures(a, { env, budgetMs: 4000 }).catch(() => null);
+    const used = f ? usage.peak(f)?.used ?? 0 : null;
+    if (used === null ? a.brand === 'chatgpt' : used < threshold) return { brand: a.brand, name: a.name, key: keyOf(a), figures: f };
+  }
+  return null;
 }
 
 // ---- sign-in ----
@@ -352,10 +411,10 @@ export function requestSwitch(lines, env = process.env) {
 export async function usageLines(env = process.env) {
   const usage = await import('../../hooks/usage.mjs');
   const out = [];
-  for (const a of accounts(env)) {
+  for (const [i, a] of ladder(env).entries()) {
     const f = await usage.accountFigures(a, { env, budgetMs: 5000 }).catch(() => null);
-    const mark = activeName(a.brand, env) === a.name ? '* ' : '  ';
-    out.push(`${mark}${BRANDS[a.brand].label} ${a.name}: ${f ? usage.figureWords(f) + (f.age ? ` (as of ${f.age})` : '') : 'no figure'}`);
+    const mark = activeName(a.brand, env) === a.name ? '*' : ' ';
+    out.push(`${mark}${String(i + 1).padStart(2)}. ${BRANDS[a.brand].label} ${a.name}: ${f ? usage.figureWords(f) + (f.age ? ` (as of ${f.age})` : '') : 'no figure'}`);
   }
   return out;
 }
@@ -391,11 +450,47 @@ export async function main(argv) {
         print(setAccount(name, opt.brand, { profile: opt.profile, browser: opt.browser, label: opt.label }, env));
         return 0;
       }
-      case 'rm':
       case 'forget': {
-        if (!name || !opt.brand) die('rm needs a name and --brand', 2);
+        if (!name || !opt.brand) die('forget needs a name and --brand', 2);
         print(forget(name, opt.brand, env));
         return 0;
+      }
+      case 'rm':
+      case 'remove': {
+        if (!name) die('rm needs a name: sub rm <name> --brand claude|chatgpt', 2);
+        const [brand] = opt.brand ? [opt.brand] : pickBrands(name, null, env).length === 1 ? pickBrands(name, null, env) : die(`${name} exists for both brands: add --brand claude or --brand chatgpt`, 2);
+        const acct = findAccount(brand, name, env) || die(`no ${BRANDS[brand]?.label || brand} account named ${name}`);
+        if (!opt.yes) {
+          if (!process.stdin.isTTY) die(`removing signs ${name} out and moves ${tilde(acct.dir, env)} to the Trash; add --yes to do it (or --keep-folder to forget it only)`, 2);
+          process.stdout.write(`Remove ${BRANDS[brand].label} ${name}: ${opt['keep-folder'] ? 'forget it, keeping its folder' : `sign it out and move ${tilde(acct.dir, env)} to the Trash`}? [y/N] `);
+          const ans = await new Promise((r) => process.stdin.once('data', (b) => r(String(b).trim())));
+          process.stdin.pause();
+          if (!/^y(es)?$/i.test(ans)) { process.stdout.write('Left as it was.\n'); return 1; }
+        }
+        print(await removeAccount(name, brand, { keepFolder: !!opt['keep-folder'] }, env));
+        return 0;
+      }
+      case 'ladder': {
+        const reg = loadRegistry(env);
+        if (name === 'set') {
+          setLadder(reg, rest, env);
+          saveRegistry(reg, env);
+        } else if (name === 'move') {
+          const [k, where] = rest;
+          if (!parseKey(k) || !where) die('ladder move <brand/name> <n|up|down|top|bottom>', 2);
+          moveOnLadder(reg, k, where, env);
+          saveRegistry(reg, env);
+        } else if (name) die('ladder, ladder set <brand/name>..., or ladder move <brand/name> <place>', 2);
+        const list = ladder(env, loadRegistry(env));
+        if (opt.json) { process.stdout.write(JSON.stringify(list.map(keyOf)) + '\n'); return 0; }
+        list.forEach((a, i) => process.stdout.write(`${String(i + 1).padStart(2)}. ${keyOf(a)}${a.label ? `  "${a.label}"` : ''}\n`));
+        return 0;
+      }
+      case 'next': {
+        const hit = await nextWithRoom(env, { after: opt.after, brand: opt.brand });
+        if (opt.json) { process.stdout.write(JSON.stringify(hit ? { brand: hit.brand, name: hit.name, key: hit.key } : null) + '\n'); return 0; }
+        process.stdout.write(hit ? `${hit.key}\n` : 'no account has room\n');
+        return hit ? 0 : 1;
       }
       case 'login': {
         if (!name) die('login needs a name', 2);

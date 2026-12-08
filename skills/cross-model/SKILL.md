@@ -150,7 +150,8 @@ node <this skill>/scripts/peer.mjs --provider anthropic|openai --model <id> --ef
   parallel image runs, also ask the participant to save a copy into its `--cd` under a name you
   give, and trust that copy.
 - **`--account <name>`** runs it on that subscription account (`reinstall-brain sub` lists them);
-  **`auto`** picks the account of the provider's brand with the most room under the usage threshold.
+  **`auto`** picks the provider's brand's highest account on the priority ladder with room under the
+  usage threshold (`reinstall-brain sub ladder`).
   `run.json` records `account`. Record it in `compare.md` beside the model.
 - `--dry-run` prints the command and prompt without running.
 - Runs take minutes. Claude Code's foreground Bash stops at 2 minutes by default: run peers in the

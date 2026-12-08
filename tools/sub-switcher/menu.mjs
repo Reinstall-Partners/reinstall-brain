@@ -6,8 +6,8 @@ import {
   BRANDS, BRAND_NAMES, tilde, accountDir, validName, loadRegistry, saveRegistry, findAccount, brandsFor, machineDefault,
   chromeProfiles, nextChromeProfileDir, openUrl, vscodeProfiles, pinFor, realFolder, accounts,
 } from './core.mjs';
-import { survey, formatSurvey, addAccount, setAccount, forget, login, envLines, requestSwitch, hereLines } from './sub.mjs';
-import { relink } from './core.mjs';
+import { survey, formatSurvey, addAccount, setAccount, forget, login, envLines, requestSwitch, hereLines, removeAccount } from './sub.mjs';
+import { relink, ladder, keyOf, setLadder } from './core.mjs';
 
 const out = process.stdout;
 const C = out.isTTY && !process.env.NO_COLOR
@@ -139,7 +139,7 @@ const brandLabel = (b) => BRANDS[b].label.padEnd(8);
 function accountLine(r) {
   const who = r.signedIn ? `${r.email}${r.plan ? ` (${r.plan})` : ''}` : C.yellow('not signed in');
   const marks = [r.active && C.green('this shell'), r.machineDefault && r.name !== 'default' && 'default', r.pinnedHere && 'pinned here'].filter(Boolean);
-  return { label: `${brandLabel(r.brand)}${r.name.padEnd(12)}`, hint: `${who}${r.label ? `  "${r.label}"` : ''}${marks.length ? '  · ' + marks.join(' · ') : ''}` };
+  return { label: `${String(r.rank).padStart(2)}. ${brandLabel(r.brand)}${r.name.padEnd(12)}`, hint: `${who}${r.label ? `  "${r.label}"` : ''}${marks.length ? '  · ' + marks.join(' · ') : ''}` };
 }
 
 // ---- screens ----
@@ -155,10 +155,11 @@ async function main() {
     clear();
     out.write(C.dim('Reading accounts…'));
     const s = await survey();
-    const items = [{ section: 'Accounts' }];
+    const items = [{ section: 'Accounts, in ladder order (the first with room is used first)' }];
     for (const r of s.accounts) items.push({ ...accountLine(r), value: { kind: 'account', brand: r.brand, name: r.name } });
     items.push({ section: '' }, { section: 'Actions' });
     items.push({ label: 'Add an account', value: { kind: 'add' } });
+    items.push({ label: 'Priority ladder', hint: 'the order accounts are used in, across both brands', value: { kind: 'ladder' } });
     items.push({ label: 'Switch this shell', hint: s.shellHook ? '' : '(needs the shell hook)', value: { kind: 'switch' } });
     items.push({ label: 'Machine default', hint: 'the account new shells start on', value: { kind: 'default' } });
     items.push({ label: 'Pin this folder', hint: tilde(realFolder(process.cwd())), value: { kind: 'pin' } });
@@ -173,6 +174,7 @@ async function main() {
     if (!v || v.kind === 'quit') { clear(); return 0; }
     if (v.kind === 'account') status = (await accountScreen(v.brand, v.name, s)) || '';
     else if (v.kind === 'add') status = (await addFlow()) || '';
+    else if (v.kind === 'ladder') status = (await ladderFlow()) || '';
     else if (v.kind === 'switch') status = (await switchFlow(s)) || '';
     else if (v.kind === 'default') status = (await defaultFlow(s)) || '';
     else if (v.kind === 'pin') status = (await pinFlow(s)) || '';
@@ -213,7 +215,7 @@ async function accountScreen(brand, name, s) {
       { label: 'Pin this folder to it', value: 'pin' },
     ];
     if (r.brokenShares.length) items.push({ label: 'Share config with the default again', value: 'relink' });
-    if (name !== 'default') items.push({ label: 'Forget this account', hint: 'its folder stays', value: 'forget' });
+    if (name !== 'default') items.push({ label: 'Remove this account', hint: 'sign it out, folder to the Trash', value: 'forget' });
     items.push({ label: 'Back', value: 'back' });
     const v = await select(`${BRANDS[brand].label} account ${name}`, items, { info });
     if (!v || v === 'back') return '';
@@ -242,14 +244,20 @@ async function accountScreen(brand, name, s) {
       const kept = r.brokenShares.map((f) => relink(acct, f));
       return `Shared again; the old copies are kept as ${kept.map((k) => tilde(k)).join(', ')}.`;
     } else if (v === 'forget') {
-      const ok = await select(`Forget ${BRANDS[brand].label} ${name}?`, [
-        { label: 'Forget it', hint: `the folder ${r.dir} and its sessions stay`, value: true },
-        { label: 'Keep it', value: false },
-      ]);
-      if (ok) {
-        forget(name, brand);
-        return `Forgot ${BRANDS[brand].label} ${name}. Its folder is still there: delete ${r.dir} yourself if it should go.`;
+      const how = await select(`Remove ${BRANDS[brand].label} ${name}?`, [
+        { label: 'Remove it', hint: `sign it out, point its VS Code profiles back at the default, move ${r.dir} to the Trash`, value: 'remove' },
+        { label: 'Forget it only', hint: `take it off the list; ${r.dir} and its sessions stay`, value: 'forget' },
+        { label: 'Keep it', value: null },
+      ], { info: r.historySharedWith ? [C.dim(`Its history is shared with ${r.historySharedWith}: those sessions live there and stay.`)] : [] });
+      if (!how) continue;
+      let lines;
+      try {
+        lines = await removeAccount(name, brand, { keepFolder: how === 'forget' });
+      } catch (e) {
+        lines = [['error', e.message]];
       }
+      await showLines(`${how === 'remove' ? 'Removed' : 'Forgot'} ${BRANDS[brand].label} ${name}`, lines);
+      return `${how === 'remove' ? 'Removed' : 'Forgot'} ${BRANDS[brand].label} ${name}.`;
     }
   }
 }
@@ -297,6 +305,46 @@ async function showLines(title, lines, after = []) {
   for (const [s, t] of lines) out.write(`${s === 'todo' || s === 'manual' ? C.yellow(`[${s}]`) : C.green(`[${s}]`)} ${t}\n`);
   for (const l of after) out.write(`\n${l}\n`);
   await pause();
+}
+
+/** Reorder the ladder: enter picks an account up, the arrows carry it, enter puts it down; esc saves. */
+async function ladderFlow() {
+  const s = await survey();
+  const byKey = new Map(s.accounts.map((r) => [`${r.brand}/${r.name}`, r]));
+  const keys = ladder().map(keyOf);
+  const start = keys.join(' ');
+  let at = 0;
+  let held = false;
+  raw(true);
+  out.write('\x1b[?25l');
+  for (;;) {
+    clear();
+    out.write(`${C.bold('Priority ladder')}\n${C.dim('One order across every account. /orchestrate, /swarm and cross-model use the first with room, then the next.')}\n\n`);
+    keys.forEach((k, i) => {
+      const r = byKey.get(k);
+      const who = r ? (r.signedIn ? `${r.email}${r.plan ? ` (${r.plan})` : ''}` : C.yellow('not signed in')) : '';
+      const line = `${String(i + 1).padStart(2)}. ${brandLabel(k.split('/')[0])}${k.split('/')[1].padEnd(12)}`;
+      out.write(i === at ? `${held ? C.green('⇅ ') : '  '}${C.inv(' ' + line + ' ')}  ${C.dim(who)}\n` : `   ${line}  ${C.dim(who)}\n`);
+    });
+    out.write(`\n${C.dim(held ? '↑↓ carry it · enter put it down' : '↑↓ move · enter pick up · t to the top · esc save and back')}\n`);
+    const k = await key();
+    if (k.name === 'up' || k.str === 'k') {
+      if (held && at > 0) [keys[at - 1], keys[at]] = [keys[at], keys[at - 1]];
+      at = Math.max(0, at - 1);
+    } else if (k.name === 'down' || k.str === 'j') {
+      if (held && at < keys.length - 1) [keys[at + 1], keys[at]] = [keys[at], keys[at + 1]];
+      at = Math.min(keys.length - 1, at + 1);
+    } else if (k.name === 'return' || k.name === 'space') held = !held;
+    else if (k.str === 't' && !held) { keys.unshift(...keys.splice(at, 1)); at = 0; }
+    else if (k.name === 'escape' || k.str === 'q' || k.name === 'left') {
+      out.write('\x1b[?25h');
+      if (keys.join(' ') === start) return '';
+      const reg = loadRegistry();
+      setLadder(reg, keys);
+      saveRegistry(reg);
+      return `Ladder saved: ${keys.map((x, i) => `${i + 1}. ${x}`).join('  ')}`;
+    }
+  }
 }
 
 async function addFlow() {

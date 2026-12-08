@@ -112,8 +112,8 @@ This skill's own rules:
   fine: an Opus orchestrator may start Opus agents.
 - **Other subscription accounts.** Subagents run on the lead's own account. When plan usage passes the
   threshold and another account has room, or the owner names an account or a brand ("give the UI work to
-  ChatGPT"), a piece goes to a **headless worker** on that account instead: same brand first, the ChatGPT
-  ladder for a ChatGPT account, never Fable. How, and what to record: `/swarm`'s **Model tiers**, **Other
+  ChatGPT"), a piece goes to a **headless worker** on that account instead: down the owner's priority ladder
+  (`reinstall-brain sub next`), the ChatGPT column for a ChatGPT account, never Fable. How, and what to record: `/swarm`'s **Model tiers**, **Other
   accounts**. Name the account in the dispatch line (`→ sonnet · medium on claude/work`).
 - **Pass `effort` on every Agent call,** chosen for the task. This skill asks for it explicitly, which
   is what the Agent tool needs before it takes a per-call effort.

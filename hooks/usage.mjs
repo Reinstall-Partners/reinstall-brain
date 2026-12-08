@@ -345,18 +345,24 @@ export async function accountFigures(acct, opts = {}) {
 }
 
 /**
- * The account of a brand with the most room (every window under the threshold), skipping `except`
- * (account names). { brand, name, figures } or null. An account with no figure counts as having room
- * only when opts.unknownHasRoom (a ChatGPT account that hasn't run lately).
+ * The highest account on sub-switcher's priority ladder with room (every window under the threshold),
+ * optionally of one brand, skipping `except` (keys like "claude/default" or bare names).
+ * { brand, name, key, figures } or null. An account with no figure counts as having room only when
+ * opts.unknownHasRoom (a ChatGPT account that hasn't run lately).
  */
 export async function roomFor(brand, opts = {}) {
   const env = opts.env || process.env;
   const { threshold } = settings(env);
   const except = new Set(opts.except || []);
-  const list = subs.accounts(env).filter((a) => a.brand === brand && !except.has(a.name));
-  const read = await Promise.all(list.map(async (a) => ({ a, f: await accountFigures(a, { ...opts, background: false }).catch(() => null) })));
-  const ok = read.filter(({ f }) => (f ? !over(f, threshold) : !!opts.unknownHasRoom)).sort((x, y) => (peak(x.f || {})?.used ?? 0) - (peak(y.f || {})?.used ?? 0));
-  return ok[0] ? { brand, name: ok[0].a.name, figures: ok[0].f } : null;
+  for (const a of subs.ladder(env)) {
+    if (brand && a.brand !== brand) continue;
+    if (except.has(subs.keyOf(a)) || except.has(a.name)) continue;
+    const f = await accountFigures(a, { ...opts, background: false }).catch(() => null);
+    if (f ? !over(f, threshold) : opts.unknownHasRoom === true || (opts.unknownHasRoom === 'chatgpt' && a.brand === 'chatgpt')) {
+      return { brand: a.brand, name: a.name, key: subs.keyOf(a), figures: f };
+    }
+  }
+  return null;
 }
 
 // ---- words ----
@@ -407,7 +413,7 @@ export function sessionLine(f, threshold, room, now = Date.now()) {
     const p = peak(f);
     s += ` The ${p.label} window is past the ${threshold}% line: finish the unit in hand, write the handoff, start nothing new`;
     s += p.resets_at ? ` before it ${resetWords(p.resets_at, now)}.` : '.';
-    if (room) s += ` Account ${room.account} has room (${figureWords(room, now)}): /orchestrate and /swarm can hand new work to it (/swarm, Model tiers, Other accounts); moving this session is the owner's call.`;
+    if (room) s += ` Account ${room.account}, next on the ladder, has room (${room.five_hour || room.weekly ? figureWords(room, now) : 'no recent figure'}): /orchestrate and /swarm can hand new work to it (/swarm, Model tiers, Other accounts); moving this session is the owner's call.`;
   }
   return s;
 }
@@ -423,7 +429,7 @@ export function reminderText(f, threshold, room, now = Date.now()) {
   } else {
     s = `Plan usage: the ${p.label} window is at ${p.used}% (${when}) on account ${f.account}, past the ${threshold}% line. Finish the unit in hand at a clean boundary; do not start a new wave or unit. Write the handoff and tell the owner the window ${when}.`;
   }
-  if (room) s += ` Account ${room.account} has room (${figureWords(room, now)}): /orchestrate and /swarm can hand new work to it (/swarm, Model tiers, Other accounts); moving this session is the owner's call.`;
+  if (room) s += ` Account ${room.account}, next on the ladder, has room (${room.five_hour || room.weekly ? figureWords(room, now) : 'no recent figure'}): /orchestrate and /swarm can hand new work to it (/swarm, Model tiers, Other accounts); moving this session is the owner's call.`;
   return s;
 }
 
@@ -434,7 +440,11 @@ export async function look(opts = {}) {
     const { threshold } = settings(env);
     const current = currentAccount(env);
     const f = await figures(current, opts);
-    const room = f && over(f, threshold) ? await roomElsewhere(current, threshold, { ...opts, budgetMs: Math.min(opts.budgetMs ?? 4000, 2500) }) : null;
+    let room = null;
+    if (f && over(f, threshold)) {
+      const hit = await roomFor(null, { ...opts, env, except: [`claude/${current.name}`], unknownHasRoom: 'chatgpt', budgetMs: Math.min(opts.budgetMs ?? 4000, 2500) }).catch(() => null);
+      if (hit) room = { account: hit.brand === 'claude' ? hit.name : `chatgpt/${hit.name}`, five_hour: hit.figures?.five_hour ?? null, weekly: hit.figures?.weekly ?? null, brand: hit.brand, name: hit.name };
+    }
     return { figures: f, threshold, room };
   } catch {
     return { figures: null, threshold: DEFAULT_THRESHOLD, room: null };
@@ -468,7 +478,7 @@ if (isMain) {
       }
     } else {
       const { figures: f, threshold, room } = await look({ fresh: args.includes('--fresh'), budgetMs: 5000 });
-      if (args.includes('--json')) process.stdout.write(JSON.stringify(f ? { ...f, threshold, past_threshold: over(f, threshold), room: room ? { account: room.account, five_hour: room.five_hour, weekly: room.weekly } : null } : {}) + '\n');
+      if (args.includes('--json')) process.stdout.write(JSON.stringify(f ? { ...f, threshold, past_threshold: over(f, threshold), room: room ? { account: room.account, brand: room.brand, name: room.name, five_hour: room.five_hour, weekly: room.weekly } : null } : {}) + '\n');
       else {
         const line = sessionLine(f, threshold, room);
         if (line) process.stdout.write(`${line}\n`);

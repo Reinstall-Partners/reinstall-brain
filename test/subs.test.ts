@@ -133,7 +133,7 @@ describe('check', () => {
   it('reports both brands and flags an account nobody is signed in to', async () => {
     sub.addAccount('acme', 'claude', { profile: 'Acme' }, env);
     const s = await sub.survey(env);
-    expect(s.accounts.map((a) => `${a.brand}:${a.name}:${a.signedIn}`)).toEqual(['claude:default:true', 'chatgpt:default:true', 'claude:acme:false']);
+    expect(s.accounts.map((a) => `${a.brand}:${a.name}:${a.signedIn}`)).toEqual(['claude:default:true', 'claude:acme:false', 'chatgpt:default:true']);
     expect(s.problems.join('\n')).toMatch(/Claude acme: nobody is signed in/);
     expect(s.accounts.find((a) => a.name === 'acme').vscodeProfiles[0]).toMatchObject({ name: 'Acme', folders: ['/work/acme'] });
   });
@@ -216,5 +216,62 @@ describe('ChatGPT usage', () => {
     sub.addAccount('acme', 'chatgpt', {}, env);
     expect(await usage.roomFor('chatgpt', { env })).toBeNull();
     expect(await usage.roomFor('chatgpt', { env, unknownHasRoom: true })).toMatchObject({ brand: 'chatgpt' });
+  });
+});
+
+describe('the ladder', () => {
+  it('lists every account: the stored order first, then Claude before ChatGPT; move and set reorder it', () => {
+    sub.addAccount('acme', 'claude', {}, env);
+    sub.addAccount('acme', 'chatgpt', {}, env);
+    const keys = () => core.ladder(env).map(core.keyOf);
+    expect(keys()).toEqual(['claude/default', 'claude/acme', 'chatgpt/default', 'chatgpt/acme']);
+    const reg = core.loadRegistry(env);
+    core.moveOnLadder(reg, 'chatgpt/default', 'top', env);
+    core.saveRegistry(reg, env);
+    expect(keys()).toEqual(['chatgpt/default', 'claude/default', 'claude/acme', 'chatgpt/acme']);
+    core.setLadder(reg, ['claude/acme'], env);
+    core.saveRegistry(reg, env);
+    expect(keys()[0]).toBe('claude/acme');
+    expect(() => core.setLadder(reg, ['claude/nope'], env)).toThrow(/no such account/);
+  });
+
+  it('next: the highest account with room; a Claude account with no figure has none, a ChatGPT one counts as room', async () => {
+    sub.addAccount('acme', 'chatgpt', {}, env);
+    expect(await sub.nextWithRoom(env)).toMatchObject({ key: 'chatgpt/default' });
+    expect(await sub.nextWithRoom(env, { after: 'chatgpt/default' })).toMatchObject({ key: 'chatgpt/acme' });
+    expect(await sub.nextWithRoom(env, { brand: 'claude' })).toBeNull();
+  });
+});
+
+describe('remove', () => {
+  it('points VS Code profiles back at the default, forgets it everywhere and moves the folder to the Trash', async () => {
+    sub.addAccount('acme', 'claude', { profile: 'Acme' }, env);
+    const reg = core.loadRegistry(env);
+    reg.pins['/work/acme'] = 'acme';
+    reg.default.claude = 'acme';
+    core.moveOnLadder(reg, 'claude/acme', 'top', env);
+    core.saveRegistry(reg, env);
+    const lines = await sub.removeAccount('acme', 'claude', {}, env);
+    expect(existsSync(path.join(env.HOME, '.claude-acme'))).toBe(false);
+    expect(lines.map((l) => l[1]).join('\n')).toMatch(/Trash/);
+    const after = core.loadRegistry(env);
+    expect([after.accounts, after.pins, after.default, after.ladder.includes('claude/acme')]).toEqual([[], {}, {}, false]);
+    const s = JSON.parse(readFileSync(path.join(base, 'vscode', 'profiles', 'p1', 'settings.json'), 'utf8'));
+    expect(JSON.stringify(s)).not.toContain('CLAUDE_CONFIG_DIR');
+    await expect(sub.removeAccount('default', 'claude', {}, env)).rejects.toThrow(/cannot be removed/);
+  });
+
+  it('--keep-folder forgets it only', async () => {
+    sub.addAccount('acme', 'chatgpt', {}, env);
+    await sub.removeAccount('acme', 'chatgpt', { keepFolder: true }, env);
+    expect(existsSync(path.join(env.HOME, '.codex-acme'))).toBe(true);
+  });
+
+  it('without a terminal, rm needs --yes', () => {
+    sub.addAccount('acme', 'claude', {}, env);
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'tools/sub-switcher/sub.mjs'), 'rm', 'acme', '--brand', 'claude'], { env, encoding: 'utf8', input: '' });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/--yes/);
+    expect(existsSync(path.join(env.HOME, '.claude-acme'))).toBe(true);
   });
 });

@@ -8,7 +8,7 @@
 //
 // --account runs the participant on one of the machine's subscription accounts (reinstall-brain's
 // sub-switcher: CLAUDE_CONFIG_DIR or CODEX_HOME for that account). `auto` picks the account of the provider's
-// brand with the most room under the usage threshold. Left out, the CLI's own default account runs it.
+// brand highest on the priority ladder (`reinstall-brain sub ladder`) with room under the usage threshold. Left out, the CLI's own default account runs it.
 //
 // Writes into --out: output.md (the final message), output.json (when --schema), run.json (who,
 // when, exit, usage), and log.txt (the CLI's own output). Exit code is the CLI's.
@@ -69,7 +69,8 @@ export async function resolveAccount(a, env = process.env) {
   let name = a.account;
   if (name === 'auto') {
     const usage = await import('../../../hooks/usage.mjs');
-    // A ChatGPT account with no recent session has no figure; it counts as having room.
+    // The highest account of the brand on the priority ladder with room. A ChatGPT account with no recent
+    // session has no figure; it counts as having room.
     const room = await usage.roomFor(brand, { env, unknownHasRoom: brand === 'chatgpt', budgetMs: 4000 });
     if (!room) throw new Error(`no ${brand === 'claude' ? 'Claude' : 'ChatGPT'} account has room under the usage threshold`);
     name = room.name;

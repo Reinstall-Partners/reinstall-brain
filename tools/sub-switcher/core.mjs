@@ -7,7 +7,8 @@
 //
 // The registry, <config>/subs.json (<config> is $REINSTALL_BRAIN_CONFIG_DIR or ~/.config/reinstall-brain),
 // keeps what the folders can't say: a label, the browser profile its sign-in opens in, the email last seen,
-// which account is the machine default per brand, and folder pins. It never holds a token or anything
+// which account is the machine default per brand, folder pins, and the priority ladder (one order across
+// every account of both brands: the one to use first, then the next when it is full). It never holds a token or anything
 // from a sign-in file beyond the email and plan. Folders on disk that the registry doesn't list yet are
 // picked up as they are found.
 //
@@ -82,12 +83,12 @@ function isLink(p) {
 // ---- the registry ----
 
 function emptyRegistry() {
-  return { version: 1, default: {}, accounts: [], pins: {} };
+  return { version: 1, default: {}, accounts: [], pins: {}, ladder: [] };
 }
 export function loadRegistry(env = process.env) {
   try {
     const r = JSON.parse(fs.readFileSync(registryPath(env), 'utf8'));
-    return { ...emptyRegistry(), ...r, accounts: Array.isArray(r.accounts) ? r.accounts : [], pins: r.pins || {}, default: r.default || {} };
+    return { ...emptyRegistry(), ...r, accounts: Array.isArray(r.accounts) ? r.accounts : [], pins: r.pins || {}, default: r.default || {}, ladder: Array.isArray(r.ladder) ? r.ladder : [] };
   } catch {
     return emptyRegistry();
   }
@@ -96,7 +97,7 @@ export function saveRegistry(reg, env = process.env) {
   const p = registryPath(env);
   fs.mkdirSync(path.dirname(p), { recursive: true });
   const tmp = `${p}.${process.pid}.tmp`;
-  const clean = { version: 1, default: reg.default, accounts: reg.accounts.map(stripRuntime), pins: reg.pins };
+  const clean = { version: 1, default: reg.default, ladder: reg.ladder || [], accounts: reg.accounts.map(stripRuntime), pins: reg.pins };
   fs.writeFileSync(tmp, JSON.stringify(clean, null, 2) + '\n', { mode: 0o600 });
   fs.renameSync(tmp, p);
   writePinsFile(reg, env);
@@ -525,4 +526,66 @@ export function realFolder(folder) {
   } catch {
     return path.resolve(folder);
   }
+}
+
+// ---- the priority ladder ----
+//
+// One order across every account of every brand: the account to use first, then the next when it is full.
+// Spill-over (/swarm, /orchestrate) and `--account auto` walk it from the top. Stored as keys
+// ("claude/default", "chatgpt/work"); accounts it doesn't list follow it, Claude before ChatGPT.
+
+export const keyOf = (a) => `${a.brand}/${a.name}`;
+export function parseKey(k) {
+  const [brand, name] = String(k).split('/');
+  return BRANDS[brand] && name ? { brand, name } : null;
+}
+/** Every account, in ladder order. */
+export function ladder(env = process.env, reg = loadRegistry(env)) {
+  const all = accounts(env, reg);
+  const byKey = new Map(all.map((a) => [keyOf(a), a]));
+  const out = [];
+  for (const k of reg.ladder || []) {
+    if (byKey.has(k)) {
+      out.push(byKey.get(k));
+      byKey.delete(k);
+    }
+  }
+  const rest = [...byKey.values()].sort((x, y) => BRAND_NAMES.indexOf(x.brand) - BRAND_NAMES.indexOf(y.brand) || (y.name === 'default') - (x.name === 'default') || x.name.localeCompare(y.name));
+  return [...out, ...rest];
+}
+/** Put the ladder in this order (keys); accounts left out keep their place after it. */
+export function setLadder(reg, keys, env = process.env) {
+  const known = new Set(accounts(env, reg).map(keyOf));
+  const bad = keys.filter((k) => !known.has(k));
+  if (bad.length) throw new Error(`no such account: ${bad.join(', ')} (brand/name, e.g. claude/default)`);
+  reg.ladder = [...new Set(keys)];
+  reg.ladder = ladder(env, reg).map(keyOf);
+  return reg.ladder;
+}
+/** Move one account on the ladder: to a 1-based place, or by 'up' / 'down' / 'top' / 'bottom'. */
+export function moveOnLadder(reg, key, where, env = process.env) {
+  const keys = ladder(env, reg).map(keyOf);
+  const i = keys.indexOf(key);
+  if (i < 0) throw new Error(`no such account: ${key}`);
+  keys.splice(i, 1);
+  const to = where === 'top' ? 0 : where === 'bottom' ? keys.length : where === 'up' ? Math.max(0, i - 1) : where === 'down' ? Math.min(keys.length, i + 1) : Math.min(keys.length, Math.max(0, Number(where) - 1));
+  if (!Number.isFinite(to)) throw new Error(`a place on the ladder: a number, up, down, top or bottom`);
+  keys.splice(to, 0, key);
+  reg.ladder = keys;
+  return keys;
+}
+
+// ---- removing ----
+
+/** Where a removed account folder goes: the user's Trash, so a slip can be undone. */
+export function trashDir(env = process.env) {
+  return process.platform === 'darwin' ? path.join(home(env), '.Trash') : path.join(home(env), '.local/share/Trash/files');
+}
+export function moveToTrash(dir, env = process.env) {
+  const t = trashDir(env);
+  fs.mkdirSync(t, { recursive: true });
+  let dest = path.join(t, path.basename(dir));
+  if (fs.existsSync(dest)) dest = `${dest} ${new Date().toISOString().replace(/[:.]/g, '-')}`;
+  fs.renameSync(dir, dest);
+  return dest;
 }
