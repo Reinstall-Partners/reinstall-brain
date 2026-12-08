@@ -393,6 +393,61 @@ keeps its pair at dispatch. Escalation after a failure applies to every unit, pi
   asked for Opus and ran lower gets an `opus · medium` reviewer or higher (R2 step 3). One that ran
   at a lower effort than asked is reviewed one rung higher than planned.
 
+### Other accounts
+
+A machine can hold several Claude and ChatGPT subscriptions (`/sub-switcher`; `reinstall-brain sub` lists
+them). The Agent tool always runs on the lead's own account, so work for another account goes out as a
+**headless worker**: one `claude -p` or `codex exec` process on that account, through cross-model's runner.
+
+**When.** Only two cases; otherwise every unit goes out through the Agent tool as above.
+- **Spill-over.** **Plan usage** reads past the threshold and its JSON names an account with `room`. Instead
+  of pausing, new units go to an account with room: **another account of the same brand first**, so the
+  ladder keeps meaning what it says; the other brand only when no same-brand account has room or the owner
+  asked for it. `peer.mjs --account auto` picks the account of a brand with the most room.
+- **On request.** The owner or the plan names an account or a brand for a unit or a role ("run the
+  front-end units on ChatGPT", "use the work account"). SWARM.md records it per unit as `account:`.
+
+**The ChatGPT ladder.** A unit that goes to a ChatGPT account takes the rung's equivalent. Model names change:
+take them from `/cross-model`'s `models.md` and probe a model once before a run relies on it.
+
+| Rung | Claude | ChatGPT (Codex) |
+|---|---|---|
+| 1 | haiku · low | gpt-6-luna · low |
+| 2 | sonnet · low | gpt-6.2-sol · low |
+| 3 | sonnet · medium | gpt-6.2-sol · medium |
+| 4 | opus · medium | gpt-6.2-astra · medium |
+| 5 | opus · high | gpt-6.2-astra · high |
+
+**Never a Fable worker** on any account: a Claude worker's `--model` is `haiku`, `sonnet` or `opus`.
+
+**Dispatching one.** The orchestrator makes the unit's worktree itself (no Agent `isolation`):
+`git worktree add -b swarm/<plan_id>-<unit_key> "$(~/.reinstall-brain/tools/wt-path swarm-<plan_id>-<unit_key>)" <integration sha>`.
+It writes the brief (SWARM.md's unit brief, then the agent protocol from `run-rules.md`, then the unit key,
+run id, the primary checkout's path and the branch, already created) to `<run dir>/units/<key>/brief.md`,
+and starts the worker in the background (Bash `run_in_background`):
+
+```bash
+node ~/.reinstall-brain/skills/cross-model/scripts/peer.mjs --provider anthropic|openai \
+  --account <name>|auto --model <alias or id> --effort <low|medium|high> \
+  --sandbox write --allow-bash --cd <the unit's worktree> \
+  --prompt-file <run dir>/units/<key>/brief.md --out <run dir>/units/<key> --timeout 3600 --label <key>
+```
+
+- Its completion arrives as the background command's notification. `run.json` says which account and model
+  ran (`account`, `resolved_model`), the exit and, when a sign-in expired, `auth` with the command the owner
+  runs; `output.md` is the unit's report in the protocol's shape.
+- Review it like any unit (R2 step 3). The reviewer goes through the Agent tool on the lead's account, unless
+  the lead is past the threshold too; then it is a headless worker as well, read-only (`--sandbox read`).
+- A headless Claude worker has no `swarm-agent` Bash guard: the protocol's **Never make the owner approve a
+  command** rule leads its brief. A Codex worker runs in its `workspace-write` sandbox, which keeps it inside
+  the worktree and off the network; a unit that needs the network stays on a Claude account.
+- A worker that exits on `auth` is not a failure of the unit: re-dispatch it on another account with room,
+  and tell the owner the sign-in to redo (`reinstall-brain sub login <name>`, theirs to run).
+
+**Recording.** `swarm_units.account` holds `<brand>/<name>` (`claude/work`, `chatgpt/default`) for a
+headless unit and stays empty for one on the lead's own account; `model` holds the pair as usual
+(`gpt-6.2-sol/medium`). REPORT.md lists the units each account ran.
+
 ---
 
 ## Global rules
@@ -409,7 +464,8 @@ A run cut off by the account's plan limit leaves half-done units in worktrees. `
 
 - **Read it at each wave boundary**: in R2 before dispatching a new round, and at Resume before re-entering the loop. Not between.
 - **Under the threshold**, or no figure: carry on and say nothing about usage.
-- **At or past it**: dispatch nothing new. Units in flight finish, are reviewed and merged as usual. Then pause: the run stays `running` so Resume picks it up; REPORT.md and the `swarm-run` record name the units left and when the window resets. Tell the owner that time and, when the JSON names one (`room`), the account with room; switching is theirs.
+- **At or past it, with another account that has room** (`room` in the JSON, or `reinstall-brain sub usage`): keep going on it (**Model tiers**, **Other accounts**: same brand first). Say so in one line.
+- **At or past it, and no account has room**: dispatch nothing new. Units in flight finish, are reviewed and merged as usual. Then pause: the run stays `running` so Resume picks it up; REPORT.md and the `swarm-run` record name the units left and when the window resets. Tell the owner that time.
 
 ## Project overrides
 

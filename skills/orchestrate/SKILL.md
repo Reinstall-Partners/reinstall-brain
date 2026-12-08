@@ -110,6 +110,11 @@ This skill's own rules:
 - **Never a Fable subagent.** Never pass `model: fable`, and never `subagent_type: "fork"` (a fork
   always runs on the orchestrator's model). A subagent on the orchestrator's own model is otherwise
   fine: an Opus orchestrator may start Opus agents.
+- **Other subscription accounts.** Subagents run on the lead's own account. When plan usage passes the
+  threshold and another account has room, or the owner names an account or a brand ("give the UI work to
+  ChatGPT"), a piece goes to a **headless worker** on that account instead: same brand first, the ChatGPT
+  ladder for a ChatGPT account, never Fable. How, and what to record: `/swarm`'s **Model tiers**, **Other
+  accounts**. Name the account in the dispatch line (`→ sonnet · medium on claude/work`).
 - **Pass `effort` on every Agent call,** chosen for the task. This skill asks for it explicitly, which
   is what the Agent tool needs before it takes a per-call effort.
 - **Use `general-purpose`,** or `Explore` for a read-only sweep; the `swarm-*` agent types belong to

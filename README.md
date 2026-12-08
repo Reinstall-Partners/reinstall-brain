@@ -224,7 +224,7 @@ the two commands on the PATH (`npm link`), and, when Codex is installed, a sessi
 | | Claude Code | Codex | Cursor, Copilot, Gemini and others |
 |---|---|---|---|
 | Reads the guide block | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` |
-| `/brain`, `/next`, `/epic`, `/plan`, `/orchestrate`, `/swarm` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$next`, `$plan`…; `/orchestrate` and `/swarm` need Claude Code) | `.agents/skills/` |
+| `/brain`, `/next`, `/epic`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$next`, `$plan`…; `/orchestrate` and `/swarm` need Claude Code) | `.agents/skills/` |
 | Brain loaded at session start | hook in `.claude/settings.json` | hook in `~/.codex/hooks.json`, added by `setup.mjs` (trust it once: `/hooks`) | `reinstall-brain context`, which the guide block tells the agent to run |
 
 Codex is tested; the others read the same files by their docs. Whatever the agent, the brain is plain
@@ -267,6 +267,11 @@ reinstall-hub unrank-goal <brain>/<id>     take a goal out of the ranking
 reinstall-hub place <brain>/<id> --top     pin a task ahead of the order
 reinstall-hub use <name>                   make a hub the default
 
+Accounts (several Claude and ChatGPT subscriptions on one machine)
+reinstall-brain sub-switcher               an arrow-key menu: add accounts, sign in through each one's browser
+                                           profile, tie them to VS Code profiles, switch the terminal, pin folders
+reinstall-brain sub                        the same, scriptable: check, add, login, use, pin, usage… (sub help)
+
 Upkeep
 reinstall-brain lint                       check every record; doctor checks the machine
 reinstall-brain doctor
@@ -285,6 +290,8 @@ refreshes the index from the files first, so hand edits are always picked up.
 - [The `/epic` skill](skills/epic/SKILL.md): one order across many plans, and how `/next` follows it.
 - [The `/plan` skill](skills/plan/SKILL.md): write a plan, resume it, hand it off, or run it as a team's pull-request slices.
 - [The `/orchestrate` skill](skills/orchestrate/SKILL.md) and [the `/swarm` skill](skills/swarm/SKILL.md): a plan worked through subagents, one lead at a time or as a parallel swarm (Claude Code).
+- [The `/sub-switcher` skill](skills/sub-switcher/SKILL.md): several Claude and ChatGPT subscriptions on one machine, each with its own browser and VS Code profile, switched per terminal and per folder.
+- [The `/cross-model` skill](skills/cross-model/SKILL.md): Claude and OpenAI models on one job, as a team, in a blind competition, or one job sent to the other model; on any of the machine's accounts.
 - [Where each idea is explained](docs/MAP.md): for contributors keeping the docs in step.
 
 ## Maintainer

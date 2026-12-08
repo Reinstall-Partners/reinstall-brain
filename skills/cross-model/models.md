@@ -1,0 +1,50 @@
+# Models and reasoning levels
+
+Model names change every few months. This list is the starting point for the question in Step 1,
+not the truth: **probe** a model before a real run.
+
+## Reasoning levels
+
+Both CLIs take the same five: `low`, `medium`, `high`, `xhigh`, `max`.
+
+| Provider | CLI | Model flag | Reasoning flag |
+|---|---|---|---|
+| Anthropic | `claude -p` | `--model <id>` | `--effort <level>` |
+| OpenAI | `codex exec` | `-m <id>` | `-c model_reasoning_effort=<level>` |
+
+Higher levels think longer and use more of a plan's limits; give every participant in a `compete`
+run the same level unless the point of the run is to compare levels.
+
+## Known models (December 2026)
+
+Claude models are given as aliases, which Claude Code resolves to the latest public version on the Anthropic API, so this list never needs a version bump. `peer.mjs` records the id that actually ran in `run.json` as `resolved_model`. OpenAI names are still explicit ids.
+
+| Provider | Model (Claude: alias) | Notes |
+|---|---|---|
+| Anthropic | `fable` | Strongest on design, front-end and vision leaderboards in late 2026 |
+| Anthropic | `opus` | Strong generalist |
+| Anthropic | `sonnet` | Faster, cheaper |
+| Anthropic | `haiku` | Fastest; good as a cheap judge or extractor |
+| OpenAI | `gpt-6.2-astra` | OpenAI's top model; on a ChatGPT sign-in, needs a plan whose Codex catalog includes it |
+| OpenAI | `gpt-6.2-sol` | Cheaper, faster |
+| OpenAI | `gpt-6-luna` | Small; the only Codex model on free and low plans |
+
+Image generation has no model flag: an OpenAI participant asked for an image (`$imagegen` in its
+prompt) uses the plan's image model (gpt-image-2 in late 2026). Claude has no image model.
+
+## Probe
+
+Before a real run, run each participant once at `low` with a one-line prompt:
+
+```bash
+node scripts/peer.mjs --provider openai --model gpt-6.2-astra --effort low \
+  --prompt "Reply with exactly: ok" --out /tmp/probe-openai
+node scripts/peer.mjs --provider anthropic --model fable --effort low \
+  --prompt "Reply with exactly: ok" --out /tmp/probe-anthropic
+```
+
+Exit 0 and `ok` in `output.md` means the model is usable. Otherwise `run.json` and `log.txt` say why
+(sign-in expired, model not in the account's catalog).
+
+**Listing what an account can use:** Codex keeps the models its sign-in can see in
+`~/.codex/models_cache.json` (refreshed on each run while signed in). Claude Code takes the aliases `fable`, `opus`, `sonnet`, `haiku` (use these; a full id pins a version).

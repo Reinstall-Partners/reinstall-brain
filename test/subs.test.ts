@@ -1,0 +1,220 @@
+// @ts-nocheck: exercises plain .mjs modules (Node standard library only)
+// sub-switcher (tools/sub-switcher): accounts, the registry, VS Code profiles, the shell hook and ChatGPT usage,
+// all against a fake home. No real sign-in: the claude and codex commands are stand-in scripts.
+import { describe, it, expect, beforeEach } from 'vitest';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, lstatSync, chmodSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
+import * as core from '../tools/sub-switcher/core.mjs';
+import * as sub from '../tools/sub-switcher/sub.mjs';
+import * as usage from '../hooks/usage.mjs';
+
+const ROOT = path.resolve(__dirname, '..');
+let base: string;
+let env: Record<string, string>;
+
+const jwt = (claims: object) => `x.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.y`;
+
+beforeEach(() => {
+  base = mkdtempSync(path.join(os.tmpdir(), 'rb-subs-'));
+  const home = path.join(base, 'home');
+  mkdirSync(path.join(home, '.claude'), { recursive: true });
+  writeFileSync(path.join(home, '.claude', 'settings.json'), '{"theme":"dark"}\n');
+  mkdirSync(path.join(home, '.codex', 'skills'), { recursive: true });
+  writeFileSync(path.join(home, '.codex', 'config.toml'), 'model = "m"\n');
+  writeFileSync(path.join(home, '.codex', 'AGENTS.md'), '# shared\n');
+  mkdirSync(path.join(base, 'vscode', 'globalStorage'), { recursive: true });
+  writeFileSync(path.join(base, 'vscode', 'globalStorage', 'storage.json'), JSON.stringify({
+    userDataProfiles: [{ name: 'Acme', location: 'p1' }],
+    profileAssociations: { workspaces: { 'file:///work/acme': 'p1' } },
+  }));
+  mkdirSync(path.join(base, 'chrome'), { recursive: true });
+  writeFileSync(path.join(base, 'chrome', 'Local State'), JSON.stringify({ profile: { info_cache: { Default: { name: 'Me', user_name: 'me@example.com' }, 'Profile 1': { name: 'Acme', user_name: 'me@acme.test' } } } }));
+  const bin = path.join(base, 'bin');
+  mkdirSync(bin);
+  // claude: signed in only for the default folder (CLAUDE_CONFIG_DIR unset).
+  writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\nif [ -z "$CLAUDE_CONFIG_DIR" ]; then echo \'{"loggedIn":true,"email":"me@example.com","subscriptionType":"max"}\'; else echo \'{"loggedIn":false}\'; fi\n');
+  writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nif [ -f "${CODEX_HOME:-$HOME/.codex}/auth.json" ]; then echo "Logged in using ChatGPT"; else echo "Not logged in"; fi\n');
+  chmodSync(path.join(bin, 'claude'), 0o755);
+  chmodSync(path.join(bin, 'codex'), 0o755);
+  writeFileSync(path.join(home, '.codex', 'auth.json'), JSON.stringify({ tokens: { id_token: jwt({ email: 'me@example.com', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } }), access_token: 'secret-never-read' } }));
+  env = {
+    HOME: home, PATH: process.env.PATH!, REINSTALL_BRAIN_CONFIG_DIR: path.join(base, 'config'), VSCODE_USER_DIR: path.join(base, 'vscode'),
+    SUB_SWITCHER_CHROME_DIR: path.join(base, 'chrome'), CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: path.join(bin, 'codex'),
+    REINSTALL_BRAIN_USAGE_OFFLINE: '1',
+  };
+});
+
+describe('accounts', () => {
+  it('finds the default folders of both brands and named ones on disk', () => {
+    mkdirSync(path.join(env.HOME, '.claude-work'));
+    writeFileSync(path.join(env.HOME, '.claude-work', 'settings.json'), '{}');
+    mkdirSync(path.join(env.HOME, '.claude-chrome')); // shares the prefix, holds neither file
+    const list = core.accounts(env).map((a) => `${a.brand}:${a.name}`);
+    expect(list).toEqual(['claude:default', 'chatgpt:default', 'claude:work']);
+  });
+
+  it('runs the default account with the variable unset, others with their folder', () => {
+    expect(core.envVarsFor('claude', 'default', env)).toEqual({ CLAUDE_CONFIG_DIR: null });
+    expect(core.envVarsFor('chatgpt', 'work', env)).toEqual({ CODEX_HOME: path.join(env.HOME, '.codex-work') });
+    const e = core.envFor('claude', 'default', { ...env, CLAUDE_CONFIG_DIR: '/x' });
+    expect('CLAUDE_CONFIG_DIR' in e).toBe(false);
+  });
+
+  it('reads who is signed in: claude from its CLI, chatgpt from the id token email claim only', async () => {
+    const [c, g] = core.accounts(env);
+    expect(await core.signedIn(c, env)).toMatchObject({ signedIn: true, email: 'me@example.com', plan: 'max' });
+    expect(await core.signedIn(g, env)).toEqual({ signedIn: true, email: 'me@example.com', plan: 'plus' });
+  });
+});
+
+describe('add', () => {
+  it('a claude account: folder, settings copied once, shared history, registry, VS Code profile', () => {
+    const lines = sub.addAccount('acme', 'claude', { profile: 'Acme', browser: 'Profile 1', shareHistory: 'default', label: 'Acme work' }, env);
+    const dir = path.join(env.HOME, '.claude-acme');
+    expect(readFileSync(path.join(dir, 'settings.json'), 'utf8')).toContain('dark');
+    expect(lstatSync(path.join(dir, 'projects')).isSymbolicLink()).toBe(true);
+    const reg = JSON.parse(readFileSync(path.join(base, 'config', 'subs.json'), 'utf8'));
+    expect(reg.accounts[0]).toMatchObject({ brand: 'claude', name: 'acme', label: 'Acme work', browser: { profile: 'Profile 1' }, vscodeProfile: 'Acme' });
+    const s = JSON.parse(readFileSync(path.join(base, 'vscode', 'profiles', 'p1', 'settings.json'), 'utf8'));
+    expect(s['claudeCode.environmentVariables']).toEqual([{ name: 'CLAUDE_CONFIG_DIR', value: dir }]);
+    expect(Object.values(s).some((v: any) => v?.CLAUDE_CONFIG_DIR === dir)).toBe(true);
+    expect(lines.map((l) => l[0])).toContain('add');
+    // Again: nothing changes.
+    expect(sub.addAccount('acme', 'claude', { profile: 'Acme' }, env).filter((l) => l[0] === 'add')).toEqual([]);
+  });
+
+  it('a chatgpt account links config, AGENTS.md and skills to the default; its sign-in stays its own', () => {
+    sub.addAccount('acme', 'chatgpt', {}, env);
+    const dir = path.join(env.HOME, '.codex-acme');
+    for (const f of ['config.toml', 'AGENTS.md', 'skills']) expect(lstatSync(path.join(dir, f)).isSymbolicLink()).toBe(true);
+    expect(existsSync(path.join(dir, 'auth.json'))).toBe(false);
+    expect(core.findAccount('chatgpt', 'acme', env)).toBeTruthy();
+  });
+
+  it('a separate chatgpt account copies the config files once', () => {
+    sub.addAccount('solo', 'chatgpt', { separateConfig: true }, env);
+    const f = path.join(env.HOME, '.codex-solo', 'config.toml');
+    expect(lstatSync(f).isSymbolicLink()).toBe(false);
+    expect(readFileSync(f, 'utf8')).toContain('model');
+  });
+
+  it('pointing a profile at the default account removes the variable rather than setting it', () => {
+    sub.addAccount('acme', 'claude', { profile: 'Acme' }, env);
+    core.pointProfile('Acme', 'claude', 'default', env);
+    const s = JSON.parse(readFileSync(path.join(base, 'vscode', 'profiles', 'p1', 'settings.json'), 'utf8'));
+    expect(JSON.stringify(s)).not.toContain('CLAUDE_CONFIG_DIR');
+  });
+
+  it('leaves a settings file with comments alone and says what to add', () => {
+    mkdirSync(path.join(base, 'vscode', 'profiles', 'p1'), { recursive: true });
+    writeFileSync(path.join(base, 'vscode', 'profiles', 'p1', 'settings.json'), '{ // mine\n}');
+    expect(core.pointProfile('Acme', 'claude', 'x', env).status).toBe('manual');
+    expect(core.pointProfile('Nope', 'claude', 'x', env).status).toBe('todo');
+  });
+
+  it('refuses a bad name, and a folder that is something else', () => {
+    expect(() => sub.addAccount('Bad Name', 'claude', {}, env)).toThrow(/lowercase/);
+    mkdirSync(path.join(env.HOME, '.claude-taken'));
+    writeFileSync(path.join(env.HOME, '.claude-taken', 'notes.txt'), 'x');
+    expect(() => sub.addAccount('taken', 'claude', {}, env)).toThrow(/not a Claude account folder/);
+  });
+
+  it('forget keeps the folder', () => {
+    sub.addAccount('acme', 'chatgpt', {}, env);
+    sub.forget('acme', 'chatgpt', env);
+    expect(existsSync(path.join(env.HOME, '.codex-acme'))).toBe(true);
+    expect(JSON.parse(readFileSync(path.join(base, 'config', 'subs.json'), 'utf8')).accounts).toEqual([]);
+  });
+});
+
+describe('check', () => {
+  it('reports both brands and flags an account nobody is signed in to', async () => {
+    sub.addAccount('acme', 'claude', { profile: 'Acme' }, env);
+    const s = await sub.survey(env);
+    expect(s.accounts.map((a) => `${a.brand}:${a.name}:${a.signedIn}`)).toEqual(['claude:default:true', 'chatgpt:default:true', 'claude:acme:false']);
+    expect(s.problems.join('\n')).toMatch(/Claude acme: nobody is signed in/);
+    expect(s.accounts.find((a) => a.name === 'acme').vscodeProfiles[0]).toMatchObject({ name: 'Acme', folders: ['/work/acme'] });
+  });
+
+  it('flags a shared Codex file that became its own copy', async () => {
+    sub.addAccount('acme', 'chatgpt', {}, env);
+    const f = path.join(env.HOME, '.codex-acme', 'config.toml');
+    spawnSync('rm', [f]);
+    writeFileSync(f, 'model = "m"\n[projects."/x"]\n');
+    const s = await sub.survey(env);
+    expect(s.problems.join('\n')).toMatch(/config.toml was shared/);
+    core.relink(core.findAccount('chatgpt', 'acme', env), 'config.toml', env);
+    expect(lstatSync(f).isSymbolicLink()).toBe(true);
+  });
+});
+
+describe('the shell hook', () => {
+  const zsh = (script: string) => spawnSync('zsh', ['-f', '-c', script], { env: { ...env, PATH: `${path.join(base, 'bin-sub')}:${env.PATH}` }, encoding: 'utf8' });
+
+  beforeEach(() => {
+    // `reinstall-brain sub` in the hook, served by this checkout's tools.
+    const dir = path.join(base, 'bin-sub');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'reinstall-brain'), `#!/bin/sh\n[ "$1" = sub ] && shift && exec node "${path.join(ROOT, 'tools', 'sub-switcher', 'sub.mjs')}" "$@"\nexit 2\n`);
+    chmodSync(path.join(dir, 'reinstall-brain'), 0o755);
+  });
+
+  it('sub use switches the shell; a pinned folder switches on cd; new shells start on the machine default', () => {
+    if (spawnSync('zsh', ['-c', 'true']).status !== 0) return; // no zsh here
+    sub.addAccount('acme', 'claude', {}, env);
+    const proj = path.join(base, 'proj');
+    mkdirSync(path.join(proj, 'deep'), { recursive: true });
+    const r = zsh(`
+      eval "$(reinstall-brain sub shell-init zsh)"
+      echo "start:\${CLAUDE_CONFIG_DIR:-unset}"
+      sub use acme; echo "use:\${CLAUDE_CONFIG_DIR##*/}:$SUB_PROMPT"
+      sub here; echo "here:\${CLAUDE_CONFIG_DIR:-unset}"
+      cd ${proj} && reinstall-brain sub pin acme >/dev/null
+      cd ~; _sub_hook; echo "home:\${CLAUDE_CONFIG_DIR:-unset}"
+      cd ${proj}/deep; _sub_hook; echo "pinned:\${CLAUDE_CONFIG_DIR##*/}"
+      cd ~; _sub_hook; echo "out:\${CLAUDE_CONFIG_DIR:-unset}"
+      reinstall-brain sub default acme >/dev/null
+      zsh -f -c 'eval "$(reinstall-brain sub shell-init zsh)"; echo "new:\${CLAUDE_CONFIG_DIR##*/}"'
+    `);
+    expect(r.stderr).toBe('');
+    expect(r.stdout.trim().split('\n')).toEqual([
+      'start:unset', 'use:.claude-acme:[claude:acme] ', 'here:unset', 'home:unset', 'pinned:.claude-acme', 'out:unset', 'new:.claude-acme',
+    ]);
+  });
+
+  it("a VS Code profile's own variable stands in a new shell", () => {
+    if (spawnSync('zsh', ['-c', 'true']).status !== 0) return;
+    sub.addAccount('acme', 'claude', {}, env);
+    const dir = path.join(env.HOME, '.claude-acme');
+    const r = zsh(`export CLAUDE_CONFIG_DIR=${dir}; eval "$(reinstall-brain sub shell-init zsh)"; echo "\${CLAUDE_CONFIG_DIR##*/}:$SUB_PROMPT"`);
+    expect(r.stdout.trim()).toBe('.claude-acme:[claude:acme]');
+  });
+
+  it('the menu asks its shell to switch through a one-shot file', () => {
+    expect(sub.requestSwitch(['export X=1'], { ...env, SUB_SHELL_PID: '42' })).toBe(true);
+    expect(readFileSync(path.join(base, 'config', 'sub-switch.42'), 'utf8')).toBe('export X=1\n');
+    expect(sub.requestSwitch(['export X=1'], env)).toBe(false);
+  });
+});
+
+describe('ChatGPT usage', () => {
+  it('reads the newest rollout: primary is the 5-hour window, secondary the weekly; a reset window reads 0', () => {
+    const now = Date.parse('2026-12-08T12:00:00Z');
+    const day = path.join(env.HOME, '.codex', 'sessions', '2026', '12', '08');
+    mkdirSync(day, { recursive: true });
+    const rl = { primary: { used_percent: 97, window_minutes: 300, resets_at: now / 1000 - 60 }, secondary: { used_percent: 17, window_minutes: 10080, resets_at: now / 1000 + 86400 }, plan_type: 'plus' };
+    writeFileSync(path.join(day, 'rollout-a.jsonl'), [
+      JSON.stringify({ timestamp: '2026-12-08T11:00:00Z', type: 'event_msg', payload: { type: 'token_count', rate_limits: rl } }), '',
+    ].join('\n'));
+    const f = usage.codexFigures({ name: 'default', dir: path.join(env.HOME, '.codex') }, { now });
+    expect(f).toMatchObject({ five_hour: { used: 0 }, weekly: { used: 17 }, plan: 'plus', age: '1h ago' });
+  });
+
+  it('room: the account with the most room, a ChatGPT account with no figure counting only when asked', async () => {
+    sub.addAccount('acme', 'chatgpt', {}, env);
+    expect(await usage.roomFor('chatgpt', { env })).toBeNull();
+    expect(await usage.roomFor('chatgpt', { env, unknownHasRoom: true })).toMatchObject({ brand: 'chatgpt' });
+  });
+});

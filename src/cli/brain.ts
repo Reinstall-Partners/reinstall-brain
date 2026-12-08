@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { readFileSync, mkdirSync, existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { wire, unwire, formatWire, packageRoot } from '../core/wire.js';
 import { hubsConnecting, openHubDb, indexHub, readPrioritiesFile } from '../core/hub.js';
 import { orderCommand, orderHelp, ORDER_COMMANDS } from './order.js';
@@ -43,6 +43,12 @@ Write
                                      change fields (meta.key=value for nested; "" removes), add a log line, or replace the body
   done <id> [--log "who: what happened"]
   supersede <old-id> <new-id>        the new record replaces the old one
+
+Accounts (several Claude and ChatGPT subscriptions on one machine)
+  sub-switcher                       an arrow-key menu: add accounts, sign in through each one's browser profile,
+                                     tie them to VS Code profiles, switch the terminal, pin folders
+  sub [check|add|login|use|default|pin|unpin|env|run|set|usage|rm|shell-init] ...
+                                     the same, scriptable (reinstall-brain sub help)
 
 Maintain
   init [--name NAME] [--no-wire]     create brain/ in the current repository and wire its skill and guide
@@ -109,7 +115,16 @@ function printRecords(rows: RecordRow[]): void {
   if (rows.length === 0) console.log('(none)');
 }
 
+/** `sub` and `sub-switcher` live in tools/sub-switcher (Node standard library, shared with the hooks and
+ * cross-model's runner); they parse their own flags. */
+function subSwitcher(argv: string[]): number {
+  const script = path.join(packageRoot(), 'tools', 'sub-switcher', argv[0] === 'sub-switcher' ? 'menu.mjs' : 'sub.mjs');
+  const r = spawnSync(process.execPath, [script, ...argv.slice(1)], { stdio: 'inherit' });
+  return r.status ?? 1;
+}
+
 async function main(argv: string[]): Promise<number> {
+  if (argv[0] === 'sub' || argv[0] === 'sub-switcher') return subSwitcher(argv);
   const a = parseArgs(argv);
   const [cmd, ...pos] = a.positional;
   const stop = preflight(a, 'reinstall-brain', HELP, cmd);

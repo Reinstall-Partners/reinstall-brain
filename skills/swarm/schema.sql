@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS swarm_units (
   result TEXT,
   lane TEXT,
   kind TEXT,
-  pr TEXT
+  pr TEXT,
+  account TEXT  -- '' or NULL: the lead's own account (Agent tool); else '<brand>/<name>', a headless worker (Model tiers, Other accounts)
 );
 CREATE TABLE IF NOT EXISTS swarm_holds (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -2,7 +2,7 @@
 // own skills and agent guidance from this package; wiring links them into the folder and keeps them
 // current:
 //
-//   - .claude/skills/<brain, next, epic, plan, orchestrate, swarm> (every brain), .claude/skills/hub (hubs
+//   - .claude/skills/<brain, next, epic, plan, orchestrate, swarm, cross-model, sub-switcher> (every brain), .claude/skills/hub (hubs
 //     only): links into this package's skills/ folder, through the machine pointer ~/.reinstall-brain when it
 //     points here, so a `git pull` in the clone updates every wired folder at once. Windows gets junctions.
 //   - .claude/agents/<file>: the agent definitions the skills dispatch (swarm-agent.md), linked the same way
@@ -72,7 +72,7 @@ export function sourceRoot(): { abs: string; shown: string; viaPointer: boolean 
 }
 
 /** The skills every brain gets: the brain itself, what to do next, and the planning skills built on it. */
-const BRAIN_SKILLS = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm'];
+const BRAIN_SKILLS = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'cross-model', 'sub-switcher'];
 
 export function skillsFor(role: Role): string[] {
   return role === 'hub' ? [...BRAIN_SKILLS, 'hub'] : [...BRAIN_SKILLS];

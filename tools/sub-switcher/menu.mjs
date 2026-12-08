@@ -1,0 +1,412 @@
+// reinstall-brain sub-switcher: the arrow-key menu. Every action is a function from sub.mjs or core.mjs,
+// the same ones the scriptable `reinstall-brain sub` verbs run.
+import readline from 'node:readline';
+import { spawnSync } from 'node:child_process';
+import {
+  BRANDS, BRAND_NAMES, tilde, accountDir, validName, loadRegistry, saveRegistry, findAccount, brandsFor, machineDefault,
+  chromeProfiles, nextChromeProfileDir, openUrl, vscodeProfiles, pinFor, realFolder, accounts,
+} from './core.mjs';
+import { survey, formatSurvey, addAccount, setAccount, forget, login, envLines, requestSwitch, hereLines } from './sub.mjs';
+import { relink } from './core.mjs';
+
+const out = process.stdout;
+const C = out.isTTY && !process.env.NO_COLOR
+  ? { dim: (s) => `\x1b[2m${s}\x1b[22m`, bold: (s) => `\x1b[1m${s}\x1b[22m`, inv: (s) => `\x1b[7m${s}\x1b[27m`, green: (s) => `\x1b[32m${s}\x1b[39m`, yellow: (s) => `\x1b[33m${s}\x1b[39m`, red: (s) => `\x1b[31m${s}\x1b[39m` }
+  : { dim: (s) => s, bold: (s) => s, inv: (s) => `> ${s}`, green: (s) => s, yellow: (s) => s, red: (s) => s };
+
+// ---- terminal primitives ----
+
+let rawOn = false;
+function raw(on) {
+  if (!process.stdin.isTTY || rawOn === on) return;
+  process.stdin.setRawMode(on);
+  rawOn = on;
+  if (on) process.stdin.resume();
+  else {
+    queue.length = 0;
+    process.stdin.pause();
+  }
+}
+function restore() {
+  raw(false);
+  if (out.isTTY) out.write('\x1b[?25h');
+}
+process.on('exit', restore);
+readline.emitKeypressEvents(process.stdin);
+
+// One listener for the whole run, feeding a queue: keys that arrive together (a held arrow, a paste)
+// are all kept, never dropped between two reads.
+const queue = [];
+let waiting = null;
+let listening = false;
+function onKey(str, k = {}) {
+  if (k.ctrl && k.name === 'c') {
+    restore();
+    out.write('\n');
+    process.exit(130);
+  }
+  if (!rawOn) return; // a readline prompt owns the keys
+  const ev = { str, name: k.name, ctrl: k.ctrl };
+  if (waiting) {
+    const w = waiting;
+    waiting = null;
+    w(ev);
+  } else queue.push(ev);
+}
+function key() {
+  if (!listening) {
+    process.stdin.on('keypress', onKey);
+    listening = true;
+  }
+  if (queue.length) return Promise.resolve(queue.shift());
+  return new Promise((resolve) => (waiting = resolve));
+}
+const clear = () => out.write('\x1b[2J\x1b[H');
+
+/**
+ * Pick one item with the arrow keys. items: [{ label, hint?, value, disabled? }] or { section: 'text' }.
+ * Enter picks; esc, q or ← goes back (null). Number keys 1-9 jump.
+ */
+async function select(title, items, { info = [], footer = '' } = {}) {
+  const pickable = items.map((it, i) => (it.section !== undefined || it.disabled ? -1 : i)).filter((i) => i >= 0);
+  if (!pickable.length) return null;
+  let at = 0;
+  raw(true);
+  out.write('\x1b[?25l');
+  for (;;) {
+    clear();
+    out.write(`${C.bold(title)}\n`);
+    for (const l of info) out.write(`${l}\n`);
+    out.write('\n');
+    let n = 0;
+    items.forEach((it, i) => {
+      if (it.section !== undefined) { out.write(`${it.section ? C.dim(it.section) : ''}\n`); return; }
+      const num = it.disabled ? '  ' : `${++n <= 9 ? n : ' '} `;
+      const line = `${it.label}${it.hint ? '  ' + C.dim(it.hint) : ''}`;
+      out.write(i === pickable[at] ? `${C.dim(num)}${C.inv(' ' + it.label + ' ')}${it.hint ? '  ' + C.dim(it.hint) : ''}\n` : `${C.dim(num)} ${it.disabled ? C.dim(line) : line}\n`);
+    });
+    out.write(`\n${C.dim(footer || '↑↓ move · enter choose · esc back · ctrl-c quit')}\n`);
+    const k = await key();
+    if (k.name === 'up' || k.str === 'k') at = (at - 1 + pickable.length) % pickable.length;
+    else if (k.name === 'down' || k.str === 'j' || k.name === 'tab') at = (at + 1) % pickable.length;
+    else if (k.name === 'return') { out.write('\x1b[?25h'); return items[pickable[at]].value; }
+    else if (k.name === 'escape' || k.str === 'q' || k.name === 'left') { out.write('\x1b[?25h'); return null; }
+    else if (k.str && /^[1-9]$/.test(k.str) && Number(k.str) <= pickable.length) at = Number(k.str) - 1;
+  }
+}
+
+/** A line of text. Returns null on esc. */
+async function input(prompt, { initial = '', validate = () => null, hint = '' } = {}) {
+  raw(false);
+  for (;;) {
+    const rl = readline.createInterface({ input: process.stdin, output: out, terminal: true });
+    const answer = await new Promise((resolve) => {
+      rl.question(`${prompt}${hint ? ' ' + C.dim(hint) : ''}${initial ? C.dim(` [${initial}]`) : ''}: `, resolve);
+      rl.on('SIGINT', () => { rl.close(); restore(); out.write('\n'); process.exit(130); });
+    });
+    rl.close();
+    const v = (answer.trim() || initial).trim();
+    const bad = validate(v);
+    if (!bad) return v;
+    out.write(`  ${C.red(bad)}\n`);
+  }
+}
+
+async function pause(text = 'Press any key to go on.') {
+  out.write(`\n${C.dim(text)}`);
+  raw(true);
+  await key();
+}
+
+/** Run something that owns the terminal (a sign-in): leave raw mode, then wait for a key. */
+async function handOver(title, fn) {
+  raw(false);
+  clear();
+  out.write(`${C.bold(title)}\n\n`);
+  let res;
+  try {
+    res = await fn();
+  } catch (e) {
+    out.write(`${C.red(e.message)}\n`);
+  }
+  await pause();
+  return res;
+}
+
+// ---- words ----
+
+const brandLabel = (b) => BRANDS[b].label.padEnd(8);
+function accountLine(r) {
+  const who = r.signedIn ? `${r.email}${r.plan ? ` (${r.plan})` : ''}` : C.yellow('not signed in');
+  const marks = [r.active && C.green('this shell'), r.machineDefault && r.name !== 'default' && 'default', r.pinnedHere && 'pinned here'].filter(Boolean);
+  return { label: `${brandLabel(r.brand)}${r.name.padEnd(12)}`, hint: `${who}${r.label ? `  "${r.label}"` : ''}${marks.length ? '  · ' + marks.join(' · ') : ''}` };
+}
+
+// ---- screens ----
+
+async function main() {
+  if (!process.stdin.isTTY || !out.isTTY) {
+    out.write(formatSurvey(await survey()) + '\n');
+    out.write('\n(sub-switcher is a menu for a terminal; `reinstall-brain sub help` lists the scriptable verbs.)\n');
+    return 0;
+  }
+  let status = '';
+  for (;;) {
+    clear();
+    out.write(C.dim('Reading accounts…'));
+    const s = await survey();
+    const items = [{ section: 'Accounts' }];
+    for (const r of s.accounts) items.push({ ...accountLine(r), value: { kind: 'account', brand: r.brand, name: r.name } });
+    items.push({ section: '' }, { section: 'Actions' });
+    items.push({ label: 'Add an account', value: { kind: 'add' } });
+    items.push({ label: 'Switch this shell', hint: s.shellHook ? '' : '(needs the shell hook)', value: { kind: 'switch' } });
+    items.push({ label: 'Machine default', hint: 'the account new shells start on', value: { kind: 'default' } });
+    items.push({ label: 'Pin this folder', hint: tilde(realFolder(process.cwd())), value: { kind: 'pin' } });
+    items.push({ label: 'Full check', hint: s.problems.length ? `${s.problems.length} need attention` : '', value: { kind: 'check' } });
+    if (!s.shellHook) items.push({ label: 'Set up the shell hook', hint: 'so `sub use` and pins work', value: { kind: 'hook' } });
+    items.push({ label: 'Quit', value: { kind: 'quit' } });
+    const info = [];
+    if (s.problems.length) info.push(C.yellow(`${s.problems.length} thing${s.problems.length > 1 ? 's' : ''} need${s.problems.length > 1 ? '' : 's'} attention: Full check`));
+    if (status) info.push(C.green(status));
+    status = '';
+    const v = await select('sub-switcher · Claude and ChatGPT subscriptions', items, { info });
+    if (!v || v.kind === 'quit') { clear(); return 0; }
+    if (v.kind === 'account') status = (await accountScreen(v.brand, v.name, s)) || '';
+    else if (v.kind === 'add') status = (await addFlow()) || '';
+    else if (v.kind === 'switch') status = (await switchFlow(s)) || '';
+    else if (v.kind === 'default') status = (await defaultFlow(s)) || '';
+    else if (v.kind === 'pin') status = (await pinFlow(s)) || '';
+    else if (v.kind === 'check') { raw(false); clear(); out.write(formatSurvey(s) + '\n'); await pause(); }
+    else if (v.kind === 'hook') {
+      raw(false); clear();
+      out.write(`Add this line to ~/.zshrc (or ~/.bashrc with bash), then open a new terminal:\n\n  ${C.bold('eval "$(reinstall-brain sub shell-init zsh)"')}\n\n` +
+        `It gives you:\n  sub use <name>       switch this shell (both brands that have the name)\n  sub here             back to this folder's pin or the machine default\n` +
+        `  pins                 a pinned folder switches as you cd into it\n  $SUB_PROMPT          "[work] " when off the default; add it to your prompt if you like\n`);
+      await pause();
+    }
+  }
+}
+
+async function accountScreen(brand, name, s) {
+  for (;;) {
+    const r = (await survey()).accounts.find((a) => a.brand === brand && a.name === name);
+    if (!r) return '';
+    const reg = loadRegistry();
+    const entry = reg.accounts.find((a) => a.brand === brand && a.name === name) || {};
+    const chrome = chromeProfiles();
+    const bp = entry.browser ? chrome.find((c) => c.dir === entry.browser.profile) : null;
+    const info = [
+      `${C.dim('folder')}      ${r.dir}`,
+      `${C.dim('signed in')}   ${r.signedIn ? `${r.email}${r.plan ? ` (${r.plan})` : ''}` : C.yellow('nobody')}`,
+      `${C.dim('browser')}     ${entry.browser ? `Chrome "${bp?.name || entry.browser.profile}"${bp?.email ? ` (${bp.email})` : ''}` : 'default browser'}`,
+      `${C.dim('VS Code')}     ${r.vscodeProfiles.map((p) => `"${p.name}"`).join(', ') || 'no profile'}`,
+    ];
+    if (r.historySharedWith) info.push(`${C.dim('history')}     shared with ${r.historySharedWith}`);
+    for (const f of r.brokenShares) info.push(C.yellow(`${f} is no longer shared with the default account`));
+    const items = [
+      { label: r.signedIn ? 'Sign in again' : 'Sign in', hint: `opens in ${entry.browser ? 'its Chrome profile' : 'the default browser'}`, value: 'login' },
+      { label: 'Browser profile', hint: 'which Chrome profile its sign-in opens in', value: 'browser' },
+      { label: 'VS Code profile', hint: 'the profile that runs on this account', value: 'vscode' },
+      { label: 'Label', hint: entry.label || '(none)', value: 'label' },
+      { label: 'Use in this shell', value: 'use' },
+      { label: 'Make machine default', hint: r.machineDefault ? '(it is)' : '', value: 'default', disabled: r.machineDefault },
+      { label: 'Pin this folder to it', value: 'pin' },
+    ];
+    if (r.brokenShares.length) items.push({ label: 'Share config with the default again', value: 'relink' });
+    if (name !== 'default') items.push({ label: 'Forget this account', hint: 'its folder stays', value: 'forget' });
+    items.push({ label: 'Back', value: 'back' });
+    const v = await select(`${BRANDS[brand].label} account ${name}`, items, { info });
+    if (!v || v === 'back') return '';
+    if (v === 'login') await handOver(`Sign in: ${BRANDS[brand].label} ${name}`, () => login(name, brand));
+    else if (v === 'browser') {
+      const b = await pickBrowser(entry.browser?.profile);
+      if (b !== undefined) setAccount(name, brand, { browser: b });
+    } else if (v === 'vscode') {
+      const p = await pickVscode(r.vscodeProfiles[0]?.name || entry.vscodeProfile || name);
+      if (p) await showLines(`VS Code profile for ${BRANDS[brand].label} ${name}`, setAccount(name, brand, { profile: p }),
+        [`In the project's VS Code window: 'Profiles: Switch Profile' -> ${p}, then 'Developer: Reload Window'.`]);
+    } else if (v === 'label') {
+      raw(false); clear();
+      const l = await input('Label (a few words, e.g. "client work")', { initial: entry.label || '' });
+      setAccount(name, brand, { label: l });
+    } else if (v === 'use') return switchTo(name, [brand]);
+    else if (v === 'default') {
+      const reg2 = loadRegistry();
+      if (name === 'default') delete reg2.default[brand];
+      else reg2.default[brand] = name;
+      saveRegistry(reg2);
+      return `New shells start on ${BRANDS[brand].label} ${name}.`;
+    } else if (v === 'pin') return pinTo(name);
+    else if (v === 'relink') {
+      const acct = findAccount(brand, name);
+      const kept = r.brokenShares.map((f) => relink(acct, f));
+      return `Shared again; the old copies are kept as ${kept.map((k) => tilde(k)).join(', ')}.`;
+    } else if (v === 'forget') {
+      const ok = await select(`Forget ${BRANDS[brand].label} ${name}?`, [
+        { label: 'Forget it', hint: `the folder ${r.dir} and its sessions stay`, value: true },
+        { label: 'Keep it', value: false },
+      ]);
+      if (ok) {
+        forget(name, brand);
+        return `Forgot ${BRANDS[brand].label} ${name}. Its folder is still there: delete ${r.dir} yourself if it should go.`;
+      }
+    }
+  }
+}
+
+/** undefined: cancelled; null: the default browser; else the Chrome profile folder. */
+async function pickBrowser(current) {
+  const chrome = chromeProfiles();
+  const items = chrome.map((c) => ({ label: c.name, hint: `${c.email || 'no Google sign-in'} · ${c.dir}${c.dir === current ? ' · current' : ''}`, value: c.dir }));
+  items.push({ label: 'A new Chrome profile', hint: 'for a login that should never share cookies with another', value: '__new__' });
+  items.push({ label: 'Default browser', hint: 'no profile', value: '__none__' });
+  const v = await select('Which browser profile should its sign-in open in?', items, {
+    info: [C.dim('One Chrome profile per account keeps each login in its own cookies, so a sign-in never lands on the wrong account.')],
+  });
+  if (v === null) return undefined;
+  if (v === '__none__') return null;
+  if (v === '__new__') {
+    const dir = nextChromeProfileDir();
+    openUrl('chrome://newtab', { profile: dir });
+    raw(false); clear();
+    out.write(`Opened a new Chrome window on a fresh profile ("${dir}").\nName it if you like (the person icon, top right). Signing in to Google there is optional.\n`);
+    await pause();
+    return dir;
+  }
+  return v;
+}
+
+async function pickVscode(suggest) {
+  const profs = vscodeProfiles();
+  const items = profs.map((p) => ({ label: p.name, hint: p.folders.slice(0, 2).join(', '), value: p.name }));
+  items.push({ label: 'A new profile', hint: 'you create it in VS Code first', value: '__new__' });
+  const v = await select('Which VS Code profile should run on this account?', items, {
+    info: [C.dim('VS Code remembers a profile per folder, so the profile decides the account for every project opened in it.')],
+  });
+  if (v !== '__new__') return v;
+  raw(false); clear();
+  const name = await input('Profile name', { initial: suggest });
+  out.write(`\nIn VS Code: 'Profiles: Create Profile', name it exactly "${name}", copy from the profile you normally use.\n`);
+  await pause('Press any key once it exists.');
+  return vscodeProfiles().some((p) => p.name.toLowerCase() === name.toLowerCase()) ? name : (out.write(C.yellow(`\nNo profile "${name}" yet; set it later from the account's screen.\n`)), await pause(), null);
+}
+
+async function showLines(title, lines, after = []) {
+  raw(false); clear();
+  out.write(`${C.bold(title)}\n\n`);
+  for (const [s, t] of lines) out.write(`${s === 'todo' || s === 'manual' ? C.yellow(`[${s}]`) : C.green(`[${s}]`)} ${t}\n`);
+  for (const l of after) out.write(`\n${l}\n`);
+  await pause();
+}
+
+async function addFlow() {
+  const brand = await select('Add an account: which subscription?', [
+    { label: 'Claude', hint: 'Claude Code, on a Pro/Max/Team plan', value: 'claude' },
+    { label: 'ChatGPT', hint: 'Codex CLI, on a Plus/Pro/Team plan', value: 'chatgpt' },
+  ]);
+  if (!brand) return '';
+  raw(false); clear();
+  out.write(`${C.bold(`Add a ${BRANDS[brand].label} account`)}\n\n`);
+  const taken = new Set(accounts().filter((a) => a.brand === brand).map((a) => a.name));
+  const other = accounts().filter((a) => a.brand !== brand && !taken.has(a.name) && a.name !== 'default').map((a) => a.name);
+  const name = await input('Short name', {
+    hint: other.length ? `(lowercase; reuse ${other.join(', ')} to switch both brands together)` : '(lowercase, e.g. work)',
+    validate: (v) => (v === 'default' ? '`default` is the plain folder itself' : !validName(v) ? 'letters, digits and dashes, lowercase' : taken.has(v) ? `${v} exists already` : null),
+  });
+  const label = await input('Label', { hint: '(optional, e.g. "client work")' });
+  const browser = await pickBrowser();
+  const profile = await pickVscode(name);
+  let shareHistory;
+  let separateConfig;
+  if (brand === 'claude') {
+    const v = await select('Session history', [
+      { label: 'Separate', hint: "it can't see the other accounts' sessions and memories (a client's or an employer's)", value: null },
+      { label: 'Shared with default', hint: 'the same work, another login: one session list', value: 'default' },
+    ]);
+    shareHistory = v || undefined;
+  } else {
+    const v = await select('Codex config, AGENTS.md and skills', [
+      { label: 'Shared with default', hint: 'one place to change them; the sign-in and history stay its own', value: false },
+      { label: 'Separate', hint: 'its own copy from now on', value: true },
+    ]);
+    separateConfig = v || undefined;
+  }
+  let lines;
+  try {
+    lines = addAccount(name, brand, { label, browser: browser || undefined, profile: profile || undefined, shareHistory, separateConfig });
+  } catch (e) {
+    await showLines('Could not add it', [['error', e.message]]);
+    return '';
+  }
+  await showLines(`${BRANDS[brand].label} account ${name}`, lines, [`Folder: ${tilde(accountDir(brand, name))}`]);
+  const go = await select(`Sign in to ${BRANDS[brand].label} ${name} now?`, [
+    { label: 'Sign in now', hint: browser ? 'opens in its Chrome profile' : 'opens in the default browser', value: true },
+    { label: 'Later', hint: `reinstall-brain sub login ${name} --brand ${brand}`, value: false },
+  ]);
+  if (go) await handOver(`Sign in: ${BRANDS[brand].label} ${name}`, () => login(name, brand));
+  return `Added ${BRANDS[brand].label} ${name}.`;
+}
+
+function names(s) {
+  const by = new Map();
+  for (const r of s.accounts) by.set(r.name, [...(by.get(r.name) || []), r.brand]);
+  return [...by].map(([name, brands]) => ({ name, brands }));
+}
+
+async function switchFlow(s) {
+  const items = names(s).map(({ name, brands }) => ({ label: name, hint: brands.map((b) => BRANDS[b].label).join(' + '), value: name }));
+  items.push({ label: "This folder's own", hint: 'its pin, or the machine default', value: '__here__' });
+  const v = await select('Switch this shell to', items);
+  if (!v) return '';
+  if (v === '__here__') return requestSwitch(['unset SUB_MANUAL', ...hereLines(process.cwd())]) ? 'This shell goes back to its folder\'s account at the next prompt.' : hookMissing();
+  return switchTo(v, brandsFor(v));
+}
+function switchTo(name, brands) {
+  if (!requestSwitch(envLines(name, brands, process.env, true))) return hookMissing(name);
+  return `This shell switches to ${name} (${brands.map((b) => BRANDS[b].label).join(' + ')}) when the menu closes.`;
+}
+function hookMissing(name) {
+  return `No shell hook in this shell, so it can't be switched from here.${name ? ` For now: eval "$(reinstall-brain sub env ${name})"` : ''} To set the hook up: "Set up the shell hook".`;
+}
+
+async function defaultFlow(s) {
+  const reg = loadRegistry();
+  const items = names(s).map(({ name, brands }) => ({
+    label: name, hint: brands.map((b) => `${BRANDS[b].label}${machineDefault(reg, b) === name ? ' (now)' : ''}`).join(' + '), value: name,
+  }));
+  const v = await select('New shells start on', items);
+  if (!v) return '';
+  for (const b of brandsFor(v)) {
+    if (v === 'default') delete reg.default[b];
+    else reg.default[b] = v;
+  }
+  saveRegistry(reg);
+  return `New shells start on ${v}.`;
+}
+
+async function pinFlow(s) {
+  const reg = loadRegistry();
+  const here = realFolder(process.cwd());
+  const cur = pinFor(here, reg);
+  const items = names(s).map(({ name, brands }) => ({ label: name, hint: brands.map((b) => BRANDS[b].label).join(' + '), value: name }));
+  if (cur) items.push({ label: 'Unpin', hint: `remove the pin on ${tilde(cur.folder)}`, value: '__unpin__' });
+  const v = await select(`Pin ${tilde(here)} (and the folders under it) to`, items, {
+    info: cur ? [C.dim(`Now: ${tilde(cur.folder)} -> ${cur.name}`)] : [],
+  });
+  if (!v) return '';
+  if (v === '__unpin__') {
+    delete reg.pins[cur.folder];
+    saveRegistry(reg);
+    return `Unpinned ${tilde(cur.folder)}.`;
+  }
+  return pinTo(v);
+}
+function pinTo(name) {
+  const reg = loadRegistry();
+  const here = realFolder(process.cwd());
+  reg.pins[here] = name;
+  saveRegistry(reg);
+  return `${tilde(here)} is pinned to ${name}; a shell with the hook switches as you cd into it.`;
+}
+
+main().then((code) => { restore(); process.exit(code ?? 0); }).catch((e) => { restore(); process.stderr.write(`sub-switcher: ${e.stack || e.message}\n`); process.exit(1); });

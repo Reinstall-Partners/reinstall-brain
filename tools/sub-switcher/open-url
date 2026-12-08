@@ -1,0 +1,12 @@
+#!/bin/sh
+# BROWSER for a sign-in: open the URL in the account's Chrome profile ($SUB_SWITCHER_BROWSER_PROFILE),
+# or in the default browser when none is set. Claude Code's login runs `$BROWSER <url>`.
+url="$1"
+if [ -n "$SUB_SWITCHER_BROWSER_PROFILE" ]; then
+  if [ "$(uname)" = Darwin ]; then
+    exec open -na "Google Chrome" --args --profile-directory="$SUB_SWITCHER_BROWSER_PROFILE" "$url"
+  else
+    exec google-chrome --profile-directory="$SUB_SWITCHER_BROWSER_PROFILE" "$url"
+  fi
+fi
+if [ "$(uname)" = Darwin ]; then exec open "$url"; else exec xdg-open "$url"; fi

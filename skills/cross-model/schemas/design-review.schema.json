@@ -1,0 +1,65 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "strengths", "findings", "motion", "illustration"],
+  "properties": {
+    "summary": { "type": "string", "description": "3-6 sentences: how the work lands with the audience named in the brief, and the few changes that matter most." },
+    "strengths": { "type": "array", "items": { "type": "string" }, "description": "What already works and should be kept." },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "area", "kind", "finding", "why_audience_cares", "fix", "impact", "effort", "reopens"],
+        "properties": {
+          "id": { "type": "string", "description": "Short stable id, e.g. F1." },
+          "area": { "type": "string", "description": "Where: page section, component or asset." },
+          "kind": { "type": "string", "enum": ["polish", "structure", "copy", "motion", "illustration", "accessibility", "performance"] },
+          "finding": { "type": "string", "description": "What is wrong or could be better, concretely." },
+          "why_audience_cares": { "type": "string" },
+          "fix": { "type": "string", "description": "The specific change: values, CSS, layout, asset. Specific enough to build." },
+          "impact": { "type": "integer", "minimum": 1, "maximum": 3 },
+          "effort": { "type": "integer", "minimum": 1, "maximum": 3 },
+          "reopens": { "type": ["string", "null"], "description": "The brief's settled decision or dead end this goes against, with the reason; null if none." }
+        }
+      }
+    },
+    "motion": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["effect", "verdict", "notes"],
+        "properties": {
+          "effect": { "type": "string" },
+          "verdict": { "type": "string", "enum": ["keep", "tune", "remove", "add"] },
+          "notes": { "type": "string", "description": "Timing, easing, consistency, jank, reduced motion; for add, what and where." }
+        }
+      }
+    },
+    "illustration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cohesion_verdict", "style_spec", "set_recommendation", "items"],
+      "properties": {
+        "cohesion_verdict": { "type": "string" },
+        "style_spec": { "type": "array", "items": { "type": "string" }, "description": "Rules every illustration must follow: line weight, shading density, perspective, grounding, framing, scale, ink, what never appears." },
+        "set_recommendation": { "type": "string", "enum": ["keep", "refine", "redraw"] },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "verdict", "reason", "prompt"],
+            "properties": {
+              "name": { "type": "string" },
+              "verdict": { "type": "string", "enum": ["keep", "redo"] },
+              "reason": { "type": "string" },
+              "prompt": { "type": ["string", "null"], "description": "For redo: the full image-model prompt, holding the style spec. Null for keep." }
+            }
+          }
+        }
+      }
+    }
+  }
+}

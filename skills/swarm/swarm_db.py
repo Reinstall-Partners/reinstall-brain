@@ -84,6 +84,9 @@ def init():
     with open(os.path.join(HERE, "schema.sql"), encoding="utf-8") as f:
         sql = "\n".join(l for l in f.read().splitlines() if not l.lstrip().startswith("--"))
     kitdb(sql)
+    # Columns added after a database was made (CREATE TABLE IF NOT EXISTS leaves an old table as it was).
+    if "account" not in columns("swarm_units"):
+        kitdb("ALTER TABLE swarm_units ADD COLUMN account TEXT")
     where = json.loads(brain("where", "--json"))
     print("swarm.db ready at " + os.path.join(where["dir"], ".local", "swarm.db"))
     print(import_legacy(os.path.join(where["dir"], ".local")))

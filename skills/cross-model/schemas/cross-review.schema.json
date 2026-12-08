@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["reviews", "preferred", "why"],
+  "properties": {
+    "reviews": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["label", "insight", "specificity", "actionability", "fit_to_brief", "taste", "best_points", "weak_points"],
+        "properties": {
+          "label": { "type": "string", "description": "The anonymous label of the output scored (A, B, ...)." },
+          "insight": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "specificity": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "actionability": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "fit_to_brief": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Respects the brief's audience, constraints and settled decisions." },
+          "taste": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "best_points": { "type": "array", "items": { "type": "string" } },
+          "weak_points": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "preferred": { "type": "string", "description": "Label of the output that would serve the owner best, or 'tie'." },
+    "why": { "type": "string" }
+  }
+}

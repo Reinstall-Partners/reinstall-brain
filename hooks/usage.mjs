@@ -22,8 +22,12 @@
 // folder itself).
 //
 // Other accounts (when the current one is past the threshold, which one has room): the folders listed in
-// <config>/usage.json as { "accounts": [{ "name": "work", "dir": "~/.claude-work" }] }, else ~/.claude and
-// every ~/.claude-<name> folder that holds a .claude.json or settings.json.
+// <config>/usage.json as { "accounts": [{ "name": "work", "dir": "~/.claude-work" }] }, else sub-switcher's
+// accounts (tools/sub-switcher/core.mjs: its registry plus ~/.claude and every ~/.claude-<name> folder).
+//
+// ChatGPT accounts (Codex, one per CODEX_HOME) have no usage endpoint we can ask; Codex writes the figures
+// into each session's rollout (`rate_limits`: primary is the 5-hour window, secondary the weekly one). So a
+// ChatGPT account's figure is as fresh as its last run, and carries that age.
 //
 // The threshold: $REINSTALL_BRAIN_USAGE_THRESHOLD, else "threshold" in <config>/usage.json, else 90 (percent).
 // $REINSTALL_BRAIN_USAGE_OFFLINE=1 reads the cache only: no sign-in, no network (the tests set it).
@@ -40,6 +44,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import * as subs from '../tools/sub-switcher/core.mjs';
 
 export const DEFAULT_THRESHOLD = 90;
 export const FRESH_MS = 60_000;
@@ -103,14 +108,7 @@ export function otherAccounts(env = process.env, current = currentAccount(env)) 
       return { dir, name: a.name || accountName(dir), configEnv: same(dir, DEFAULT_DIR()) && !a.env ? null : dir };
     });
   } else {
-    found = [{ dir: DEFAULT_DIR(), name: 'default', configEnv: null }];
-    try {
-      for (const n of fs.readdirSync(os.homedir()).sort()) {
-        if (!n.startsWith('.claude-')) continue;
-        const dir = path.join(os.homedir(), n);
-        if (['.claude.json', 'settings.json'].some((f) => fs.existsSync(path.join(dir, f)))) found.push({ dir, name: accountName(dir), configEnv: dir });
-      }
-    } catch {}
+    found = subs.accounts(env).filter((a) => a.brand === 'claude').map((a) => ({ dir: a.dir, name: a.name, configEnv: a.name === 'default' ? null : a.dir }));
   }
   return found.filter((a) => !same(a.dir, current.dir)).slice(0, 8);
 }
@@ -275,6 +273,92 @@ export function refreshInBackground(env = process.env) {
   } catch {}
 }
 
+// ---- ChatGPT accounts (Codex rollouts) ----
+
+/** The newest session rollout under a CODEX_HOME, or null. Walks sessions/YYYY/MM/DD newest first. */
+export function newestRollout(codexHome) {
+  const root = path.join(codexHome, 'sessions');
+  const down = (dir, depth) => {
+    let names;
+    try {
+      names = fs.readdirSync(dir).sort().reverse();
+    } catch {
+      return null;
+    }
+    if (depth === 3) {
+      const files = names.filter((n) => n.startsWith('rollout-') && n.endsWith('.jsonl'));
+      if (!files.length) return null;
+      return files.map((n) => path.join(dir, n)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+    }
+    for (const n of names) {
+      const hit = down(path.join(dir, n), depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  return down(root, 0);
+}
+function codexWindow(w, now) {
+  if (!w || typeof w !== 'object') return null;
+  const used = pct(w.used_percent);
+  if (used === null) return null;
+  const at = typeof w.resets_at === 'number' ? new Date(w.resets_at * 1000).toISOString() : iso(w.resets_at);
+  // A window that has reset since the run that wrote it starts again from nothing.
+  return at && Date.parse(at) <= now ? { used: 0, resets_at: null } : { used, resets_at: at };
+}
+/** A ChatGPT account's figures from its newest rollout: { account, at, five_hour, weekly, plan, age } or null. */
+export function codexFigures(account, opts = {}) {
+  const now = opts.now ?? Date.now();
+  const file = newestRollout(account.dir);
+  if (!file) return null;
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"rate_limits"')) continue;
+    try {
+      const o = JSON.parse(lines[i]);
+      const rl = o.payload?.rate_limits || o.payload?.info?.rate_limits || o.rate_limits;
+      if (!rl) continue;
+      const at = Date.parse(o.timestamp) || fs.statSync(file).mtimeMs;
+      const f = { account: account.name, at, five_hour: codexWindow(rl.primary, now), weekly: codexWindow(rl.secondary, now), plan: rl.plan_type || '' };
+      if (!f.five_hour && !f.weekly) return null;
+      const mins = Math.round((now - at) / 60000);
+      f.age = mins < 60 ? `${mins} min ago` : mins < 48 * 60 ? `${Math.round(mins / 60)}h ago` : `${Math.round(mins / 1440)} days ago`;
+      return f;
+    } catch {}
+  }
+  return null;
+}
+
+/** Figures for a sub-switcher account of either brand ({ brand, name, dir }). */
+export async function accountFigures(acct, opts = {}) {
+  if (acct.brand === 'chatgpt') return codexFigures(acct, opts);
+  const env = opts.env || process.env;
+  const current = currentAccount(env);
+  const a = same(acct.dir, current.dir) ? current : { dir: acct.dir, name: acct.name, configEnv: acct.name === 'default' ? null : acct.dir };
+  return figures(a, opts);
+}
+
+/**
+ * The account of a brand with the most room (every window under the threshold), skipping `except`
+ * (account names). { brand, name, figures } or null. An account with no figure counts as having room
+ * only when opts.unknownHasRoom (a ChatGPT account that hasn't run lately).
+ */
+export async function roomFor(brand, opts = {}) {
+  const env = opts.env || process.env;
+  const { threshold } = settings(env);
+  const except = new Set(opts.except || []);
+  const list = subs.accounts(env).filter((a) => a.brand === brand && !except.has(a.name));
+  const read = await Promise.all(list.map(async (a) => ({ a, f: await accountFigures(a, { ...opts, background: false }).catch(() => null) })));
+  const ok = read.filter(({ f }) => (f ? !over(f, threshold) : !!opts.unknownHasRoom)).sort((x, y) => (peak(x.f || {})?.used ?? 0) - (peak(y.f || {})?.used ?? 0));
+  return ok[0] ? { brand, name: ok[0].a.name, figures: ok[0].f } : null;
+}
+
 // ---- words ----
 
 /** The window nearer its limit: { key, label, used, resets_at }. */
@@ -323,7 +407,7 @@ export function sessionLine(f, threshold, room, now = Date.now()) {
     const p = peak(f);
     s += ` The ${p.label} window is past the ${threshold}% line: finish the unit in hand, write the handoff, start nothing new`;
     s += p.resets_at ? ` before it ${resetWords(p.resets_at, now)}.` : '.';
-    if (room) s += ` Account ${room.account} has room (${figureWords(room, now)}); switching is the owner's call.`;
+    if (room) s += ` Account ${room.account} has room (${figureWords(room, now)}): /orchestrate and /swarm can hand new work to it (/swarm, Model tiers, Other accounts); moving this session is the owner's call.`;
   }
   return s;
 }
@@ -339,7 +423,7 @@ export function reminderText(f, threshold, room, now = Date.now()) {
   } else {
     s = `Plan usage: the ${p.label} window is at ${p.used}% (${when}) on account ${f.account}, past the ${threshold}% line. Finish the unit in hand at a clean boundary; do not start a new wave or unit. Write the handoff and tell the owner the window ${when}.`;
   }
-  if (room) s += ` Account ${room.account} has room (${figureWords(room, now)}); switching is the owner's call.`;
+  if (room) s += ` Account ${room.account} has room (${figureWords(room, now)}): /orchestrate and /swarm can hand new work to it (/swarm, Model tiers, Other accounts); moving this session is the owner's call.`;
   return s;
 }
 
@@ -375,11 +459,12 @@ if (isMain) {
     if (args.includes('--refresh')) {
       await figures(currentAccount(), { fresh: true, budgetMs: 8000 });
     } else if (args.includes('--all')) {
-      const cur = currentAccount();
       const { threshold } = settings();
-      for (const a of [cur, ...otherAccounts(process.env, cur)]) {
-        const f = await figures(a, { fresh: args.includes('--fresh'), budgetMs: 5000 });
-        if (f) process.stdout.write(`${a.current ? '* ' : '  '}${a.name}: ${figureWords(f)}${over(f, threshold) ? ` (past ${threshold}%)` : ''}\n`);
+      for (const a of subs.accounts()) {
+        const f = await accountFigures(a, { fresh: args.includes('--fresh'), budgetMs: 5000 });
+        const mark = subs.activeName(a.brand) === a.name ? '* ' : '  ';
+        const who = a.brand === 'claude' ? a.name : `chatgpt ${a.name}`;
+        if (f) process.stdout.write(`${mark}${who}: ${figureWords(f)}${f.age ? ` (as of ${f.age})` : ''}${over(f, threshold) ? ` (past ${threshold}%)` : ''}\n`);
       }
     } else {
       const { figures: f, threshold, room } = await look({ fresh: args.includes('--fresh'), budgetMs: 5000 });
