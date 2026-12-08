@@ -7,7 +7,7 @@ import {
   chromeProfiles, nextChromeProfileDir, openUrl, vscodeProfiles, pinFor, realFolder, accounts,
 } from './core.mjs';
 import { survey, formatSurvey, addAccount, setAccount, forget, login, envLines, requestSwitch, hereLines, removeAccount } from './sub.mjs';
-import { relink, ladder, keyOf, setLadder } from './core.mjs';
+import { relink, ladder, keyOf, setLadder, makeProfile, profileMap, openInProfile, pointProfile, upsert, vscodeBin } from './core.mjs';
 
 const out = process.stdout;
 const C = out.isTTY && !process.env.NO_COLOR
@@ -160,6 +160,7 @@ async function main() {
     items.push({ section: '' }, { section: 'Actions' });
     items.push({ label: 'Add an account', value: { kind: 'add' } });
     items.push({ label: 'Priority ladder', hint: 'the order accounts are used in, across both brands', value: { kind: 'ladder' } });
+    items.push({ label: 'VS Code profiles', hint: 'which accounts each profile runs on; make a new one', value: { kind: 'vscode' } });
     items.push({ label: 'Switch this shell', hint: s.shellHook ? '' : '(needs the shell hook)', value: { kind: 'switch' } });
     items.push({ label: 'Machine default', hint: 'the account new shells start on', value: { kind: 'default' } });
     items.push({ label: 'Pin this folder', hint: tilde(realFolder(process.cwd())), value: { kind: 'pin' } });
@@ -175,6 +176,7 @@ async function main() {
     if (v.kind === 'account') status = (await accountScreen(v.brand, v.name, s)) || '';
     else if (v.kind === 'add') status = (await addFlow()) || '';
     else if (v.kind === 'ladder') status = (await ladderFlow()) || '';
+    else if (v.kind === 'vscode') status = (await profilesFlow()) || '';
     else if (v.kind === 'switch') status = (await switchFlow(s)) || '';
     else if (v.kind === 'default') status = (await defaultFlow(s)) || '';
     else if (v.kind === 'pin') status = (await pinFlow(s)) || '';
@@ -292,11 +294,102 @@ async function pickVscode(suggest) {
     info: [C.dim('VS Code remembers a profile per folder, so the profile decides the account for every project opened in it.')],
   });
   if (v !== '__new__') return v;
+  return newProfileFlow(suggest);
+}
+
+/** Make a VS Code profile from the menu: name, a folder to open in it, then code --profile and the fill. */
+async function newProfileFlow(suggest = '', accounts = {}) {
   raw(false); clear();
-  const name = await input('Profile name', { initial: suggest });
-  out.write(`\nIn VS Code: 'Profiles: Create Profile', name it exactly "${name}", copy from the profile you normally use.\n`);
-  await pause('Press any key once it exists.');
-  return vscodeProfiles().some((p) => p.name.toLowerCase() === name.toLowerCase()) ? name : (out.write(C.yellow(`\nNo profile "${name}" yet; set it later from the account's screen.\n`)), await pause(), null);
+  out.write(`${C.bold('A new VS Code profile')}\n${C.dim('Made with your Default profile\'s extensions, settings, keybindings and snippets. A VS Code window opens on it.')}\n\n`);
+  if (!vscodeBin()) {
+    out.write(C.yellow("VS Code's `code` command was not found. In VS Code: 'Profiles: Create Profile', copy from Default.\n"));
+    await pause();
+    return null;
+  }
+  const taken = new Set(vscodeProfiles().map((p) => p.name.toLowerCase()));
+  const name = await input('Profile name', { initial: suggest && !taken.has(suggest.toLowerCase()) ? suggest : '', validate: (x) => (!x ? 'a name' : /[\\/]/.test(x) ? 'no slashes' : taken.has(x.toLowerCase()) ? `"${x}" exists already` : null) });
+  const folder = await input('Folder to open in it', { initial: tilde(realFolder(process.cwd())), hint: '(it opens in this profile from now on; - for none)' });
+  const lines = await handOver(`Making VS Code profile "${name}"`, async () => {
+    out.write(C.dim('Opening VS Code, then installing the Default profile\'s extensions into it (a minute or two)…\n\n'));
+    const res = await makeProfile(name, { folder: folder === '-' ? undefined : folder, accounts });
+    for (const [st, t] of res) out.write(`${st === 'manual' || st === 'todo' ? C.yellow(`[${st}]`) : C.green(`[${st}]`)} ${t}\n`);
+    return res;
+  });
+  return lines ? name : null;
+}
+
+/** Every VS Code profile and the accounts it runs on; pick one to change it, or make a new one. */
+async function profilesFlow() {
+  for (;;) {
+    const map = profileMap();
+    const items = map.map((p) => ({
+      label: `"${p.name}"`,
+      hint: `Claude: ${p.claude} · ChatGPT: ${p.chatgpt} · ${p.isDefault ? 'every other folder' : `${p.folders.length} folder${p.folders.length === 1 ? '' : 's'}`}`,
+      value: p.name,
+    }));
+    items.push({ section: '' }, { label: 'Make a new profile', hint: "filled from Default, pointed at the accounts you pick", value: '__new__' }, { label: 'Back', value: null });
+    const v = await select('VS Code profiles', items, { info: [C.dim('A VS Code profile runs on one Claude and one ChatGPT account. VS Code opens each folder in the profile it was last opened in.')] });
+    if (!v) return '';
+    if (v === '__new__') {
+      const claude = await pickAccount('claude', 'Which Claude account should the new profile run on?');
+      if (claude === undefined) continue;
+      const chatgpt = await pickAccount('chatgpt', 'Which ChatGPT account should it run on?');
+      if (chatgpt === undefined) continue;
+      const accts = {};
+      if (claude) accts.claude = claude;
+      if (chatgpt) accts.chatgpt = chatgpt;
+      const name = await newProfileFlow(claude && claude !== 'default' ? claude : '', accts);
+      if (name) noteProfile(name, accts);
+      continue;
+    }
+    await profileScreen(v);
+  }
+}
+
+/** undefined: cancelled; null: no such brand here; else the account name. */
+async function pickAccount(brand, title, current) {
+  const list = accounts().filter((a) => a.brand === brand);
+  if (!list.length) return null;
+  const v = await select(title, list.map((a) => ({ label: a.name, hint: `${a.email || ''}${a.name === current ? ' · now' : ''}`, value: a.name })));
+  return v === null ? undefined : v;
+}
+function noteProfile(profile, accts) {
+  const reg = loadRegistry();
+  for (const [b, a] of Object.entries(accts)) if (a !== 'default') upsert(reg, b, a, { vscodeProfile: profile });
+  saveRegistry(reg);
+}
+
+async function profileScreen(name) {
+  for (;;) {
+    const p = profileMap().find((x) => x.name === name);
+    if (!p) return;
+    const info = [
+      `${C.dim('Claude')}     ${p.claude}`,
+      `${C.dim('ChatGPT')}    ${p.chatgpt}  ${C.dim('(the integrated terminal)')}`,
+      `${C.dim('folders')}    ${p.isDefault ? 'every folder not tied to another profile' : p.folders.join(', ') || 'none yet'}`,
+    ];
+    if (p.unreadable) info.push(C.yellow('Its settings.json has comments, so it is shown as default and changes print what to add by hand.'));
+    const v = await select(`VS Code profile "${name}"`, [
+      { label: 'Claude account', hint: p.claude, value: 'claude' },
+      { label: 'ChatGPT account', hint: p.chatgpt, value: 'chatgpt' },
+      { label: 'Open a folder in it', hint: 'the folder opens in this profile from now on', value: 'open' },
+      { label: 'Back', value: null },
+    ], { info });
+    if (!v) return;
+    if (v === 'claude' || v === 'chatgpt') {
+      const a = await pickAccount(v, `Which ${BRANDS[v].label} account should "${name}" run on?`, p[v]);
+      if (!a) continue;
+      const r = pointProfile(name, v, a);
+      if (a !== 'default') noteProfile(name, { [v]: a });
+      await showLines(`VS Code profile "${name}"`, [[r.status, r.line]], ["Reload its windows ('Developer: Reload Window') for the change to reach them."]);
+    } else if (v === 'open') {
+      raw(false); clear();
+      const folder = await input('Folder', { initial: tilde(realFolder(process.cwd())) });
+      let line;
+      try { line = openInProfile(name, folder); } catch (e) { line = ['error', e.message]; }
+      await showLines(`VS Code profile "${name}"`, [line]);
+    }
+  }
 }
 
 async function showLines(title, lines, after = []) {

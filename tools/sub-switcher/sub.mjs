@@ -8,7 +8,7 @@ import {
   BRANDS, BRAND_NAMES, HERE, tilde, accountDir, validName, loadRegistry, saveRegistry, accounts, findAccount, brandsFor,
   upsert, machineDefault, envFor, activeName, shellExports, shq, brandBin, signedIn, vscodeProfiles, pointProfile,
   chromeProfiles, openUrl, createAccount, brokenShares, relink, pinFor, realFolder, configDir,
-  ladder, keyOf, parseKey, setLadder, moveOnLadder, moveToTrash,
+  ladder, keyOf, parseKey, setLadder, moveOnLadder, moveToTrash, makeProfile, profileMap, openInProfile, findProfile,
 } from './core.mjs';
 
 export const HELP = `reinstall-brain sub: several Claude and ChatGPT subscription accounts on one machine.
@@ -18,9 +18,17 @@ export const HELP = `reinstall-brain sub: several Claude and ChatGPT subscriptio
 
   sub [check] [--json]                    every account: who is signed in, its browser and VS Code profile,
                                           the folders that open in it, and what needs attention
-  sub add <name> --brand claude|chatgpt [--profile "<VS Code profile>"] [--browser "<Chrome profile>"]
-          [--share-history <account>] [--separate-config] [--label "<text>"]
+  sub add <name> --brand claude|chatgpt [--profile "<VS Code profile>" [--create-profile] [--folder F]]
+          [--browser "<Chrome profile>"] [--share-history <account>] [--separate-config] [--label "<text>"]
                                           create the account folder and point the profiles at it
+                                          (--create-profile makes the VS Code profile when it doesn't exist)
+  sub vscode                              every VS Code profile: the Claude and ChatGPT account it runs on, its folders
+  sub vscode new "<profile>" [--folder F] [--claude <account>] [--chatgpt <account>]
+                                          make a VS Code profile, filled from Default (extensions, settings,
+                                          keybindings, snippets), open F in it, and point it at the accounts
+  sub vscode map "<profile>" [--claude <account>] [--chatgpt <account>]
+                                          point a profile at accounts (default puts it back on the default)
+  sub vscode open "<profile>" <folder>    open a folder in a profile, so it opens there from now on
   sub login <name> [--brand B]            sign in, in the account's browser profile. A person runs this, in a terminal
   sub use <name> [--brand B]              put this shell on the account (needs the shell hook: sub shell-init)
   sub default <name> [--brand B]          the account new shells start on
@@ -56,7 +64,7 @@ function parse(argv) {
       const eq = t.indexOf('=');
       const k = eq > 0 ? t.slice(2, eq) : t.slice(2);
       if (eq > 0) opt[k] = t.slice(eq + 1);
-      else if (['json', 'all', 'here', 'separate-config', 'shell', 'fresh', 'yes', 'keep-folder'].includes(k)) opt[k] = true;
+      else if (['json', 'all', 'here', 'separate-config', 'shell', 'fresh', 'yes', 'keep-folder', 'create-profile'].includes(k)) opt[k] = true;
       else opt[k] = argv[++i];
     } else pos.push(t);
   }
@@ -239,12 +247,20 @@ export async function removeAccount(name, brand, { keepFolder = false } = {}, en
     if (uses) {
       const r = pointProfile(p.name, brand, 'default', env);
       lines.push([r.status === 'add' ? 'fix' : r.status, `VS Code profile "${p.name}" back on the default account${r.status === 'manual' ? `: ${r.line}` : ''}`]);
+      if (p.id !== '__default__profile__') lines.push(['note', `if "${p.name}" is no longer needed: in VS Code, 'Profiles: Delete Profile' (VS Code has no command for it)`]);
     }
   }
   lines.push(...forget(name, brand, env).map(([st]) => [st, `forgot ${BRANDS[brand].label} ${name} (registry, pins, ladder)`]));
   if (keepFolder) lines.push(['ok', `its folder ${tilde(acct.dir, env)} is still there`]);
   else if (fs.existsSync(acct.dir)) lines.push(['ok', `moved ${tilde(acct.dir, env)} to the Trash (${tilde(moveToTrash(acct.dir, env), env)})`]);
   return lines;
+}
+
+/** Keep each account's registry note of its VS Code profile in step with a mapping just made. */
+function syncProfileField(profile, accts, env) {
+  const reg = loadRegistry(env);
+  for (const [b, a] of Object.entries(accts)) if (a !== 'default') upsert(reg, b, a, { vscodeProfile: profile });
+  saveRegistry(reg, env);
 }
 
 // ---- the ladder ----
@@ -440,6 +456,9 @@ export async function main(argv) {
       case 'add': {
         if (!name) die('add needs a name: sub add <name> --brand claude|chatgpt', 2);
         if (!opt.brand) die('add needs --brand claude or --brand chatgpt', 2);
+        if (opt.profile && opt['create-profile'] && !findProfile(opt.profile, env)) {
+          print(await makeProfile(opt.profile, { folder: opt.folder }, env));
+        }
         print(addAccount(name, opt.brand, { profile: opt.profile, browser: opt.browser, shareHistory: opt['share-history'], separateConfig: opt['separate-config'], label: opt.label }, env));
         const w = await signedIn(findAccount(opt.brand, name, env), env);
         process.stdout.write(`\nNext:\n  - ${w.signedIn ? `signed in as ${w.email}; nothing to do there.` : `sign in, in a terminal: reinstall-brain sub login ${name} --brand ${opt.brand}`}\n`);
@@ -469,6 +488,41 @@ export async function main(argv) {
           if (!/^y(es)?$/i.test(ans)) { process.stdout.write('Left as it was.\n'); return 1; }
         }
         print(await removeAccount(name, brand, { keepFolder: !!opt['keep-folder'] }, env));
+        return 0;
+      }
+      case 'vscode': {
+        const accts = {};
+        for (const b of BRAND_NAMES) {
+          if (opt[b] === undefined) continue;
+          if (!findAccount(b, opt[b], env)) die(`no ${BRANDS[b].label} account named ${opt[b]}`);
+          accts[b] = opt[b];
+        }
+        if (name === 'new') {
+          const [prof] = rest;
+          if (!prof) die('vscode new "<profile>" [--folder F] [--claude A] [--chatgpt A]', 2);
+          print(await makeProfile(prof, { folder: opt.folder, accounts: accts }, env));
+          syncProfileField(prof, accts, env);
+          return 0;
+        }
+        if (name === 'map') {
+          const [prof] = rest;
+          if (!prof || !Object.keys(accts).length) die('vscode map "<profile>" --claude <account> and/or --chatgpt <account>', 2);
+          for (const [b, a] of Object.entries(accts)) { const r = pointProfile(prof, b, a, env); print([[r.status, r.line]]); }
+          syncProfileField(prof, accts, env);
+          return 0;
+        }
+        if (name === 'open') {
+          const [prof, folder] = rest;
+          if (!prof || !folder) die('vscode open "<profile>" <folder>', 2);
+          print([openInProfile(prof, folder, env)]);
+          return 0;
+        }
+        if (name) die('vscode, vscode new, vscode map or vscode open', 2);
+        const map = profileMap(env);
+        if (opt.json) { process.stdout.write(JSON.stringify(map, null, 2) + '\n'); return 0; }
+        for (const p of map) {
+          process.stdout.write(`"${p.name}"\n    Claude:   ${p.claude}\n    ChatGPT:  ${p.chatgpt}\n    folders:  ${p.isDefault ? 'every folder not tied to another profile' : p.folders.join(', ') || 'none yet'}\n`);
+        }
         return 0;
       }
       case 'ladder': {

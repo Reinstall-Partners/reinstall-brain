@@ -589,3 +589,116 @@ export function moveToTrash(dir, env = process.env) {
   fs.renameSync(dir, dest);
   return dest;
 }
+
+// ---- making and mapping VS Code profiles ----
+//
+// `code --profile <name> <folder>` creates a profile when it doesn't exist (empty: no extensions, no
+// settings), opens the folder in it and ties the folder to it. So a new profile is filled from the Default
+// profile: its extensions installed into it, its settings, keybindings and snippets copied, then pointed at
+// the accounts. VS Code has no command to delete a profile: that stays `Profiles: Delete Profile`.
+
+export function vscodeBin(env = process.env) {
+  if (env.CODE_BIN) return env.CODE_BIN;
+  const found = which('code');
+  if (found) return found;
+  for (const app of ['/Applications/Visual Studio Code.app', path.join(home(env), 'Applications/Visual Studio Code.app')]) {
+    const bin = path.join(app, 'Contents/Resources/app/bin/code');
+    if (fs.existsSync(bin)) return bin;
+  }
+  return null;
+}
+export function findProfile(name, env = process.env) {
+  return vscodeProfiles(env).find((p) => p.name.toLowerCase() === String(name).toLowerCase()) || null;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Make a VS Code profile (or reuse it) and fill a new one from Default. opts: { folder, accounts: { claude,
+ * chatgpt }, waitMs }. Returns result lines [status, text]. Opens a VS Code window on the folder.
+ */
+export async function makeProfile(name, opts = {}, env = process.env) {
+  const lines = [];
+  if (!name || /[\\/]/.test(name)) throw new Error('a profile name, without slashes');
+  const bin = vscodeBin(env);
+  if (!bin) throw new Error("VS Code's `code` command was not found (install VS Code, or set CODE_BIN)");
+  const existed = findProfile(name, env);
+  const folder = opts.folder ? realFolder(untilde(opts.folder, env)) : null;
+  const args = ['--profile', name];
+  if (folder) args.push(folder);
+  else args.push('--new-window');
+  const r = spawnSync(bin, args, { env, encoding: 'utf8', timeout: 60000 });
+  if (r.status !== 0) throw new Error(`code --profile failed: ${(r.stderr || r.stdout || '').trim().split('\n')[0]}`);
+  // VS Code writes the new profile into storage.json when the window opens.
+  let prof = existed;
+  for (let t = 0; !prof && t < (opts.waitMs ?? 20000); t += 500) {
+    await sleep(500);
+    prof = findProfile(name, env);
+  }
+  if (!prof) throw new Error(`VS Code did not list a profile "${name}" yet. If a window opened on it, run this again to finish setting it up.`);
+  lines.push([existed ? 'ok' : 'add', `VS Code profile "${prof.name}"${folder ? `, with ${tilde(folder, env)} open in it` : ''}`]);
+  if (!existed) lines.push(...fillFromDefault(prof, env, bin));
+  for (const brand of BRAND_NAMES) {
+    const acct = opts.accounts?.[brand];
+    if (acct) {
+      const p = pointProfile(prof.name, brand, acct, env);
+      lines.push([p.status, p.line]);
+    }
+  }
+  return lines;
+}
+
+/** Copy Default's settings, keybindings and snippets into a new profile, and install Default's extensions there. */
+export function fillFromDefault(prof, env = process.env, bin = vscodeBin(env)) {
+  const lines = [];
+  const user = vscodeUserDir(env);
+  const dest = path.dirname(prof.settings);
+  fs.mkdirSync(dest, { recursive: true });
+  for (const f of ['settings.json', 'keybindings.json', 'tasks.json']) {
+    const from = path.join(user, f);
+    const to = path.join(dest, f);
+    if (!fs.existsSync(from)) continue;
+    let mine = '';
+    try { mine = fs.readFileSync(to, 'utf8').trim(); } catch {}
+    if (mine && mine !== '{}' && mine !== '[]') continue; // VS Code or the person already wrote it
+    fs.copyFileSync(from, to);
+    lines.push(['add', `${f} copied from the Default profile`]);
+  }
+  const snippets = path.join(user, 'snippets');
+  if (fs.existsSync(snippets) && !fs.existsSync(path.join(dest, 'snippets'))) {
+    fs.cpSync(snippets, path.join(dest, 'snippets'), { recursive: true });
+    lines.push(['add', 'snippets copied from the Default profile']);
+  }
+  if (bin) {
+    const list = spawnSync(bin, ['--list-extensions'], { env, encoding: 'utf8', timeout: 60000 });
+    const ids = (list.stdout || '').split('\n').map((x) => x.trim()).filter((x) => /^[\w.-]+\.[\w.-]+$/.test(x));
+    if (ids.length) {
+      const args = ids.flatMap((id) => ['--install-extension', id]).concat(['--profile', prof.name]);
+      const r = spawnSync(bin, args, { env, encoding: 'utf8', timeout: 300000 });
+      lines.push(r.status === 0 ? ['add', `${ids.length} extension${ids.length === 1 ? '' : 's'} from the Default profile installed`] : ['manual', `installing the Default profile's extensions failed; in VS Code, on the new profile: Extensions › install the ones you use`]);
+    }
+  }
+  return lines;
+}
+
+/** Every VS Code profile with the Claude and ChatGPT account it runs on, and its folders. */
+export function profileMap(env = process.env) {
+  const all = accounts(env);
+  const nameFor = (brand, dir) => {
+    const hit = all.find((a) => a.brand === brand && same(a.dir, dir));
+    return hit ? hit.name : fs.existsSync(dir) ? tilde(dir, env) : `${tilde(dir, env)} (missing)`;
+  };
+  return vscodeProfiles(env).map((p) => ({
+    name: p.name, isDefault: p.id === '__default__profile__', folders: p.folders, unreadable: p.unreadable,
+    claude: nameFor('claude', p.claudeDir), chatgpt: nameFor('chatgpt', p.codexDir),
+  }));
+}
+
+/** Open a folder in a profile, which ties the folder to it (VS Code reopens the folder in that profile). */
+export function openInProfile(name, folder, env = process.env) {
+  const bin = vscodeBin(env);
+  if (!bin) throw new Error("VS Code's `code` command was not found");
+  if (!findProfile(name, env)) throw new Error(`VS Code has no profile named "${name}"`);
+  const r = spawnSync(bin, ['--profile', name, realFolder(untilde(folder, env))], { env, encoding: 'utf8', timeout: 60000 });
+  if (r.status !== 0) throw new Error(`code --profile failed: ${(r.stderr || '').trim().split('\n')[0]}`);
+  return ['ok', `${tilde(realFolder(untilde(folder, env)), env)} opens in VS Code profile "${name}" from now on`];
+}

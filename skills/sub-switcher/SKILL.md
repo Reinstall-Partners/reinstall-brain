@@ -34,6 +34,12 @@ This skill works on the **whole machine**, not just the project it runs from.
 - **A VS Code profile per account.** The profile's settings set the account's variable for the Claude panel
   and for the integrated terminal (Codex: the terminal). VS Code remembers a profile per folder, so "which
   account" becomes "which profile". Switching: `Profiles: Switch Profile`, then `Developer: Reload Window`.
+- **VS Code profiles are made and mapped here too.** `reinstall-brain sub vscode` shows every profile with the
+  Claude and ChatGPT account it runs on and its folders. A new profile (`sub vscode new`, the menu's **VS Code
+  profiles › Make a new profile**, or picking *A new profile* while adding an account) is made with `code
+  --profile`, then filled from the Default profile: its extensions installed, its settings, keybindings and
+  snippets copied, and pointed at the accounts. A VS Code window opens on it. Deleting a profile stays a VS Code
+  step (`Profiles: Delete Profile`): VS Code has no command for it.
 - **The priority ladder** is one order across every account of both brands: the account to use first, then
   the next when it is full. /orchestrate, /swarm and cross-model's `--account auto` take the highest account
   with room. Accounts it doesn't list follow it, Claude before ChatGPT. `reinstall-brain sub ladder` shows it.
@@ -77,19 +83,33 @@ them. Then:
    profile; for Claude, shared or separate history (*shared* for a second login to the same work, *separate*
    for a client's or an employer's); for ChatGPT, shared config (the default: config, AGENTS.md and skills
    linked to `~/.codex`, sign-in and history its own) or separate.
-2. **A new VS Code profile is the person's to create:** `Profiles: Create Profile`, the exact name, copy from
-   the profile they normally use.
+2. **A new VS Code profile** is made by `--create-profile` (or `sub vscode new`), filled from Default; without
+   the `code` command, the person makes it: `Profiles: Create Profile`, the exact name, copy from Default.
 3. ```bash
    reinstall-brain sub add <name> --brand claude|chatgpt --profile "<Profile>" --browser "<Chrome profile folder>" \
      [--share-history default] [--separate-config] [--label "<text>"]
    ```
-   Safe to re-run. `[todo]`: the VS Code profile doesn't exist yet (step 2). `[manual]`: that profile's
+   Add `--create-profile --folder <project>` to make a missing profile. Safe to re-run. `[todo]`: the VS Code
+   profile doesn't exist yet (step 2). `[manual]`: that profile's
    settings file has comments, so it was left alone; add the setting it prints by hand.
 4. **The person signs in, in a terminal** (it opens a browser and waits):
    `reinstall-brain sub login <name> --brand <brand>`, or the menu's Sign in.
 5. **The person switches the project's window**: `Profiles: Switch Profile` → the profile, then `Developer:
    Reload Window`. Or, in a terminal with the hook: `sub use <name>` / `sub pin <name>`.
 6. **Check again**: the right email, the profile, the folder.
+
+### VS Code profiles
+
+```bash
+reinstall-brain sub vscode                                        # profile -> Claude account, ChatGPT account, folders
+reinstall-brain sub vscode new "Acme" --folder ~/dev/acme --claude acme --chatgpt acme
+reinstall-brain sub vscode map "Acme" --claude work               # point a profile at accounts (default undoes it)
+reinstall-brain sub vscode open "Acme" ~/dev/acme-site            # this folder opens in the profile from now on
+reinstall-brain sub add acme --brand claude --profile "Acme" --create-profile --folder ~/dev/acme
+```
+
+`new` and `open` open a VS Code window: say so before running them. After `map`, the profile's open windows
+need `Developer: Reload Window`.
 
 ### The ladder
 

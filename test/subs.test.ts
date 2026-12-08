@@ -275,3 +275,66 @@ describe('remove', () => {
     expect(existsSync(path.join(env.HOME, '.claude-acme'))).toBe(true);
   });
 });
+
+describe('VS Code profiles', () => {
+  // A stand-in `code`: --profile adds the profile to storage.json and ties the folder to it, as VS Code does;
+  // --list-extensions lists two; --install-extension records what it was asked.
+  const fakeCode = () => {
+    const bin = path.join(base, 'bin', 'code');
+    writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('fs'), path = require('path');
+const a = process.argv.slice(2), store = path.join(process.env.VSCODE_USER_DIR, 'globalStorage', 'storage.json');
+if (a[0] === '--list-extensions') { console.log('anthropic.claude-code\\nacme.widgets'); process.exit(0); }
+if (a.includes('--install-extension')) { fs.appendFileSync(path.join(process.env.HOME, 'installs.log'), a.join(' ') + '\\n'); process.exit(0); }
+const i = a.indexOf('--profile'); const name = a[i + 1]; const folder = a[i + 2];
+const s = JSON.parse(fs.readFileSync(store, 'utf8'));
+let p = s.userDataProfiles.find((x) => x.name === name);
+if (!p) { p = { name, location: 'loc-' + name.toLowerCase() }; s.userDataProfiles.push(p); }
+if (folder && folder !== '--new-window') s.profileAssociations.workspaces['file://' + folder] = p.location;
+fs.writeFileSync(store, JSON.stringify(s));
+`);
+    chmodSync(bin, 0o755);
+    env.CODE_BIN = bin;
+    mkdirSync(path.join(base, 'vscode', 'snippets'), { recursive: true });
+    writeFileSync(path.join(base, 'vscode', 'settings.json'), '{"editor.fontSize": 14}\n');
+    writeFileSync(path.join(base, 'vscode', 'keybindings.json'), '[{"key":"cmd+k"}]\n');
+    writeFileSync(path.join(base, 'vscode', 'snippets', 'js.json'), '{}');
+  };
+
+  it('vscode new: makes the profile, fills it from Default, opens the folder in it, points it at the accounts', async () => {
+    fakeCode();
+    sub.addAccount('acme', 'claude', {}, env);
+    sub.addAccount('acme', 'chatgpt', {}, env);
+    const proj = path.join(base, 'proj');
+    mkdirSync(proj);
+    const lines = await core.makeProfile('Acme Work', { folder: proj, accounts: { claude: 'acme', chatgpt: 'acme' }, waitMs: 2000 }, env);
+    const dir = path.join(base, 'vscode', 'profiles', 'loc-acme work');
+    const s = JSON.parse(readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+    expect(s['editor.fontSize']).toBe(14);
+    expect(s['claudeCode.environmentVariables']).toEqual([{ name: 'CLAUDE_CONFIG_DIR', value: path.join(env.HOME, '.claude-acme') }]);
+    expect(Object.values(s).some((v: any) => v?.CODEX_HOME === path.join(env.HOME, '.codex-acme'))).toBe(true);
+    expect(existsSync(path.join(dir, 'keybindings.json')) && existsSync(path.join(dir, 'snippets', 'js.json'))).toBe(true);
+    expect(readFileSync(path.join(env.HOME, 'installs.log'), 'utf8')).toMatch(/--install-extension anthropic\.claude-code --install-extension acme\.widgets --profile Acme Work/);
+    const map = core.profileMap(env).find((p) => p.name === 'Acme Work');
+    expect(map).toMatchObject({ claude: 'acme', chatgpt: 'acme', folders: [core.realFolder(proj)] });
+    expect(lines[0][0]).toBe('add');
+    // Again: the profile exists, so nothing is refilled.
+    const again = await core.makeProfile('Acme Work', { waitMs: 500 }, env);
+    expect(again.map((l) => l[0])).toEqual(['ok']);
+  });
+
+  it('the map names each profile’s accounts; map points one back at the default', () => {
+    sub.addAccount('acme', 'claude', { profile: 'Acme' }, env);
+    expect(core.profileMap(env).map((p) => [p.name, p.claude, p.chatgpt])).toEqual([['Default', 'default', 'default'], ['Acme', 'acme', 'default']]);
+    core.pointProfile('Acme', 'claude', 'default', env);
+    expect(core.profileMap(env)[1].claude).toBe('default');
+  });
+
+  it('add --create-profile makes a missing profile through the CLI', () => {
+    fakeCode();
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'tools/sub-switcher/sub.mjs'), 'add', 'beta', '--brand', 'claude', '--profile', 'Beta', '--create-profile'], { env, encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/\[add\]\s+VS Code profile "Beta"/);
+    expect(core.profileMap(env).find((p) => p.name === 'Beta')?.claude).toBe('beta');
+  });
+});
