@@ -45,7 +45,7 @@ This skill works on the **whole machine**, not just the project it runs from.
 ## The person's tool: the menu
 
 ```bash
-reinstall-brain sub-switcher
+reinstall-brain subs          # or: reinstall-brain sub-switcher
 ```
 
 Arrow keys and enter. It lists every account (brand, email, plan, which one this shell is on) and does

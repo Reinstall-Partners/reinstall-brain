@@ -45,7 +45,7 @@ Write
   supersede <old-id> <new-id>        the new record replaces the old one
 
 Accounts (several Claude and ChatGPT subscriptions on one machine)
-  sub-switcher                       an arrow-key menu: add accounts, sign in through each one's browser profile,
+  sub-switcher (or subs)             an arrow-key menu: add accounts, sign in through each one's browser profile,
                                      tie them to VS Code profiles, switch the terminal, pin folders,
                                      order them on one priority ladder, remove one
   sub [check|add|login|use|default|pin|unpin|env|run|set|usage|ladder|next|rm|shell-init] ...
@@ -119,13 +119,14 @@ function printRecords(rows: RecordRow[]): void {
 /** `sub` and `sub-switcher` live in tools/sub-switcher (Node standard library, shared with the hooks and
  * cross-model's runner); they parse their own flags. */
 function subSwitcher(argv: string[]): number {
-  const script = path.join(packageRoot(), 'tools', 'sub-switcher', argv[0] === 'sub-switcher' ? 'menu.mjs' : 'sub.mjs');
+  const menu = argv[0] === 'sub-switcher' || argv[0] === 'subs';
+  const script = path.join(packageRoot(), 'tools', 'sub-switcher', menu ? 'menu.mjs' : 'sub.mjs');
   const r = spawnSync(process.execPath, [script, ...argv.slice(1)], { stdio: 'inherit' });
   return r.status ?? 1;
 }
 
 async function main(argv: string[]): Promise<number> {
-  if (argv[0] === 'sub' || argv[0] === 'sub-switcher') return subSwitcher(argv);
+  if (argv[0] === 'sub' || argv[0] === 'sub-switcher' || argv[0] === 'subs') return subSwitcher(argv);
   const a = parseArgs(argv);
   const [cmd, ...pos] = a.positional;
   const stop = preflight(a, 'reinstall-brain', HELP, cmd);

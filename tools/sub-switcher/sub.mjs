@@ -14,6 +14,7 @@ import {
 export const HELP = `reinstall-brain sub: several Claude and ChatGPT subscription accounts on one machine.
 
   reinstall-brain sub-switcher            the arrow-key menu: add, sign in, set up and switch accounts
+  reinstall-brain subs                    the same menu, shorter
 
   sub [check] [--json]                    every account: who is signed in, its browser and VS Code profile,
                                           the folders that open in it, and what needs attention
