@@ -231,6 +231,66 @@ Codex is tested; the others read the same files by their docs. Whatever the agen
 files and `brain/README.md` says how to work it by hand. Two agents from different vendors can work the
 same repo and read each other's records.
 
+## Several subscriptions on one machine: sub-switcher
+
+Many people who work with agents hold more than one subscription: a personal plan and an employer's, an
+account a client requires, a second plan for when the first runs out, or a ChatGPT plan beside a Claude
+one. sub-switcher keeps all of them on one machine, each signed in once, each in its own browser profile and
+VS Code profile, and lets agents hand work to whichever has room.
+
+```bash
+reinstall-brain subs          # the arrow-key menu (also: reinstall-brain sub-switcher)
+reinstall-brain sub help      # the same, as commands for scripts and agents
+```
+
+**An account is a folder.** Claude Code keeps one sign-in per config folder, chosen by `CLAUDE_CONFIG_DIR`;
+the Codex CLI (ChatGPT) keeps one per home, chosen by `CODEX_HOME`. So `~/.claude` and `~/.codex` are the
+`default` accounts, and `~/.claude-work` or `~/.codex-acme` are others. A name can exist for both brands:
+switching to `work` then switches Claude and ChatGPT together. Sign-ins stay where each CLI keeps them (the
+macOS Keychain, `auth.json`); sub-switcher reads only the signed-in email and plan, never a token.
+
+**The menu** lists every account with its email, plan and which one the current shell is on, and does the
+rest from there:
+
+- **Add an account**: brand, a short name, a label, its browser profile, its VS Code profile, and whether it
+  shares anything with the default (Claude: session history, for a second login to the same work; ChatGPT:
+  config, `AGENTS.md` and skills, linked by default), then sign in.
+- **Sign in, in the right browser.** Each account can have its own Chrome profile, so a login never lands
+  on the wrong account through a leftover cookie. Claude's sign-in opens there through `$BROWSER`; ChatGPT's
+  uses Codex's device-code sign-in, with the page opened in the profile and the code copied for you.
+- **VS Code profiles.** A VS Code profile runs on one Claude and one ChatGPT account: its settings carry the
+  account's folder for the Claude panel and the integrated terminal. The menu shows that map, points a
+  profile at other accounts, and makes new profiles with `code --profile`, filled from your Default profile
+  (extensions, settings, keybindings, snippets). VS Code reopens each folder in the profile it was last
+  opened in, so a project stays on its account. Deleting a profile is still done in VS Code.
+- **The priority ladder**: one order across every account of both brands, the account to use first, then
+  the next when it is full.
+- **Switch this shell, the machine default, folder pins**, a full check, and removing an account (it is
+  signed out, its VS Code profiles go back to the default, and its folder moves to the Trash).
+
+**The terminal.** One line in `~/.zshrc` (or `~/.bashrc`):
+
+```bash
+eval "$(reinstall-brain sub shell-init zsh)"
+```
+
+Then `sub use work` puts the current shell on `work`, `sub here` puts it back, a pinned folder
+(`sub pin work` inside it) switches the shell as you `cd` in, and new shells start on the machine default.
+A VS Code profile's own account stands in its terminal unless a pin says otherwise. `$SUB_PROMPT` reads
+`[work] ` when the shell is off the default, for your prompt.
+
+**Usage, and agents on other accounts.** `reinstall-brain sub usage` shows each account's 5-hour and weekly
+use: Claude's from Anthropic's usage endpoint, ChatGPT's from Codex's own session logs (as fresh as that
+account's last run). The Agent tool always runs on the session's own account, so `/orchestrate` and `/swarm`
+reach other accounts through headless workers (`claude -p`, `codex exec`, run by `/cross-model`'s
+`peer.mjs --account <name>|auto`). They do that in two cases: the session's account passes the usage
+threshold, and they take the highest account on the ladder with room; or you name an account or a brand
+for a piece of work. A worker on a ChatGPT account takes the matching rung of a GPT model ladder.
+
+**What it keeps.** `~/.config/reinstall-brain/subs.json`: each account's label, browser profile, VS Code
+profile and last-seen email, the machine default, the ladder and folder pins. No credentials. The folders
+on disk are the accounts; one the file doesn't list yet is picked up when found.
+
 ## Commands
 
 An agent runs these; they are listed so a human can see what it does and do it by hand.
@@ -291,7 +351,7 @@ refreshes the index from the files first, so hand edits are always picked up.
 - [The `/epic` skill](skills/epic/SKILL.md): one order across many plans, and how `/next` follows it.
 - [The `/plan` skill](skills/plan/SKILL.md): write a plan, resume it, hand it off, or run it as a team's pull-request slices.
 - [The `/orchestrate` skill](skills/orchestrate/SKILL.md) and [the `/swarm` skill](skills/swarm/SKILL.md): a plan worked through subagents, one lead at a time or as a parallel swarm (Claude Code).
-- [The `/sub-switcher` skill](skills/sub-switcher/SKILL.md): several Claude and ChatGPT subscriptions on one machine, each with its own browser and VS Code profile, switched per terminal and per folder.
+- [The `/sub-switcher` skill](skills/sub-switcher/SKILL.md): what an agent does with several subscriptions (above: [how sub-switcher works](#several-subscriptions-on-one-machine-sub-switcher)).
 - [The `/cross-model` skill](skills/cross-model/SKILL.md): Claude and OpenAI models on one job, as a team, in a blind competition, or one job sent to the other model; on any of the machine's accounts.
 - [Where each idea is explained](docs/MAP.md): for contributors keeping the docs in step.
 
