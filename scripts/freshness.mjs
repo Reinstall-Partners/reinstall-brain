@@ -7,11 +7,10 @@
 //   - built:   dist/ was built from the source on disk (a hash of src/, templates/ and the build inputs,
 //              so a pull that touches only docs never reads as stale, and a pull that was not rebuilt
 //              always does);
-//   - behind:  commits on the clone's upstream not pulled yet, from the last fetch (--fetch, or the
-//              session hook at most once a day, in the background);
+//   - behind:  commits on the clone's upstream not pulled yet, from the last fetch;
 //   - copies:  every `reinstall-brain` on PATH that runs a different copy than this clone.
 import { createHash } from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +18,6 @@ import { fileURLToPath } from 'node:url';
 export const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const INPUTS = ['src', 'templates', 'package.json', 'package-lock.json', 'tsconfig.json', 'scripts/gen-templates.mjs'];
 const STAMP = path.join(PKG, 'dist', '.build-stamp.json');
-const FETCH_EVERY_MS = 20 * 3600e3;
 
 function files(rel) {
   const abs = path.join(PKG, rel);
@@ -59,21 +57,6 @@ export function readStamp() {
   } catch {
     return null;
   }
-}
-
-/** Fetch the upstream now (--fetch), or in the background when the last fetch is older than a day. */
-export function fetchUpstream({ wait = false } = {}) {
-  if (!fs.existsSync(path.join(PKG, '.git'))) return;
-  if (wait) return void git(['fetch', '--quiet']);
-  const fh = git(['rev-parse', '--git-path', 'FETCH_HEAD']);
-  let age = Infinity;
-  try {
-    age = Date.now() - fs.statSync(path.resolve(PKG, fh)).mtimeMs;
-  } catch {}
-  if (age < FETCH_EVERY_MS) return;
-  try {
-    spawn('git', ['fetch', '--quiet'], { cwd: PKG, detached: true, stdio: 'ignore' }).unref();
-  } catch {}
 }
 
 /** Other `reinstall-brain` commands on PATH that do not run this clone. */
@@ -131,7 +114,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (process.argv.includes('--stamp')) {
     writeStamp();
   } else {
-    if (process.argv.includes('--fetch')) fetchUpstream({ wait: true });
+    if (process.argv.includes('--fetch') && fs.existsSync(path.join(PKG, '.git'))) git(['fetch', '--quiet']);
     const f = freshness();
     if (process.argv.includes('--json')) console.log(JSON.stringify({ ...f, problems: staleLines(f) }));
     else console.log(staleLines(f).join('\n') || `current: built from ${f.builtFrom}, level with ${f.upstream || 'its clone'}`);

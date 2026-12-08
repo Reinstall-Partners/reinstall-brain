@@ -43,16 +43,20 @@ describe('wiring', () => {
     const r = repo('widgets');
     initBrain(r, 'widgets');
     wire(r, 'brain');
-    // A folder wired by an older version: no /epic, no swarm-agent.
-    for (const d of ['.claude', '.agents']) unlinkSync(path.join(r, d, 'skills', 'epic'));
+    // A folder wired by an older version: no /epic, /sub-switcher or swarm-agent.
+    for (const d of ['.claude', '.agents']) {
+      unlinkSync(path.join(r, d, 'skills', 'epic'));
+      unlinkSync(path.join(r, d, 'skills', 'sub-switcher'));
+    }
     unlinkSync(path.join(r, '.claude', 'agents', 'swarm-agent.md'));
     const hook = path.join(packageRoot(), 'hooks', 'session-start.mjs');
     const run = () => spawnSync(process.execPath, [hook, '--text'], { cwd: r, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: r } }).stdout;
     const first = run();
-    expect(first).toMatch(/linked the \/epic skill, the swarm-agent agent/);
+    expect(first).toMatch(/linked the \/epic skill, the \/sub-switcher skill, the swarm-agent agent/);
     expect(first).not.toMatch(/is missing/);
     for (const d of ['.claude', '.agents']) expect(existsSync(path.join(r, d, 'skills', 'epic', 'SKILL.md')), d).toBe(true);
     expect(existsSync(path.join(r, '.claude', 'agents', 'swarm-agent.md'))).toBe(true);
+    for (const d of ['.claude', '.agents']) expect(existsSync(path.join(r, d, 'skills', 'sub-switcher', 'SKILL.md')), d).toBe(true);
     expect(run()).not.toMatch(/linked the|is missing/);
   });
 

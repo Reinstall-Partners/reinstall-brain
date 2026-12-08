@@ -9,8 +9,7 @@
 //   - a brain that keeps its own order (brain/priorities.md): its ranked goals and the top of its order.
 //   - a hub: the same for the hub's own brain, plus its projects and goals in rank order and the top
 //     of the task order.
-//   - upkeep: links any skill, agent or hook this version added since the folder was wired (and says so), and
-//     notices for wiring it could not fix or an install that was pulled but not rebuilt.
+//   - upkeep: updates the installed Brain checkout, then links skills, agents and hooks added since wiring.
 //   - plan usage: one line with the Claude account's 5-hour and weekly percent used (hooks/usage.mjs).
 //
 // Node standard library only. It never fails the session: any error becomes a one-line notice.
@@ -51,6 +50,16 @@ try {
 } catch {}
 const cwd = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
 
+if (!TEXT) {
+  try {
+    const { selfUpdate } = await import('./self-update.mjs');
+    const result = await selfUpdate(PKG);
+    if (result) notice(`🔄 reinstall-brain: ${result}.`);
+  } catch {
+    notice('⚠️ reinstall-brain could not finish its startup update. Run `reinstall-brain doctor --fetch` to check it.');
+  }
+}
+
 function cli(script, args) {
   const out = execFileSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20000, maxBuffer: 256 * 1024 * 1024 });
   return JSON.parse(out);
@@ -64,7 +73,8 @@ function git(args, dir) {
 }
 
 if (!fs.existsSync(BRAIN_CLI)) {
-  emit(`⚠️ reinstall-brain is wired here but not built at ${PKG}. Tell the user, in one line: run \`node ${path.join(PKG, 'setup.mjs')}\`.`);
+  notice(`⚠️ reinstall-brain is wired here but not built at ${PKG}. Tell the user, in one line: run \`node ${path.join(PKG, 'setup.mjs')}\`.`);
+  emit(notices.join('\n\n'));
   process.exit(0);
 }
 
@@ -76,7 +86,7 @@ const where = guard('where', () => {
   }
 });
 if (!where) {
-  emit('');
+  emit(notices.join('\n\n'));
   process.exit(0);
 }
 const root = where.root;
@@ -85,15 +95,13 @@ const isHub = /^hub:\s*true\s*$/m.test(yaml) || /^(?:spokes|connects):\s*\n\s+-/
 
 // ---- upkeep ----
 await (async () => { try { await (async () => {
-  // Built from the source on disk, level with GitHub, and the only reinstall-brain on PATH
-  // (scripts/freshness.mjs). The upstream is fetched in the background at most once a day.
+  // Check the build and PATH after the update, including when context is requested with --text.
   const f = await import(new URL('../scripts/freshness.mjs', import.meta.url));
-  f.fetchUpstream();
   const lines = f.staleLines();
   if (lines.length) notice(`🔄 ${lines.join(' ')} Tell the user in one line, and offer to run it.`);
 })(); } catch (e) { notice(`⚠️ reinstall-brain session-start (freshness) failed: ${String((e && e.message) || e).split('\n')[0]}`); } })();
 guard('wiring', () => {
-  const want = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', ...(isHub ? ['hub'] : [])];
+  const want = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'sub-switcher', ...(isHub ? ['hub'] : [])];
   const agents = (() => { try { return fs.readdirSync(path.join(PKG, 'agents')).filter((n) => n.endsWith('.md')); } catch { return []; } })();
   // The plan-usage reminder hook, in a folder whose own settings.json carries our session hook (a folder
   // wired before the reminder existed); a session hook wired some other way is left as it is.

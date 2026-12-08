@@ -105,9 +105,11 @@ for an overdue item shows once a day, so a second run leaves it out.)
 
 It needs Node 22.13 or newer and git. The install is the first two lines above, once per machine:
 `setup.mjs` builds the CLI, puts `reinstall-brain` and `reinstall-hub` on the PATH, and points
-`~/.reinstall-brain` at the clone. `reinstall-brain update` pulls and rebuilds later. The session hook
-says when the copy is stale (a pull that wasn't rebuilt, commits on GitHub not yet pulled, checked once
-a day, or a second `reinstall-brain` on the PATH); `reinstall-brain doctor --fetch` checks now.
+`~/.reinstall-brain` at the clone. On startup, the Brain hook for Claude Code and Codex fetches
+`origin/main`, fast-forwards a clean local `main`, and rebuilds the CLI when its inputs change.
+It uses the local checkout if GitHub is unreachable and leaves local work in place. Set
+`REINSTALL_BRAIN_NO_AUTO_UPDATE=1` in the agent's environment to skip the automatic update.
+`reinstall-brain update` updates by hand, and `reinstall-brain doctor --fetch` checks freshness now.
 
 **With an agent (easiest).** Make a hub and let the agent do the rest:
 
