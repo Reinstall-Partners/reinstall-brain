@@ -52,8 +52,8 @@ type indexes, at any depth, under any file name.
 - **members**: plans and loose tasks, one line of state each;
 - **slices**: the ordered units of work. Each names what it covers (a plan and phase, part of a
   phase, or items), its size, what it depends on, the files or modules it owns when that matters for
-  running slices side by side, its state (open, running, done, parked, dropped) and the brain task
-  that carries its place in the order;
+  running slices side by side, its state (the cell starts with `done`, `running`, `open`, `blocked`, `waiting:<who>`, `parked` or
+  `dropped`, then the detail) and the brain task that carries its place in the order;
 - **tracks**: lines of slices that can run side by side, ordered inside;
 - **the owner's queue**: decisions and approvals only they can give, batched;
 - **parked**: slices waiting on a conversation or an outside party, with who;
@@ -103,7 +103,8 @@ Never trust the epic's own states. Every `/epic <ref>`:
 4. Rewrites **Where it stands**, and reports in the chat: per track, what is done, running, ready and
    waiting; the owner's queue first when it holds anything; the drift found, each with the line it
    sits on (`/plan`, **Pointing at a line**). State changes it found are written straight away;
-   changes of order or scope are proposed, then made as **Change**.
+   changes of order or scope are proposed, then made as **Change**. `reinstall-brain meter epic:<ref>`
+   (live in a terminal until Ctrl-C) is the quick view of progress and time left.
 
 ## Change
 
@@ -155,6 +156,11 @@ in a fresh session; the slice is running until the swarm's run ends.
 
 ## Rules
 
+- **State cells lead with the word.** Wherever this skill writes or updates a slice's State, the cell
+  starts with `done`, `running`, `open`, `blocked`, `waiting:<who>`, `parked` or `dropped`, and the
+  detail follows after a dash or colon (`done 2026-12-09 — reviewed; widgets service a1b2c3d`). A slice
+  partly done leads with `running` and says which parts are done. Every slice has a Size: S (under
+  about half an hour of agent work), M (about an hour), L (a few hours or several units).
 - **No slice is a waiting period.** Ship when it is proven; never wait for measurements. That binds
   every epic, as it binds every plan: a slice ends when its work is proven and shipped, and the next
   one starts. Monitoring runs itself and reports.

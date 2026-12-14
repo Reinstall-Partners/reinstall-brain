@@ -276,7 +276,9 @@ under the plan's title in G3 and add it with `/epic <ref> add <plan>`.
    - `## Context` — background, motivation, current state
    - `## Open questions` — every question the owner must answer before building, in the
      **Batches** format (leave it out when there are none)
-   - `## Build Order` — phased breakdown with `- [ ]` checkboxes for each item
+   - `## Build Order` — phased breakdown with `- [ ]` checkboxes for each item. Every phase has a
+     `**Size:** S|M|L` line directly under its heading: S under about half an hour of agent work,
+     M about an hour, L a few hours or several units
    - `## Out of Scope`
    - `## Verification` — the check per phase (**Checks**), and each proof script made for this
      plan alone, with what happens to it when the plan closes (deleted or promoted)
@@ -586,6 +588,8 @@ While working on a plan, follow these rules:
 - **Preserve, don't delete.** Completed items are marked `- [x]` with a progress note; they are never removed. The plan file doubles as an execution log.
 - **Preserve structure.** Keep the plan's top-level sections (`Source`, `Context`, `Build Order`, `Out of scope`, `Verification`) and phase ordering intact.
 - **Status at the phase level.** When a whole phase is done, add a `**Status:** done — <short note>` line at the top of that phase section.
+- **State words.** Any State or Status cell you write or update (a phase's `**Status:**` line, a unit table's State column, a slice row) starts with one of `done`, `running`, `open`, `blocked`, `waiting:<who>`, `parked`, `dropped`; detail follows after a dash or colon (`done 2026-12-09 — reviewed; widgets service a1b2c3d`). A row partly done leads with `running` and says which parts are done. A unit table's example row: `| U1 | Parse the widgets file | M | none | running — parser done, tests open |`.
+- **Where things stand.** `reinstall-brain meter plan:<ref>` (live in a terminal until Ctrl-C) is the quick view of progress and time left.
 - **Context is sacred.** Don't rewrite the `Source`, `Context`, or `Verification` sections unless the user explicitly asks.
 - **Progress notes on items.** When completing an item, append ` — done: <1-line note>` on the same line. Example: `- [x] **Add TipTap deps** — done: installed @tiptap/react + 6 extensions`
 - **New items.** If work surfaces that wasn't in the plan, add it to the end of the relevant phase or as a new trailing phase. Don't insert into completed phases.
@@ -593,6 +597,7 @@ While working on a plan, follow these rules:
 ### Behavioral rules
 
 - **Confirm the approach once, before the batch.** Resume's R3 is that confirmation, together with the batch's open questions. After it, work runs as a batch (see **Batches**): no further stops, calls flagged in the review block.
+- **Claim what you build.** When you start a phase or unit, run `reinstall-brain claim plan:<ref> <id>` once (`reinstall-brain claim plan:085 Ph8`); when it finishes, update its State as usual and run `reinstall-brain claim plan:<ref> <id> --state done` (or `running`, `blocked`, `waiting:<who>`, `parked`). A Stop hook asks for the word if the State did not move. That is the whole reporting burden.
 - **Never ask what to work on next.** Under **Autopilot**, the next item comes from `## Work ahead` and the build order; a wait is filled with the top runnable item; a turn ends with status. Keep `## Work ahead` current in every plan commit.
 - **Update the plan file before every commit.** Before staging and committing, update the plan file to reflect current progress:
   1. Mark completed items `- [x]` with progress notes.

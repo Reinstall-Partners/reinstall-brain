@@ -154,7 +154,7 @@ Same top-level sections as the default (`Source`, `Context`, `Build Order`, `Out
    and do not rebase a feature branch on a schedule: once, at ship time, in its worktree), the
    quick check for building and the full
    check for shipping, the ship command, and what to do when the plan turns out to be wrong.
-6. **Build Order, by slice.** Each slice has: a `**Status:** open · **Waits on:** …` line; an
+6. **Build Order, by slice.** Each slice has: a `**Status:** open · **Waits on:** …` line (the Status starts with a state word: `done`, `running`, `open`, `blocked`, `waiting:<who>`, `parked`, `dropped`; a partly done slice leads with `running` and says which parts are done) and a `**Size:** S|M|L` line under the slice heading (S under about half an hour of agent work, M about an hour, L a few hours or several units); an
    **In plain terms** paragraph (what it does and why, for a non-engineer); for the NEXT slice,
    its checkable items, and for later slices one line (what it delivers, what the owner will see,
    rough size) until they are next; and an **Exit** line. Once the slices are published (see

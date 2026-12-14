@@ -67,7 +67,7 @@ Usage: `carry` (uses the currently bound plan, or asks which plan)
 
 Quick status check of the currently bound plan (or the most recent active plan if no plan is bound this session).
 
-Usage: `status`
+Usage: `status`. `reinstall-brain meter plan:<ref>` (live in a terminal until Ctrl-C) is the quick view of progress and time left.
 
 ### Procedure
 

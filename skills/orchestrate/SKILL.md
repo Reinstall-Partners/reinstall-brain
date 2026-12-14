@@ -115,6 +115,8 @@ This skill's own rules:
   ChatGPT"), a piece goes to a **headless worker** on that account instead: down the owner's priority ladder
   (`reinstall-brain sub next`), the ChatGPT column for a ChatGPT account, never Fable. How, and what to record: `/swarm`'s **Model tiers**, **Other
   accounts**. Name the account in the dispatch line (`→ sonnet · medium on claude/work`).
+- **Start every Agent call's `description` with the item id it works on:** the epic slice (`S128`), or
+  the plan and unit or phase (`P085 U7`, `P085 Ph8`), so time can be matched to work.
 - **Pass `effort` on every Agent call,** chosen for the task. This skill asks for it explicitly, which
   is what the Agent tool needs before it takes a per-call effort.
 - **Use `general-purpose`,** or `Explore` for a read-only sweep; the `swarm-*` agent types belong to
@@ -163,6 +165,14 @@ they run, talk with the owner or check what has come back; never poll.
 **Hand over to `/swarm`** when the work outgrows a session: a handful of units the orchestrator runs
 itself, but a plan with more than about six independent units is suggested for `/swarm` in a fresh
 session.
+
+## Claims
+
+When work on an item starts, run `reinstall-brain claim <plan|epic>:<ref> <id>` once
+(`reinstall-brain claim epic:001 S128`, `reinstall-brain claim plan:085 U16`). When it finishes, update
+its State cell as usual and run `reinstall-brain claim <ref> <id> --state done` (other words: `running`,
+`blocked`, `waiting:<who>`, `parked`). A Stop hook asks for the word if the State did not move. That is
+the whole reporting burden: agents do nothing more, and briefs need not mention it.
 
 ## Check before relaying
 

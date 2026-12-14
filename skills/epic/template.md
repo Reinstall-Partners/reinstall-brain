@@ -27,21 +27,23 @@ One line of state each. The plan is the source of truth for how; this line only 
 A track is a line of slices that can run beside the other tracks. Inside a track, order is top to
 bottom. Slice ids (S1, S2, …) are given once and never reused or renumbered.
 
-States: open, running, done, parked, dropped. Size: S (an hour or two), M (a session), L (more than
-a session: a plan of its own, or `/swarm`).
+State cells start with one word: `done`, `running`, `open`, `blocked`, `waiting:<who>`, `parked` or
+`dropped`; detail follows after a dash or colon. A slice partly done leads with `running` and says
+which parts are done. Size: S (under about half an hour of agent work), M (about an hour), L (a few
+hours or several units: a plan of its own, or `/swarm`).
 
 ### Track A: <name>
 
 | Slice | Covers | Size | Depends on | Owns | State | Task |
 |---|---|---|---|---|---|---|
-| S1 | Plan 080 Phase 4, the review fixes | M | none | `infra/export/` | done | c5lm |
+| S1 | Plan 080 Phase 4, the review fixes | M | none | `infra/export/` | done 2026-12-09 — reviewed; widgets service a1b2c3d | c5lm |
 | S2 | Plan 080 Phase 5, items 1-3 only | M | S1 | `infra/export/`, bucket config | open | 7xmi |
 
 ### Track B: <name>
 
 | Slice | Covers | Size | Depends on | Owns | State | Task |
 |---|---|---|---|---|---|---|
-| S4 | Plan 078 Phase 7 | S | none | `scripts/neon-*` | running | fv4a |
+| S4 | Plan 078 Phase 7 | S | none | `scripts/neon-*` | running — items 1-2 done | fv4a |
 | S5 | Scoring rebuild: write its plan | M | S4 | `brain/plans/` | open | <new task id> |
 
 <!-- Covers: name the plan and phase, or the items, or "part of Phase N: <which part>". Never copy the
