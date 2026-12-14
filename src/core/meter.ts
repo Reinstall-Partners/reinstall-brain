@@ -1099,12 +1099,13 @@ function itemName(n: MeterNode, root: MeterNode): string {
 
 /**
  * Find the item a claim names: `S12` in an epic; `8` (a phase), `U4` or `8/U4` in a plan; ids compared without
- * case, a `Phase 8` or `P8` read as phase 8. Returns the node and the name to record (`8/U4` when a unit id
+ * case, a `Phase 8`, `Ph8` or `P8` read as phase 8. Returns the node and the name to record (`8/U4` when a unit id
  * repeats across phases), or an error that lists what the file holds.
  */
 export function findItem(root: MeterNode, kind: 'epic' | 'plan', text: string): { node: MeterNode; item: string } | { error: string } {
   const all = claimable(root, kind);
-  const want = text.trim().replace(/^phase\s*/i, '').replace(/^P(?=\d)/i, '');
+  // `Phase 8`, `Ph8`, `P8` and `8` all name phase 8 (skills write `P085 Ph8`).
+  const want = text.trim().replace(/^(?:phase\s*|ph|p)(?=\d)/i, '');
   const lower = want.toLowerCase();
   let hits: MeterNode[];
   const slash = /^(.+?)[/.](.+)$/.exec(want);
@@ -1157,6 +1158,14 @@ export function itemMark(n: MeterNode): string {
   };
   add(n);
   return createHash('sha1').update(parts.join('\n')).digest('hex').slice(0, 12);
+}
+
+/**
+ * An item's expected session hours, whole (not only what is left): its agent hours over the parallel width, times
+ * the session overhead. The Stop hook waits at least this long after a `running` answer before it asks again.
+ */
+export function expectedSessionHours(n: MeterNode, h: Pick<MeterHours, 'width' | 'session_overhead'>): number {
+  return (n.figures.agent_hours_total / (h.width || 1)) * h.session_overhead;
 }
 
 /** Read a file and fingerprint one item (no claims applied). Null when the file or the item is gone. */

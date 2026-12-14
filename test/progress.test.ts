@@ -2,15 +2,15 @@
 // (`reinstall-brain claim`), the items they name, what `meter` makes of them, and the hooks fed sample
 // Claude Code hook input on stdin.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, appendFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { initBrain } from '../src/core/ops.js';
 import { openBrain } from '../src/core/brain.js';
-import { meter, meterFile, findItem } from '../src/core/meter.js';
+import { meter, meterFile, findItem, markOf } from '../src/core/meter.js';
 import { renderMeter } from '../src/core/meter-render.js';
-import { activity, appendEvent, elapsedText, liveItems, progressLog, readEvents, readStateWord, sessionId } from '../src/core/progress.js';
+import { activity, appendEvent, askDue, elapsedText, liveItems, progressLog, readEvents, readStateWord, sessionId, type Claim } from '../src/core/progress.js';
 import { claimCommand } from '../src/cli/live.js';
 import { packageRoot } from '../src/core/wire.js';
 
@@ -102,6 +102,9 @@ describe('claim', () => {
     const p = meterFile(path.join(root, 'brain', 'plans', '001_2026-01-01_widgets.md'), 'plan', { root });
     expect(findItem(p.root, 'plan', '2')).toMatchObject({ item: '2' });
     expect(findItem(p.root, 'plan', 'Phase 2')).toMatchObject({ item: '2' });
+    // Skills write phases as `Ph8` (`P085 Ph8`, `claim plan:085 Ph8`).
+    for (const t of ['Ph2', 'ph2', 'P2', 'phase2', '2']) expect(findItem(p.root, 'plan', t), t).toMatchObject({ item: '2' });
+    expect(findItem(p.root, 'plan', 'Ph3/U2')).toMatchObject({ item: 'U2' });
     expect(findItem(p.root, 'plan', 'U2')).toMatchObject({ item: 'U2' });
     expect(findItem(p.root, 'plan', 'u1')).toMatchObject({ error: expect.stringMatching(/U1 names 2 items: 3\/U1, 4\/U1/i) });
     expect(findItem(p.root, 'plan', '4/U1')).toMatchObject({ item: '4/U1' });
@@ -123,6 +126,8 @@ describe('claim', () => {
       expect.stringMatching(/^epic:001 S2 · claimed 0m ago$/), expect.stringMatching(/^plan:001 U2 · claimed 0m ago$/),
     ]);
     expect(() => claimCommand(b, ['plan:001', 'U2'], { clear: false, state: 'maybe' })).toThrow(/not a state word/);
+    // A word for an item this session has not claimed would change nothing: refused, with the way to claim it.
+    expect(() => claimCommand(b, ['plan:001', 'Ph4'], { clear: false, state: 'running' })).toThrow(/no claim on plan:001 4 in this session \(sess-acme-1\); claim it first with `reinstall-brain claim plan:001 4`/);
     expect(claimCommand(b, ['plan:001', 'U2'], { clear: false, state: 'waiting:sam' }).lines).toEqual(['plan:001 U2: waiting:sam (recorded)']);
     expect(claimCommand(b, ['epic:001', 'S2'], { clear: false, state: 'done' }).lines).toEqual(['epic:001 S2: done, claim cleared']);
     expect(claimCommand(b, [], { clear: false }).lines).toEqual([expect.stringMatching(/^plan:001 U2 · claimed 0m ago · last word waiting:sam$/)]);
@@ -211,8 +216,93 @@ describe('the progress hooks (sample Claude Code input on stdin)', () => {
     writeFileSync(epic, readFileSync(epic, 'utf8').replace('| S2 | docs | M | S1 | open |', '| S2 | docs | M | S1 | running: outline |'));
     expect(run({ hook_event_name: 'Stop', session_id: 'sess-acme-1', stop_hook_active: false }).out).toBe('');
     expect(readEvents(log()).at(-1)!.ev).toBe('moved');
+    // The session ends: its claims are cleared.
+    expect(run({ hook_event_name: 'SessionEnd', session_id: 'sess-acme-1', reason: 'prompt_input_exit' })).toEqual({ code: 0, out: '' });
+    expect(readEvents(log()).at(-1)).toMatchObject({ ev: 'clear', session: 'sess-acme-1' });
+    expect(activity(readEvents(log())).claims).toEqual([]);
     // Bad input is silence.
     const bad = spawnSync(process.execPath, [hook], { input: 'not json', encoding: 'utf8' });
     expect([bad.status, bad.stdout]).toEqual([0, '']);
+  });
+
+  // One claim, written as `claim` writes it but backdated, and its answers.
+  const PLANF = () => path.join(root, 'brain', 'plans', '001_2026-01-01_widgets.md');
+  const EPICF = () => path.join(root, 'brain', 'epics', '001_2026-01-02_launch.md');
+  const claimAt = (kind: 'plan' | 'epic', item: string, min: number) => {
+    const file = kind === 'plan' ? PLANF() : EPICF();
+    appendEvent([log()], { t: ago(min), ev: 'claim', session: 's9', ref: `${kind}:001`, file, kind, root, item, mark: markOf(file, kind, root, item)! });
+  };
+  const wordAt = (kind: 'plan' | 'epic', item: string, word: string, min: number) => {
+    const file = kind === 'plan' ? PLANF() : EPICF();
+    appendEvent([log()], { t: ago(min), ev: 'state', session: 's9', ref: `${kind}:001`, file, kind, root, item, word, mark: markOf(file, kind, root, item)! });
+  };
+  const stop = () => run({ hook_event_name: 'Stop', session_id: 's9', stop_hook_active: false });
+  const asks = (out: string) => (out ? (JSON.parse(out).reason as string).split('\n').filter((l) => / has not moved /.test(l)).map((l) => l.replace(/^reinstall-brain: /, '').split(' has not')[0]) : []);
+
+  it.skipIf(!built)('Stop: blocked, waiting and parked are not asked about again until the item moves; then 5 minutes', () => {
+    claimAt('epic', 'S2', 120);
+    wordAt('epic', 'S2', 'blocked', 100);
+    claimAt('plan', '2', 120);
+    wordAt('plan', '2', 'waiting:sam', 100);
+    claimAt('plan', '3/U1', 120);
+    wordAt('plan', '3/U1', 'parked', 100);
+    expect(stop()).toEqual({ code: 0, out: '' });
+    // S2 moves in its file: a new baseline, no ask yet.
+    writeFileSync(EPICF(), readFileSync(EPICF(), 'utf8').replace('| S2 | docs | M | S1 | open |', '| S2 | docs | M | S1 | blocked: on S1 |'));
+    expect(stop().out).toBe('');
+    expect(readEvents(log()).at(-1)).toMatchObject({ ev: 'moved', item: 'S2' });
+    // Five minutes after the move with no further change, the old word no longer holds: it asks about S2 only.
+    writeFileSync(log(), readFileSync(log(), 'utf8').replace(/"t":"[^"]+","ev":"moved"/, `"t":"${ago(6)}","ev":"moved"`));
+    expect(asks(stop().out)).toEqual(['epic:001 S2']);
+  });
+
+  it.skipIf(!built)('Stop: after running, asks again only after max(45 minutes, the item\'s expected session hours)', () => {
+    appendFileSync(path.join(root, 'brain', 'brain.yaml'), '\nsettings:\n  meter:\n    hours: { S: 0.1, M: 2, L: 3 }\n    session_overhead: 1\n');
+    claimAt('epic', 'S2', 300); // M: 2 expected session hours
+    claimAt('plan', '4/U1', 300); // S: 0.1 hours, so 45 minutes
+    wordAt('epic', 'S2', 'running', 30);
+    wordAt('plan', '4/U1', 'running', 30);
+    expect(stop().out).toBe('');
+    const shift = (min: number) => writeFileSync(log(), readFileSync(log(), 'utf8').replace(/"t":"[^"]+","ev":"state"/g, `"t":"${ago(min)}","ev":"state"`));
+    shift(50);
+    expect(asks(stop().out)).toEqual(['plan:001 4/U1']);
+    shift(125);
+    expect(asks(stop().out)).toEqual(['epic:001 S2', 'plan:001 4/U1']);
+  });
+
+  it.skipIf(!built)('Stop: an item its file marks done or dropped gets a clear, not an ask; a fresh claim waits 5 minutes', () => {
+    claimAt('epic', 'S1', 60);
+    claimAt('epic', 'S2', 60);
+    claimAt('plan', '4/U1', 2);
+    writeFileSync(EPICF(), readFileSync(EPICF(), 'utf8').replace('| S1 | Plan 001 Phase 3 | L | none | open |', '| S1 | Plan 001 Phase 3 | L | none | done |').replace('| S2 | docs | M | S1 | open |', '| S2 | docs | M | S1 | dropped |'));
+    expect(stop()).toEqual({ code: 0, out: '' });
+    expect(readEvents(log()).filter((e) => e.ev === 'clear').map((e) => e.item)).toEqual(['S1', 'S2']);
+    expect(activity(readEvents(log())).claims.map((c) => c.item)).toEqual(['4/U1']);
+  });
+
+  it.skipIf(!built)('Stop: `meter.stop_ask: off` turns the ask off; subagents are still recorded', () => {
+    appendFileSync(path.join(root, 'brain', 'brain.yaml'), '\nsettings:\n  meter:\n    stop_ask: off\n');
+    claimAt('epic', 'S2', 60);
+    expect(stop().out).toBe('');
+    run({ hook_event_name: 'SubagentStart', session_id: 's9', agent_id: 'g7' });
+    expect(readEvents(log()).at(-1)).toMatchObject({ ev: 'agent_start', agent: 'g7' });
+  });
+});
+
+describe('askDue', () => {
+  const c = (over: Partial<Claim>): Claim => ({ session: 's', ref: 'plan:001', file: '/f', kind: 'plan', root: '/', item: '2', since: ago(600), mark: 'm', mark_at: ago(10), word: null, word_at: null, ...over });
+  it('follows the rule for each answer', () => {
+    const now = Date.now();
+    expect(askDue(c({ mark_at: ago(4) }), now)).toBe(false);
+    expect(askDue(c({ mark_at: ago(6) }), now)).toBe(true);
+    for (const w of ['blocked', 'parked', 'waiting:sam']) {
+      const t = ago(600);
+      expect(askDue(c({ word: w, word_at: t, mark_at: t }), now), w).toBe(false);
+      expect(askDue(c({ word: w, word_at: t, mark_at: ago(6) }), now), `${w} then moved`).toBe(true);
+    }
+    expect(askDue(c({ word: 'running', word_at: ago(44), mark_at: ago(44) }), now)).toBe(false);
+    expect(askDue(c({ word: 'running', word_at: ago(46), mark_at: ago(46) }), now)).toBe(true);
+    expect(askDue(c({ word: 'running', word_at: ago(90), mark_at: ago(90) }), now, 2)).toBe(false);
+    expect(askDue(c({ word: 'running', word_at: ago(121), mark_at: ago(121) }), now, 2)).toBe(true);
   });
 });

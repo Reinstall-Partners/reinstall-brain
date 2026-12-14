@@ -90,8 +90,8 @@ describe('wiring', () => {
     expect(settings.hooks.PreToolUse[0].matcher).toBe('Agent|Task');
     expect(settings.hooks.PreToolUse[0].hooks[0].command).toMatch(/reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/);
     expect(settings.hooks.PreToolUse[0].hooks[0].timeout).toBe(5);
-    // The live-progress hooks: one script on three events, no matcher, a short timeout.
-    for (const ev of ['SubagentStart', 'SubagentStop', 'Stop']) {
+    // The live-progress hooks: one script on four events, no matcher, a short timeout.
+    for (const ev of ['SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd']) {
       expect(settings.hooks[ev], ev).toHaveLength(1);
       expect(settings.hooks[ev][0].matcher, ev).toBeUndefined();
       expect(settings.hooks[ev][0].hooks[0].command, ev).toMatch(/reinstall-brain[\\/]+hooks[\\/]+progress\.mjs/);
@@ -107,9 +107,14 @@ describe('wiring', () => {
     expect(second.filter((l) => l.kind !== 'ok')).toEqual([]);
     // One hook, not two.
     const again = JSON.parse(readFileSync(path.join(r, '.claude', 'settings.json'), 'utf8'));
-    expect(JSON.stringify(again).match(/session-start\.mjs/g)!.length).toBe(1);
-    expect(JSON.stringify(again).match(/usage-reminder\.mjs/g)!.length).toBe(1);
-    expect(JSON.stringify(again).match(/progress\.mjs/g)!.length).toBe(3);
+    expect(JSON.stringify(again).match(/session-start\.mjs/g)!.length).toBe(2);
+    expect(JSON.stringify(again).match(/usage-reminder\.mjs/g)!.length).toBe(2);
+    // Each script name appears twice in its command (the guard and the run).
+    expect(JSON.stringify(again).match(/progress\.mjs/g)!.length).toBe(8);
+    // Every command runs its script only when it is there: a teammate without reinstall-brain gets silence.
+    for (const groups of Object.values<any[]>(again.hooks)) {
+      for (const g of groups) for (const h of g.hooks) expect(h.command).toMatch(/^if \[ -f ("[^"]+"|\S+) \]; then node \1; fi$/);
+    }
   });
 
   it('keeps the owner\'s own PreToolUse hooks beside the reminder, and the session hook adds the reminder to a folder wired before it', () => {
@@ -131,10 +136,31 @@ describe('wiring', () => {
     const out = spawnSync(process.execPath, [hook, '--text'], { cwd: r, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: r } }).stdout;
     expect(out).toMatch(/linked the plan-usage reminder hook, the progress hooks/);
     s = JSON.parse(readFileSync(sp, 'utf8'));
-    expect(JSON.stringify(s.hooks.PreToolUse).match(/usage-reminder\.mjs/g)!.length).toBe(1);
+    expect(JSON.stringify(s.hooks.PreToolUse).match(/usage-reminder\.mjs/g)!.length).toBe(2);
     expect(JSON.stringify(s.hooks.Stop)).toMatch(/progress\.mjs/);
     unwire(r);
     expect(JSON.parse(readFileSync(sp, 'utf8'))).toEqual({ hooks: { PreToolUse: [own] } });
+  });
+
+  it('replaces the plain `node <script>` commands an older version wrote with the guarded form, never duplicating them', () => {
+    const r = repo('sprockets');
+    initBrain(r, 'sprockets');
+    mkdirSync(path.join(r, '.claude'), { recursive: true });
+    const plain = (script: string) => ({ hooks: [{ type: 'command', command: `node ~/.reinstall-brain/hooks/${script}` }] });
+    const own = { hooks: [{ type: 'command', command: 'echo own' }] };
+    const sp = path.join(r, '.claude', 'settings.json');
+    writeFileSync(sp, JSON.stringify({ hooks: { SessionStart: [plain('session-start.mjs')], Stop: [own, plain('progress.mjs')], SubagentStart: [plain('progress.mjs')] } }));
+    wire(r, 'brain');
+    const s = JSON.parse(readFileSync(sp, 'utf8'));
+    expect(s.hooks.SessionStart).toHaveLength(1);
+    expect(s.hooks.SessionStart[0].hooks).toHaveLength(1);
+    expect(s.hooks.SessionStart[0].hooks[0].command).toMatch(/^if \[ -f \S+session-start\.mjs\S* \]; then node \S+session-start\.mjs\S*; fi$/);
+    expect(s.hooks.Stop).toHaveLength(2);
+    expect(s.hooks.Stop[0]).toEqual(own);
+    expect(s.hooks.Stop[1].hooks[0].command).toMatch(/^if \[ -f .+progress\.mjs"? \]; then node .+progress\.mjs"?; fi$/);
+    expect(s.hooks.SubagentStart).toHaveLength(1);
+    expect(s.hooks.SessionEnd[0].hooks[0].command).toMatch(/progress\.mjs/);
+    expect(wire(r, 'brain').filter((l) => l.kind !== 'ok')).toEqual([]);
   });
 
   it('unwire removes only what wire added, and keeps brain/ and the owner\'s own lines', () => {

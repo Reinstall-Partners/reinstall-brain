@@ -114,7 +114,12 @@ guard('wiring', () => {
       if (!/reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/.test(s)) out.push('the plan-usage reminder hook');
       const cfg = JSON.parse(s);
       const has = (ev) => JSON.stringify(cfg?.hooks?.[ev] ?? []).match(/reinstall-brain[\\/]+hooks[\\/]+progress\.mjs/);
-      if (!['SubagentStart', 'SubagentStop', 'Stop'].every(has)) out.push('the progress hooks');
+      if (!['SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd'].every(has)) out.push('the progress hooks');
+      // A command from before they ran their script only when it is there (`if [ -f ... ]`): a teammate without
+      // reinstall-brain would get a hook error from the committed settings.json.
+      const ours = Object.values(cfg?.hooks ?? {}).flat().flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : []))
+        .map((h) => (typeof h?.command === 'string' ? h.command : '')).filter((c) => /reinstall-brain[\\/]+hooks[\\/]+(session-start|usage-reminder|progress)\.mjs/.test(c));
+      if (ours.some((c) => !c.startsWith('if [ -f '))) out.push('the fail-silent hook commands');
       return out;
     } catch {
       return [];

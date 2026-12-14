@@ -440,11 +440,16 @@ Tools set up the folders that use a brain or a hub so an agent can work in them 
   hook;
 - a `PreToolUse` hook on subagent spawns (`Agent`) in `.claude/settings.json`, the plan-usage reminder
   (below);
-- the live-progress hooks in `.claude/settings.json`: `SubagentStart`, `SubagentStop` and `Stop`, all running
-  `hooks/progress.mjs` (Live progress, below);
+- the live-progress hooks in `.claude/settings.json`: `SubagentStart`, `SubagentStop`, `Stop` and
+  `SessionEnd`, all running `hooks/progress.mjs` (Live progress, below);
 - a managed block in `CLAUDE.md` and `AGENTS.md` pointing at the guide, the skill and `reinstall-brain context`.
 
-The links are git-ignored, since they hold one machine's paths; everything else is committed.
+The links are git-ignored, since they hold one machine's paths; everything else is committed. Since
+`.claude/settings.json` is committed, every hook command runs its script only when it is there:
+`if [ -f ~/.reinstall-brain/hooks/<script> ]; then node ~/.reinstall-brain/hooks/<script>; fi`. A teammate
+without the tool installed gets exit 0 and no output, not a hook error. Claude Code runs hook commands in
+`/bin/sh` (Git Bash on Windows), where this form works. Wiring replaces a plain `node <script>` command an
+older version wrote with this form, in place.
 `reinstall-brain unwire` removes all of it and leaves `brain/` alone. A folder wired before a newer
 version added a skill, an agent, the reminder hook or the progress hooks gets them at its next session start.
 
@@ -459,19 +464,31 @@ and slice states). What sessions are doing right now comes from claims and hooks
   resolved as `meter` resolves it, a hub's `<spoke>/` prefix included; an unknown item is refused with the
   file's items. A session may hold several claims. `claim` alone lists them; `claim --clear [<ref>] [<id>]`
   ends one or all; `claim <ref> <id> --state <word>` records one state word (`done`, `running`, `blocked`,
-  `waiting:<who>`, `parked`), and `done` ends the claim. A claim never edits the plan or epic: the agent
+  `waiting:<who>`, `parked`) for an item this session has claimed, and `done` ends the claim; a word for an
+  item the session has not claimed is refused with the `claim` command to run first. A phase may be named
+  `8`, `Phase 8`, `Ph8` or `P8`. A claim never edits the plan or epic: the agent
   keeps writing State cells and ticks as it always does.
 - The **session** is Claude Code's session id: `session_id` in hook input, `CLAUDE_CODE_SESSION_ID` in the
   agent's shell (subagents share their parent's). Codex's `CODEX_THREAD_ID` is used when it is set;
   `REINSTALL_BRAIN_SESSION` overrides all of them; with none, every plain terminal of the user is one
   session, `terminal`.
 - The **hooks** (`hooks/progress.mjs`) act only for a session that holds a claim, and write nothing
-  otherwise. `SubagentStart` and `SubagentStop` record each subagent and its duration. `Stop` compares each
-  claimed item's lines (its state, State text, checklist and what is inside it) with the baseline taken at
-  the claim, the last answer or the last change it saw; when they have not moved for 5 minutes or more it
-  blocks once, asking for one state word per item with the `claim --state` command. It never asks while
-  the input's `stop_hook_active` is set, so it cannot loop. A change it sees becomes the new baseline. Every
-  hook exits 0 and is silent on any error.
+  otherwise. `SubagentStart` and `SubagentStop` record each subagent and its duration. `Stop` looks at each
+  claimed item's lines (its state, State text, checklist and what is inside it):
+  - its file marks it done or dropped: the hook writes a `clear` for it (the claim is over) and does not ask;
+  - they changed since the baseline (taken at the claim, the last answer or the last change it saw): the
+    change becomes the new baseline (`moved`), no ask;
+  - they did not change: it asks, in one block with one line per item, for one state word with the
+    `claim --state` command, when the wait for the last answer has passed. A fresh claim (no answer yet)
+    waits 5 minutes. After `running` it waits max(45 minutes, the item's expected session hours: its agent
+    hours over `meter.width`, times `meter.session_overhead`). After `blocked`, `waiting:<who>` or `parked`
+    it does not ask again until the item moves in its file; once it has moved, a still item is asked
+    about after 5 minutes.
+
+  It never asks while the input's `stop_hook_active` is set, so it cannot loop. The brain setting
+  `meter.stop_ask: off` turns the ask off; claims, `clear`s for finished items, baselines and subagents
+  are still recorded. `SessionEnd` writes a `clear` for every claim the ending session holds, so a closed
+  session no longer reads as running. Every hook exits 0 and is silent on any error.
 - **Events**, one JSON object per line, appended in one write each: `claim`, `clear`, `state`, `moved`
   (fields `t`, `session`, `ref`, `file`, `kind`, `root`, `item`, `mark`, `word`) and `agent_start`,
   `agent_stop` (`agent`, `type`, `ms`). They go to the log of the brain the session runs in and to the
@@ -481,9 +498,12 @@ and slice states). What sessions are doing right now comes from claims and hooks
   when it is not running): N is the subagents running in the sessions that claim it. An open item that is
   claimed counts as running; a claimed item with nothing inside it (no checklist, no units) is done by
   the time since its claim over its hours, at most 95%. Done and total still come from the files; an item
-  its file calls done shows no claim. On a terminal `meter` stays live: it redraws when the plan or epic,
-  a plan it links, or `progress.jsonl` changes, and every 5 seconds for the times, until Ctrl-C. When
-  stdout is not a terminal (an agent's shell), with `--json`, or with `--once`, it prints once.
+  its file calls done shows no claim. On a terminal `meter` stays live on the terminal's alternate screen
+  (so the frames leave nothing in the scrollback): it redraws when the plan or epic, a plan it links, or
+  `progress.jsonl` changes, and every 5 seconds for the times, until Ctrl-C. When stdout is not a terminal
+  (an agent's shell), with `--json`, or with `--once`, it prints once. The old `--watch` flag still names
+  the live view on a terminal; when stdout is not a terminal it is refused (exit 2), so an agent cannot
+  hang on it.
 
 ### Plan usage
 

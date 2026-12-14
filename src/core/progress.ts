@@ -1,7 +1,8 @@
 // Live progress: what sessions are working on right now, as events appended to `brain/.local/progress.jsonl`.
 //
 //   claim        a session works on an item of a plan or epic (`reinstall-brain claim <ref> <id>`)
-//   clear        it stopped (one item, or every claim of the session when `item` is absent)
+//   clear        it stopped (one item, or every claim of the session when `item` is absent; also written by
+//                the Stop hook for an item its file marks done or dropped, and by the SessionEnd hook)
 //   state        its one-word answer for an item (done, running, blocked, waiting:<who>, parked)
 //   moved        the Stop hook saw the item's lines change since it last looked (the new baseline)
 //   agent_start  a subagent started in a session that holds a claim (SubagentStart hook)
@@ -134,6 +135,8 @@ export interface Claim {
   mark_at: string;
   /** The last state word given, or null. */
   word: string | null;
+  /** When it was given, or null. */
+  word_at: string | null;
 }
 
 export interface SessionActivity {
@@ -158,7 +161,7 @@ export function activity(events: ProgressEvent[], now = Date.now()): SessionActi
       if (claims.has(k)) continue;
       claims.set(k, {
         session: e.session, ref: e.ref ?? '', file: e.file, kind: e.kind === 'plan' ? 'plan' : 'epic', root: e.root ?? '', item: e.item,
-        since: e.t, mark: e.mark ?? '', mark_at: e.t, word: null,
+        since: e.t, mark: e.mark ?? '', mark_at: e.t, word: null, word_at: null,
       });
     } else if (e.ev === 'clear') {
       for (const [k, c] of claims) if (c.session === e.session && (!e.item || (c.item === e.item && (!e.file || c.file === e.file)))) claims.delete(k);
@@ -166,7 +169,7 @@ export function activity(events: ProgressEvent[], now = Date.now()): SessionActi
       const c = claims.get(claimKey(e.session, e.file, e.item));
       if (c) {
         if (e.mark !== undefined) { c.mark = e.mark; c.mark_at = e.t; }
-        if (e.ev === 'state' && e.word) c.word = e.word;
+        if (e.ev === 'state' && e.word) { c.word = e.word; c.word_at = e.t; }
       }
     } else if (e.ev === 'agent_start' && e.agent) {
       if (!running.has(e.session)) running.set(e.session, new Map());
@@ -179,6 +182,27 @@ export function activity(events: ProgressEvent[], now = Date.now()): SessionActi
   for (const [s, m] of running) agents.set(s, [...m.values()].filter((t) => now - t < AGENT_STALE_MS).length);
   const open = [...claims.values()].filter((c) => now - Date.parse(last.get(c.session) ?? c.since) < CLAIM_STALE_MS);
   return { claims: open, agents, last };
+}
+
+/** A fresh claim, or an answer other than the ones below, is asked about this long after its baseline. */
+export const ASK_AFTER_MS = 5 * 60_000;
+/** After `running`, the Stop hook asks again only after this long, or the item's expected session hours if longer. */
+export const RUNNING_ASK_AFTER_MS = 45 * 60_000;
+/** Answers that mean the item cannot move now: no ask until its lines change in the file. */
+export const QUIET_WORDS = /^(blocked|parked|waiting(:.*)?)$/;
+
+/**
+ * Whether the Stop hook asks for a word about a claim whose item did not move since its baseline (`mark_at`).
+ * blocked, waiting:<who> and parked: never, until the item moves in its file after the answer. running: after
+ * max(45 minutes, the item's expected session hours). Otherwise (a fresh claim, a quiet word the file has since
+ * moved past): after 5 minutes.
+ */
+export function askDue(c: Claim, now: number, expectedHours = 0): boolean {
+  const word = c.word ?? '';
+  const movedSinceWord = !!c.word_at && Date.parse(c.mark_at) > Date.parse(c.word_at);
+  if (QUIET_WORDS.test(word) && !movedSinceWord) return false;
+  const wait = word === 'running' ? Math.max(RUNNING_ASK_AFTER_MS, expectedHours * 3600_000) : ASK_AFTER_MS;
+  return now - Date.parse(c.mark_at) >= wait;
 }
 
 /** One item's live figures for `meter`: every open claim on it, across sessions. */

@@ -43,13 +43,15 @@ Read
                                      <spoke>/epic:REF. On a terminal it stays live, redrawing as the files and
                                      brain/.local/progress.jsonl change, until Ctrl-C; it prints once when
                                      stdout is not a terminal, with --json, or with --once. Hours per size
-                                     (provisional, measured): settings meter.hours, meter.width, meter.session_overhead
+                                     (provisional, measured): settings meter.hours, meter.width, meter.session_overhead;
+                                     meter.stop_ask: off turns off the Stop hook's state-word asks
 
-Live progress (events in brain/.local/progress.jsonl; the hooks wire adds record subagents and ask for state words)
+Live progress (events in brain/.local/progress.jsonl; the hooks wire adds record subagents, ask for state words and clear a session's claims when it ends)
   claim <plan|epic>:<ref> <item id>  this session works on that item (a slice S12, a phase 8, a unit U4 or 8/U4);
                                      a session may hold several. Alone: list this session's claims
   claim <plan|epic>:<ref> <item id> --state <done|running|blocked|waiting:WHO|parked>
-                                     record one state word for the item; done also ends its claim
+                                     record one state word for an item this session claimed; done also ends
+                                     its claim; blocked, waiting and parked quiet the ask until the item moves
   claim --clear [<ref>] [<item id>]  end one claim, or every claim of this session
 
 Order (this brain's own: goals ranked and tasks pinned in brain/priorities.md, keys are bare ids;
@@ -293,10 +295,14 @@ async function main(argv: string[]): Promise<number> {
     case 'meter': {
       if (!pos[0]) throw new Error('usage: reinstall-brain meter <plan:REF|epic:REF> [--json] [--detail] [--once]');
       // Live on a terminal; once when piped (agents run it through a non-TTY Bash), with --json, or --once.
-      // --watch (hidden) forces the live view even when stdout is not a terminal.
-      const forced = a.flag('watch');
-      if (forced && json) throw new Error('--json prints once; it does not go with --watch');
-      if (forced || (!json && !a.flag('once') && process.stdout.isTTY)) return meterLive(requireBrain(), pos[0], a.flag('detail'));
+      // --watch (hidden) is an old name for the live view, and only on a terminal: piped, it would never end, so an
+      // agent that tries it is refused at once rather than left hanging.
+      if (a.flag('watch') && !process.stdout.isTTY) {
+        process.stderr.write('reinstall-brain: meter --watch needs a terminal; piped, meter prints once (drop --watch)\n');
+        return 2;
+      }
+      if (a.flag('watch') && json) throw new Error('--json prints once; it does not go with --watch');
+      if (!json && !a.flag('once') && process.stdout.isTTY) return meterLive(requireBrain(), pos[0], a.flag('detail'));
       const r = meter(requireBrain(), pos[0]);
       out(r, () => console.log(renderMeter(r, renderOptions(a.flag('detail')))));
       return 0;

@@ -65,15 +65,18 @@ export function claimCommand(scope: Brain, pos: string[], opts: ClaimOptions, no
   const logs = [own, progressLog(t.brain.dir)];
   const base = { session, ref, file: t.file, kind: t.kind, root: t.brain.root, item, mark };
 
+  const have = mine().find((c) => path.resolve(c.file) === path.resolve(t.file) && c.item === item);
+
   if (opts.state !== undefined) {
     const word = readStateWord(opts.state);
     if (!word) throw new Error(`"${opts.state}" is not a state word: done, running, blocked, waiting:<who>, parked`);
+    // A word without a claim would change nothing (the fold drops it): refuse, and say how to claim.
+    if (!have) throw new Error(`no claim on ${ref} ${item} in this session (${short(session)}); claim it first with \`reinstall-brain claim ${ref} ${item}\`, then give the word`);
     appendEvent(logs, { ev: 'state', ...base, word });
     if (word === 'done') appendEvent(logs, { ev: 'clear', session, ref, file: t.file, item });
     return { lines: [`${ref} ${item}: ${word}${word === 'done' ? ', claim cleared' : ' (recorded)'}`], json: { ref, item, word } };
   }
 
-  const have = mine().find((c) => path.resolve(c.file) === path.resolve(t.file) && c.item === item);
   if (have) {
     return { lines: [`already claimed: ${ref} ${item} (${elapsedText(Math.max(0, Math.floor((now - Date.parse(have.since)) / 60_000)))} ago)`], json: { claim: have } };
   }
@@ -90,8 +93,9 @@ function linkedFiles(n: MeterNode, root: string, out: Set<string>): void {
 /**
  * `meter <ref>` live: draw, then redraw when the plan or epic file, a plan it links, or progress.jsonl
  * changes (directories are watched, so an editor's replace-on-save counts), and every 5 seconds for elapsed
- * times; a draw that reads the same as the last is skipped. On a TTY the screen is cleared between draws;
- * otherwise each draw is printed after the last. Ctrl-C (or SIGTERM) ends it with exit 0.
+ * times; a draw that reads the same as the last is skipped. On a TTY it draws on the alternate screen
+ * (cleared between draws, left on exit, so the scrollback keeps no frames); otherwise each draw is printed after
+ * the last. Ctrl-C (or SIGTERM) ends it with exit 0.
  */
 export function meterLive(scope: Brain, ref: string, detail: boolean, opts: { tickMs?: number; debounceMs?: number } = {}): Promise<number> {
   const tty = !!process.stdout.isTTY;
@@ -149,21 +153,54 @@ export function meterLive(scope: Brain, ref: string, detail: boolean, opts: { ti
     timer = setTimeout(() => { timer = null; draw(); }, opts.debounceMs ?? 150);
   };
 
-  return new Promise((resolve) => {
-    draw();
-    const tick = setInterval(draw, opts.tickMs ?? 5000);
+  // On a terminal the view draws on the alternate screen, so its frames never fill the scrollback; it leaves
+  // that screen on Ctrl-C, SIGTERM, an error, or any exit.
+  let alt = false;
+  const leave = () => {
+    if (!alt) return;
+    alt = false;
+    try {
+      process.stdout.write('\x1b[?1049l');
+    } catch {
+      /* the terminal is gone */
+    }
+  };
+  if (tty) {
+    process.stdout.write('\x1b[?1049h');
+    alt = true;
+    process.once('exit', leave);
+  }
+
+  return new Promise((resolve, reject) => {
+    let tick: NodeJS.Timeout | null = null;
     const resize = () => { last = ''; draw(); };
-    if (tty) process.stdout.on('resize', resize);
     const stop = () => {
-      clearInterval(tick);
+      if (tick) clearInterval(tick);
       if (timer) clearTimeout(timer);
       for (const w of watchers) w.close();
       if (tty) process.stdout.off('resize', resize);
-      process.off('SIGINT', stop);
-      process.off('SIGTERM', stop);
-      resolve(0);
+      process.off('SIGINT', end);
+      process.off('SIGTERM', end);
+      process.off('exit', leave);
+      leave();
     };
-    process.on('SIGINT', stop);
-    process.on('SIGTERM', stop);
+    const end = () => { stop(); resolve(0); };
+    process.on('SIGINT', end);
+    process.on('SIGTERM', end);
+    try {
+      draw();
+      tick = setInterval(() => {
+        try {
+          draw();
+        } catch (e) {
+          stop();
+          reject(e);
+        }
+      }, opts.tickMs ?? 5000);
+      if (tty) process.stdout.on('resize', resize);
+    } catch (e) {
+      stop();
+      reject(e);
+    }
   });
 }

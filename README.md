@@ -206,7 +206,7 @@ It doesn't replace a team's issue tracker; plenty of teams use both.
 |---|---|---|
 | `brain/` | the records, the guide (`brain/README.md`), record templates | yes |
 | `CLAUDE.md`, `AGENTS.md` | a short block between `reinstall-brain` markers pointing the agent at `brain/README.md` | yes |
-| `.claude/settings.json` | a session-start hook that loads the brain's goals, open tasks, questions and decisions, with one line of plan usage; and a hook on subagent spawns that reminds the agent when that usage is near the limit ([Plan usage](docs/brain-spec.md#plan-usage)) | yes |
+| `.claude/settings.json` | a session-start hook that loads the brain's goals, open tasks, questions and decisions, with one line of plan usage; and a hook on subagent spawns that reminds the agent when that usage is near the limit ([Plan usage](docs/brain-spec.md#plan-usage)); the live-progress hooks (subagents, Stop, SessionEnd: [Live progress](docs/brain-spec.md#live-progress)). Each runs only when its script is there, so a teammate without the tool gets silence | yes |
 | `.claude/skills/` and `.agents/skills/`: `brain`, `next`, `epic`, `plan`, `orchestrate`, `swarm` (and `hub` in a hub) | links to the skills in the clone, for Claude Code and for every agent that reads the open `.agents/skills` folder | no: git-ignored (managed block in `.gitignore`) |
 | `.claude/agents/swarm-agent.md` | a link to the agent type `/swarm` dispatches (a copy on Windows) | no: git-ignored (same block) |
 | in a hub only: `brain/HUB.md`, `brain/priorities.md` | the hub's agent guide, and the owner's goal ranking | yes |
@@ -307,11 +307,14 @@ reinstall-brain meter epic:001             how far an epic (or plan:012) has com
                                            settings meter.hours to override); rb is a short name for
                                            reinstall-brain, added by setup only when no other rb is installed.
                                            On a terminal it stays live and redraws as the files change, until
-                                           Ctrl-C; piped, with --json or --once it prints once
+                                           Ctrl-C; piped, with --json or --once it prints once. Setting
+                                           meter.stop_ask: off stops the hook's state-word asks
 reinstall-brain claim epic:001 S12         this session works on slice S12 (or plan:012 8, a phase; U4, a unit):
                                            meter shows it running, with its agents and time in. Alone: this
                                            session's claims; --state done|running|blocked|waiting:WHO|parked
-                                           records one word (done ends the claim); --clear [<id>] ends them
+                                           records one word for a claimed item (done ends the claim; blocked,
+                                           waiting and parked quiet the ask until the item moves); --clear
+                                           [<id>] ends them; a session that ends clears its own
 
 Records
 reinstall-brain new task "Ship the importer" --tag import     # also: decision, question, goal, …

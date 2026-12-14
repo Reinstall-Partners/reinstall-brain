@@ -9,8 +9,12 @@
 //     (Windows: copies, refreshed on every wiring).
 //   - .claude/settings.json: a SessionStart hook that loads the brain's (or hub's) context and a line of plan
 //     usage, a PreToolUse hook on subagent spawns that reminds the agent when that usage is near the limit, and
-//     the live-progress hooks (SubagentStart, SubagentStop, Stop: hooks/progress.mjs) that record subagents and
-//     ask for a state word for a claimed item that did not move (`reinstall-brain claim`).
+//     the live-progress hooks (SubagentStart, SubagentStop, Stop, SessionEnd: hooks/progress.mjs) that record
+//     subagents, ask for a state word for a claimed item that did not move (`reinstall-brain claim`), and clear a
+//     session's claims when it ends. Every command runs its script only when the script is there
+//     (`if [ -f <script> ]; then node <script>; fi`): settings.json is committed, and a teammate without
+//     reinstall-brain (no ~/.reinstall-brain) gets silence, not a hook error. Claude Code runs hook commands
+//     in bash (Git Bash on Windows) or /bin/sh, where that form works.
 //   - CLAUDE.md and AGENTS.md: a short managed block telling any agent where the guide is.
 //   - .gitignore: the links hold this machine's paths, so they are ignored (managed block).
 //   - hubs only: brain/HUB.md, the hub guide, refreshed from the package on every wiring.
@@ -239,7 +243,17 @@ const HOOKS = [
   { event: 'SubagentStart', matcher: undefined, script: 'progress.mjs', mark: PROGRESS_MARK_RE, label: 'progress hook (SubagentStart)', timeout: 5 },
   { event: 'SubagentStop', matcher: undefined, script: 'progress.mjs', mark: PROGRESS_MARK_RE, label: 'progress hook (SubagentStop)', timeout: 5 },
   { event: 'Stop', matcher: undefined, script: 'progress.mjs', mark: PROGRESS_MARK_RE, label: 'progress hook (Stop)', timeout: 5 },
+  { event: 'SessionEnd', matcher: undefined, script: 'progress.mjs', mark: PROGRESS_MARK_RE, label: 'progress hook (SessionEnd)', timeout: 5 },
 ];
+
+/**
+ * A hook's command: run the script only when it exists, so a machine without reinstall-brain (a teammate who
+ * pulled the committed settings.json) gets exit 0 and no output. The marks above still find it, so an older
+ * plain `node <script>` command is replaced by this form, not duplicated.
+ */
+export function hookCommand(script: string): string {
+  return `if [ -f ${script} ]; then node ${script}; fi`;
+}
 
 /** Keep exactly one of our hook in cfg.hooks[event], with this command. True when cfg changed. */
 function upsertHook(cfg: any, event: string, mark: RegExp, command: string, matcher?: string, timeout?: number): boolean {
@@ -302,14 +316,14 @@ function settingsHooks(root: string, src: { abs: string; shown: string; viaPoint
     try {
       cfg = JSON.parse(readFileSync(p, 'utf8'));
     } catch {
-      return [{ kind: 'occupied', what: '.claude/settings.json', note: 'is not valid JSON; add the SessionStart, PreToolUse, SubagentStart, SubagentStop and Stop hooks by hand' }];
+      return [{ kind: 'occupied', what: '.claude/settings.json', note: 'is not valid JSON; add the SessionStart, PreToolUse, SubagentStart, SubagentStop, Stop and SessionEnd hooks by hand' }];
     }
   }
   const out: WireLine[] = [];
   let changed = false;
   for (const h of HOOKS) {
     const script = src.viaPointer ? `${src.shown}/hooks/${h.script}` : `"${path.join(src.abs, 'hooks', h.script)}"`;
-    const command = `node ${script}`;
+    const command = hookCommand(script);
     const c = upsertHook(cfg, h.event, h.mark, command, h.matcher, h.timeout);
     changed ||= c;
     out.push(c ? { kind: 'write', what: `.claude/settings.json ${h.label}`, note: command } : { kind: 'ok', what: `.claude/settings.json ${h.label}` });
