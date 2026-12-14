@@ -456,7 +456,13 @@ version added a skill, an agent, the reminder hook or the progress hooks gets th
 ### Live progress
 
 `reinstall-brain meter <plan|epic>:<ref>` reads how far work has come from the files (ticked items, unit
-and slice states). What sessions are doing right now comes from claims and hooks, kept as events in
+and slice states). A plan id as tasks carry it (`meta.plan_id`, `<scope>-NNN`) names the plan in
+`brain/plans/<scope>/NNN_*.md`, looked for in the current brain first (a hub's own, then its spokes); a plain
+number in a scoped folder matches too, and several matches are listed. With no ref, `meter` prints one line
+per open epic (status active) and open plan (header Status not closed or done, an open phase, something sized)
+of this brain, and in a hub of every spoke in project order: brain, ref, bar, percent, agent and session hours
+left, waiting, claims and agents; plans with nothing sized are only counted. `--json` is an array of those
+figures. What sessions are doing right now comes from claims and hooks, kept as events in
 `brain/.local/progress.jsonl`:
 
 - `reinstall-brain claim <plan|epic>:<ref> <item id>` records that this session works on an item: an epic's

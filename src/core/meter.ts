@@ -910,7 +910,7 @@ export interface MeterTarget {
 }
 
 /** The brains a ref may name: this one, and in a hub its spokes. */
-function brainsFor(scope: Brain, name: string | null): Brain[] {
+export function brainsFor(scope: Brain, name: string | null): Brain[] {
   const out: Brain[] = [];
   if (!name || name === scope.config.name) out.push(scope);
   if (scope.config.hub) {
@@ -925,7 +925,7 @@ function brainsFor(scope: Brain, name: string | null): Brain[] {
   return out;
 }
 
-function epicFiles(brain: Brain): string[] {
+export function epicFiles(brain: Brain): string[] {
   const dir = brain.typeDirs.get('epic') ?? path.join(brain.dir, 'epics');
   const out: string[] = [];
   const walk = (d: string) => {
@@ -941,16 +941,35 @@ function epicFiles(brain: Brain): string[] {
   return out.sort();
 }
 
+/** `<scope>-NNN`: the hub-style plan id tasks carry as `meta.plan_id` (`acme-004` is brain/plans/acme/004_*.md). */
+export function scopedPlanId(ref: string): { scope: string; num: string } | null {
+  const m = /^([a-z0-9][a-z0-9-]*?)-(\d{1,4}[a-z]?)$/i.exec(ref);
+  return m ? { scope: m[1], num: normPlan(m[2]) } : null;
+}
+
+/** The plan files of one brain a `<scope>-NNN` id names: the number inside plans/<scope>/. */
+function scopedPlanFiles(brain: Brain, ref: string): string[] {
+  const id = scopedPlanId(ref);
+  if (!id) return [];
+  return shallowest(planFiles(brain.root).filter((p) => p.split('/')[2] === id.scope && normPlan(planHandle(p, null)) === id.num)).map((p) => path.join(brain.root, p));
+}
+
+/** The shallowest wins only when it is alone at its depth. */
+function shallowest(hits: string[]): string[] {
+  hits.sort((a, b) => a.split('/').length - b.split('/').length);
+  const top = hits.filter((p) => p.split('/').length === hits[0]?.split('/').length);
+  return top.length === 1 ? top : hits;
+}
+
 function findIn(brain: Brain, kind: 'epic' | 'plan', ref: string): string[] {
   if (kind === 'plan') {
+    const scoped = scopedPlanFiles(brain, ref);
+    if (scoped.length) return scoped;
     const want = /^\d+$/.test(ref) ? ref.padStart(3, '0') : ref;
     const files = planFiles(brain.root);
     const exact = files.filter((p) => planHandle(p, null) === want || p === ref || p === `brain/plans/${ref}`);
     const hits = exact.length ? exact : files.filter((p) => p.includes(ref));
-    hits.sort((a, b) => a.split('/').length - b.split('/').length);
-    // The shallowest wins only when it is alone at its depth.
-    const top = hits.filter((p) => p.split('/').length === hits[0]?.split('/').length);
-    return (top.length === 1 ? top : hits).map((p) => path.join(brain.root, p));
+    return shallowest(hits).map((p) => path.join(brain.root, p));
   }
   const tag = epicTagFor(ref);
   const num = /^\d+$/.test(ref) ? ref.padStart(3, '0') : null;
@@ -968,7 +987,10 @@ export function resolveMeterRef(scope: Brain, text: string): MeterTarget {
   if (!m || m.kind === 'goal') throw new Error(`meter takes plan:<number or path> or epic:<number or id> (a hub: <spoke>/epic:<ref>), not "${text}"`);
   const kind = m.kind;
   const hits: { brain: Brain; file: string }[] = [];
-  for (const b of brainsFor(scope, m.brain)) for (const f of findIn(b, kind, m.ref)) hits.push({ brain: b, file: f });
+  const brains = brainsFor(scope, m.brain);
+  // A `<scope>-NNN` plan id resolves in the current brain first (the hub's own, in a hub), then the spokes.
+  const own = kind === 'plan' && !m.prefixed ? brains.find((b) => scopedPlanFiles(b, m.ref).length) : undefined;
+  for (const b of own ? [own] : brains) for (const f of findIn(b, kind, m.ref)) hits.push({ brain: b, file: f });
   if (!hits.length) throw new Error(`no ${kind} "${m.ref}"${m.brain ? ` in ${m.brain}` : ''}`);
   if (hits.length > 1) throw new Error(`${kind}:${m.ref} names ${hits.length} files: ${hits.map((h) => `${h.brain.config.name}/${path.relative(h.brain.root, h.file)}`).join(', ')}; name one (a path, or <brain>/${kind}:…)`);
   return { brain: hits[0].brain, kind, file: hits[0].file };
@@ -995,8 +1017,8 @@ function roundTree(n: MeterNode): void {
 }
 
 /** Measure a plan or epic file. `hours` defaults to DEFAULT_HOURS (measured, provisional). */
-export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: string; brain?: string; ref?: string; hours?: Partial<MeterHours> & { from?: HoursFrom }; live?: LiveItem[] }): MeterReport {
-  const text = readFileSync(file, 'utf8');
+export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: string; brain?: string; ref?: string; text?: string; hours?: Partial<MeterHours> & { from?: HoursFrom }; live?: LiveItem[] }): MeterReport {
+  const text = opts.text ?? readFileSync(file, 'utf8');
   const rel = path.relative(opts.root, file).split(path.sep).join('/');
   const { from: _from, ...given } = opts.hours ?? {};
   const hours: MeterHours = { ...DEFAULT_HOURS, ...given };

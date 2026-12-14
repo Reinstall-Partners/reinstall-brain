@@ -306,6 +306,8 @@ reinstall-brain meter epic:001             how far an epic (or plan:012) has com
                                            hours and estimated session hours (provisional measured hours per size;
                                            settings meter.hours to override); rb is a short name for
                                            reinstall-brain, added by setup only when no other rb is installed.
+reinstall-brain meter                      no ref: one line per open epic and plan (a hub: its own brain and every
+                                           spoke, in project order), with bar, percent, hours left, waiting, live
                                            On a terminal it stays live and redraws as the files change, until
                                            Ctrl-C; piped, with --json or --once it prints once. Setting
                                            meter.stop_ask: off stops the hook's state-word asks

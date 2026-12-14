@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import type { Brain } from '../core/brain.js';
 import { meter, meterFile, resolveMeterRef, findItem, itemMark, type MeterNode } from '../core/meter.js';
-import { renderMeter, renderOptions } from '../core/meter-render.js';
+import { renderMeter, renderOptions, renderOverview } from '../core/meter-render.js';
+import { meterOverview } from '../core/meter-hub.js';
+import { brainsFor } from '../core/meter.js';
 import { activity, appendEvent, elapsedText, progressLog, readEvents, readStateWord, sessionId, type Claim } from '../core/progress.js';
 
 const short = (s: string) => (s.length > 12 ? s.slice(0, 8) : s);
@@ -97,11 +99,12 @@ function linkedFiles(n: MeterNode, root: string, out: Set<string>): void {
  * (cleared between draws, left on exit, so the scrollback keeps no frames); otherwise each draw is printed after
  * the last. Ctrl-C (or SIGTERM) ends it with exit 0.
  */
-export function meterLive(scope: Brain, ref: string, detail: boolean, opts: { tickMs?: number; debounceMs?: number } = {}): Promise<number> {
+export function meterLive(scope: Brain, ref: string | null, detail: boolean, opts: { tickMs?: number; debounceMs?: number } = {}): Promise<number> {
   const tty = !!process.stdout.isTTY;
-  const target = resolveMeterRef(scope, ref);
-  const log = progressLog(target.brain.dir);
-  mkdirSync(path.dirname(log), { recursive: true });
+  const target = ref ? resolveMeterRef(scope, ref) : null;
+  // No ref: the overview of every open epic and plan; it watches each brain's progress log and the folders of the files it lists.
+  const logs = (target ? [target.brain] : brainsFor(scope, null)).map((b) => progressLog(b.dir));
+  for (const l of logs) mkdirSync(path.dirname(l), { recursive: true });
   let last = '';
   let watchers: FSWatcher[] = [];
   let watched = '';
@@ -131,11 +134,18 @@ export function meterLive(scope: Brain, ref: string, detail: boolean, opts: { ti
 
   const draw = () => {
     let text: string;
-    const files = new Set<string>([target.file, log]);
+    const files = new Set<string>(logs);
     try {
-      const r = meter(scope, ref);
-      linkedFiles(r.root, target.brain.root, files);
-      text = renderMeter(r, renderOptions(detail));
+      if (target && ref) {
+        files.add(target.file);
+        const r = meter(scope, ref);
+        linkedFiles(r.root, target.brain.root, files);
+        text = renderMeter(r, renderOptions(detail));
+      } else {
+        const o = meterOverview(scope);
+        for (const r of o.rows) files.add(r.file);
+        text = renderOverview(o, renderOptions(false));
+      }
     } catch (e) {
       text = `${last || ''}\n\n(redraw failed: ${String((e as Error)?.message ?? e).split('\n')[0]})`;
     }

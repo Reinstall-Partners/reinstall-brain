@@ -7,6 +7,7 @@
 
 import { DEFAULT_HOURS_ITEMS, type MeterFigures, type MeterLive, type MeterNode, type MeterReport } from './meter.js';
 import { elapsedText } from './progress.js';
+import type { MeterOverview } from './meter-hub.js';
 
 /** What a claimed item says beside its bar: `running · 2 agents · 1h20 in`. */
 export function liveText(l: MeterLive): string {
@@ -69,7 +70,7 @@ export function bar(done: number, running: number, width: number, paint: Paint):
 }
 
 /** 0-1 shares of the counted agent hours: done, and left in running items. */
-function shares(n: MeterNode): { done: number; running: number } {
+export function shares(n: MeterNode): { done: number; running: number } {
   const total = n.figures.agent_hours_total;
   if (total <= 0) return { done: 0, running: 0 };
   const run = leaves(n).filter((l) => l.state === 'running').reduce((a, l) => a + l.figures.agent_hours_left, 0);
@@ -232,5 +233,31 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
     if (opts.detail) for (const n of r.notes) block('', truncateWords(n, 300), '2');
   }
   while (out[out.length - 1] === '') out.pop();
+  return out.join('\n');
+}
+
+/** `meter` with no ref: one line per open epic and plan, with a small bar. */
+export function renderOverview(o: MeterOverview, opts: RenderOptions): string {
+  const paint: Paint = opts.color ? (code, s) => (s ? `\x1b[${code}m${s}\x1b[0m` : s) : (_c, s) => s;
+  const out: string[] = [];
+  const num = (x: number) => (x > 0 ? String(Math.round(x * 10) / 10) : '–');
+  const brainW = Math.max(5, ...o.rows.map((r) => r.brain.length));
+  const refOf = (r: MeterOverview['rows'][number]) => (o.hub ? r.ref.slice(r.brain.length + 1) : r.ref);
+  const refW = Math.max(3, ...o.rows.map((r) => refOf(r).length));
+  const barW = 10;
+  const head = `${(o.hub ? 'brain' : '').padEnd(o.hub ? brainW : 0)}${o.hub ? '  ' : ''}${'ref'.padEnd(refW)}  ${'progress'.padEnd(barW)}  ${'%'.padStart(4)}  ${'agent h'.padStart(7)}  ${'session h'.padStart(9)}  ${'wait'.padStart(4)}  live`;
+  if (!o.rows.length) out.push('nothing open and measurable');
+  else out.push(paint('2', head));
+  for (const r of o.rows) {
+    const pct = r.percent_done === null ? '–' : percentText({ percent_done: r.percent_done, agent_hours_left: r.agent_hours_left });
+    const live = r.live.claims ? paint('33', `${MARK} ${r.live.claims} claimed${r.live.agents ? ` · ${r.live.agents} agent${r.live.agents === 1 ? '' : 's'}` : ''}`) : '';
+    const used = (o.hub ? brainW + 2 : 0) + refW + 2 + barW + 2 + 4 + 2 + 7 + 2 + 9 + 2 + 4 + 2;
+    const liveLen = r.live.claims ? `${MARK} ${r.live.claims} claimed${r.live.agents ? ` · ${r.live.agents} agents` : ''}`.length : 0;
+    const title = truncateWords(r.title, Math.max(10, opts.width - used - Math.max(liveLen, 4) - 2));
+    out.push(`${o.hub ? `${r.brain.padEnd(brainW)}  ` : ''}${paint('1', refOf(r).padEnd(refW))}  ${bar(r.shares.done, r.shares.running, barW, paint)}  ${paint('1', pct.padStart(4))}  ${num(r.agent_hours_left).padStart(7)}  ${num(r.session_hours_left).padStart(9)}  ${(r.waiting ? String(r.waiting) : '').padStart(4)}  ${live}${live ? '  ' : ''}${paint('2', title)}`.replace(/\s+$/, ''));
+  }
+  const tail: string[] = [];
+  if (o.unmeasurable) tail.push(`${o.unmeasurable} open plan${o.unmeasurable === 1 ? '' : 's'} or epic${o.unmeasurable === 1 ? '' : 's'} with nothing sized, not shown`);
+  if (tail.length) out.push('', paint('2', tail.join(' · ')));
   return out.join('\n');
 }

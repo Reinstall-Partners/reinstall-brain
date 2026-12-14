@@ -12,7 +12,8 @@ import { doctor } from '../core/doctor.js';
 import { VERSION } from '../core/version.js';
 import { readSettings, getSetting, LEGACY_SETTINGS } from '../core/settings.js';
 import { meter } from '../core/meter.js';
-import { renderMeter, renderOptions } from '../core/meter-render.js';
+import { meterOverview, overviewJson } from '../core/meter-hub.js';
+import { renderMeter, renderOptions, renderOverview } from '../core/meter-render.js';
 import { locateBrain, requireBrain } from '../core/brain.js';
 import { lintBrain, refresh, planDrift } from '../core/indexer.js';
 import {
@@ -36,7 +37,7 @@ Read
   sql "<SELECT ...>"                 read-only SQL over the index (table: records)
   goals [--all]                      goals (ranked ones first, in rank order), how many open tasks serve each,
                                      and tasks that serve none
-  meter <plan:REF|epic:REF> [--json] [--detail] [--once]
+  meter [<plan:REF|epic:REF>] [--json] [--detail] [--once]
                                      how far a plan or epic has come: percent done by agent hours, agent hours
                                      and estimated session hours left (critical path), waiting, parked, unread
                                      states, claimed items (running · agents · time in); in a hub
@@ -293,7 +294,6 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case 'meter': {
-      if (!pos[0]) throw new Error('usage: reinstall-brain meter <plan:REF|epic:REF> [--json] [--detail] [--once]');
       // Live on a terminal; once when piped (agents run it through a non-TTY Bash), with --json, or --once.
       // --watch (hidden) is an old name for the live view, and only on a terminal: piped, it would never end, so an
       // agent that tries it is refused at once rather than left hanging.
@@ -302,7 +302,13 @@ async function main(argv: string[]): Promise<number> {
         return 2;
       }
       if (a.flag('watch') && json) throw new Error('--json prints once; it does not go with --watch');
-      if (!json && !a.flag('once') && process.stdout.isTTY) return meterLive(requireBrain(), pos[0], a.flag('detail'));
+      if (!json && !a.flag('once') && process.stdout.isTTY) return meterLive(requireBrain(), pos[0] ?? null, a.flag('detail'));
+      if (!pos[0]) {
+        // No ref: every open epic and plan (a hub: its own brain and every spoke).
+        const o = meterOverview(requireBrain());
+        out(overviewJson(o), () => console.log(renderOverview(o, renderOptions(false))));
+        return 0;
+      }
       const r = meter(requireBrain(), pos[0]);
       out(r, () => console.log(renderMeter(r, renderOptions(a.flag('detail')))));
       return 0;
