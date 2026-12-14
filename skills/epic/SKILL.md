@@ -104,7 +104,7 @@ Never trust the epic's own states. Every `/epic <ref>`:
    waiting; the owner's queue first when it holds anything; the drift found, each with the line it
    sits on (`/plan`, **Pointing at a line**). State changes it found are written straight away;
    changes of order or scope are proposed, then made as **Change**. `reinstall-brain meter epic:<ref>`
-   (`--watch` to keep it live) is the quick view of progress and time left.
+   (live in a terminal until Ctrl-C) is the quick view of progress and time left.
 
 ## Change
 
@@ -158,7 +158,7 @@ in a fresh session; the slice is running until the swarm's run ends.
 
 - **State cells lead with the word.** Wherever this skill writes or updates a slice's State, the cell
   starts with `done`, `running`, `open`, `blocked`, `waiting:<who>`, `parked` or `dropped`, and the
-  detail follows after a dash or colon (`done 2026-12-09 — reviewed; conductor 2b58af38`). A slice
+  detail follows after a dash or colon (`done 2026-12-09 — reviewed; widgets service a1b2c3d`). A slice
   partly done leads with `running` and says which parts are done. Every slice has a Size: S (under
   about half an hour of agent work), M (about an hour), L (a few hours or several units).
 - **No slice is a waiting period.** Ship when it is proven; never wait for measurements. That binds

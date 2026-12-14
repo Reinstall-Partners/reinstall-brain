@@ -36,7 +36,7 @@ hours or several units: a plan of its own, or `/swarm`).
 
 | Slice | Covers | Size | Depends on | Owns | State | Task |
 |---|---|---|---|---|---|---|
-| S1 | Plan 080 Phase 4, the review fixes | M | none | `infra/export/` | done 2026-12-09 — reviewed; conductor 2b58af38 | c5lm |
+| S1 | Plan 080 Phase 4, the review fixes | M | none | `infra/export/` | done 2026-12-09 — reviewed; widgets service a1b2c3d | c5lm |
 | S2 | Plan 080 Phase 5, items 1-3 only | M | S1 | `infra/export/`, bucket config | open | 7xmi |
 
 ### Track B: <name>
