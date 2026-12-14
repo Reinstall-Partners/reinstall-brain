@@ -801,7 +801,10 @@ function linkSlices(slices: MeterNode[], ctx: Ctx, cycles: string[][], unlinked:
     link.resolved = true;
     for (const p of l.phases) byPhase.set(key(p), s);
     const linked = (phases as MeterNode[]).map((ph) => cloneTree(ph, `${s.key}/plan:${l.plan}/`));
-    if (KEEP_OWN.includes(s.state)) {
+    // An open slice whose linked phases all read done is not done: plans get renumbered, so the
+    // link more likely points at other work. Its own State stands, as a closed one's does.
+    const openOnDone = s.state === 'open' && linked.every((ph) => (measurePhase(ph, ctx.hours, cycles), ph.state === 'done'));
+    if (KEEP_OWN.includes(s.state) || openOnDone) {
       // Measured first, so a phase made of units has its state (not the blank node's "unread").
       for (const ph of linked) measurePhase(ph, ctx.hours, cycles);
       // A slice the owner's queue makes waiting is compared by its State cell.

@@ -404,6 +404,17 @@ describe('review fixes', () => {
     expect(r.unlinked.map((u) => [u.id, u.text])).toEqual([['S2', 'Plan 002 Phase 1 already linked by S1']]);
   });
 
+  it('an open slice whose linked phase reads done keeps its own State, listed as differs', () => {
+    const text = epicHead + '### Track A: widgets\n\n' + sliceHeader
+      + row('S1', 'Plan 002 Phase 3: migration', 'M', 'none', 'open');
+    const r = measure('epic', text, plans);
+    const s1 = find(r.root, 'S1')!;
+    expect(s1).toMatchObject({ state: 'open', children: [] });
+    expect(s1.link).toMatchObject({ resolved: true, used: false });
+    expect(s1.figures).toMatchObject({ agent_hours_left: 3 });
+    expect(r.differs.map((d) => [d.id, d.text])).toEqual([['S1', 'own open; Plan 002 Phase 3 done']]);
+  });
+
   it('a done item ends a chain: S1 open L <- S2 done <- S3 open S is 1h, not 9h', () => {
     const text = epicHead + '### Track A: chain\n\n' + sliceHeader
       + row('S1', 'first', 'L', 'none', 'open')
