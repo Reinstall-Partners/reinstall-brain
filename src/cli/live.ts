@@ -1,0 +1,169 @@
+// `reinstall-brain claim` and the live `meter` view: the two commands that read and write progress.jsonl.
+import { existsSync, mkdirSync, watch, type FSWatcher } from 'node:fs';
+import path from 'node:path';
+import type { Brain } from '../core/brain.js';
+import { meter, meterFile, resolveMeterRef, findItem, itemMark, type MeterNode } from '../core/meter.js';
+import { renderMeter, renderOptions } from '../core/meter-render.js';
+import { activity, appendEvent, elapsedText, progressLog, readEvents, readStateWord, sessionId, type Claim } from '../core/progress.js';
+
+const short = (s: string) => (s.length > 12 ? s.slice(0, 8) : s);
+const brainDirOf = (root: string) => path.join(root, 'brain');
+
+/** The item a claim names, compared loosely: `u4` matches `U4` and `8/U4`. */
+function sameItem(claimed: string, given: string): boolean {
+  const a = claimed.toLowerCase();
+  const b = given.toLowerCase();
+  return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+}
+
+export interface ClaimOptions {
+  clear: boolean;
+  state?: string;
+}
+
+/** `claim`, `claim <ref> <id> [--state <word>]`, `claim --clear [<ref>] [<id>]`. Returns the lines to print. */
+export function claimCommand(scope: Brain, pos: string[], opts: ClaimOptions, now = Date.now()): { lines: string[]; json: unknown } {
+  const session = sessionId();
+  const own = progressLog(scope.dir);
+  const mine = (): Claim[] => activity(readEvents(own, session), now).claims.filter((c) => c.session === session);
+
+  if (opts.clear) {
+    let claims = mine();
+    const [a, b] = pos;
+    const id = b ?? (a && !/:/.test(a) ? a : undefined);
+    const ref = b ? a : a && /:/.test(a) ? a : undefined;
+    const file = ref ? resolveMeterRef(scope, ref).file : undefined;
+    if (file) claims = claims.filter((c) => path.resolve(c.file) === path.resolve(file));
+    if (id) claims = claims.filter((c) => sameItem(c.item, id));
+    if (!claims.length) return { lines: [`no claim${id ? ` on ${id}` : ''} to clear in this session (${short(session)})`], json: { cleared: [] } };
+    if (!id && !ref) {
+      appendEvent([own, ...claims.map((c) => progressLog(brainDirOf(c.root)))], { ev: 'clear', session });
+    } else {
+      for (const c of claims) appendEvent([own, progressLog(brainDirOf(c.root))], { ev: 'clear', session, ref: c.ref, file: c.file, item: c.item });
+    }
+    const names = claims.map((c) => `${c.ref} ${c.item}`);
+    return { lines: [`cleared ${claims.length === 1 ? names[0] : `${claims.length} claims (${names.join(', ')})`}`], json: { cleared: claims } };
+  }
+
+  if (!pos.length) {
+    const claims = mine();
+    if (!claims.length) return { lines: [`no claims in this session (${short(session)})`], json: { session, claims: [] } };
+    return {
+      lines: claims.map((c) => `${c.ref} ${c.item} · claimed ${elapsedText(Math.max(0, Math.floor((now - Date.parse(c.since)) / 60_000)))} ago${c.word ? ` · last word ${c.word}` : ''}`),
+      json: { session, claims },
+    };
+  }
+
+  const [ref, id] = pos;
+  if (!id) throw new Error('usage: reinstall-brain claim <plan|epic>:<ref> <item id> [--state <word>]');
+  const t = resolveMeterRef(scope, ref);
+  const report = meterFile(t.file, t.kind, { root: t.brain.root });
+  const found = findItem(report.root, t.kind, id);
+  if ('error' in found) throw new Error(`${ref}: ${found.error}`);
+  const item = found.item;
+  const mark = itemMark(found.node as MeterNode);
+  const logs = [own, progressLog(t.brain.dir)];
+  const base = { session, ref, file: t.file, kind: t.kind, root: t.brain.root, item, mark };
+
+  if (opts.state !== undefined) {
+    const word = readStateWord(opts.state);
+    if (!word) throw new Error(`"${opts.state}" is not a state word: done, running, blocked, waiting:<who>, parked`);
+    appendEvent(logs, { ev: 'state', ...base, word });
+    if (word === 'done') appendEvent(logs, { ev: 'clear', session, ref, file: t.file, item });
+    return { lines: [`${ref} ${item}: ${word}${word === 'done' ? ', claim cleared' : ' (recorded)'}`], json: { ref, item, word } };
+  }
+
+  const have = mine().find((c) => path.resolve(c.file) === path.resolve(t.file) && c.item === item);
+  if (have) {
+    return { lines: [`already claimed: ${ref} ${item} (${elapsedText(Math.max(0, Math.floor((now - Date.parse(have.since)) / 60_000)))} ago)`], json: { claim: have } };
+  }
+  appendEvent(logs, { ev: 'claim', ...base });
+  return { lines: [`claimed ${ref} ${item} for session ${short(session)}`], json: { ref, item, session } };
+}
+
+/** Linked plan files under a report's tree (absolute). */
+function linkedFiles(n: MeterNode, root: string, out: Set<string>): void {
+  if (n.link?.file) out.add(path.resolve(root, n.link.file));
+  for (const c of n.children) linkedFiles(c, root, out);
+}
+
+/**
+ * `meter <ref>` live: draw, then redraw when the plan or epic file, a plan it links, or progress.jsonl
+ * changes (directories are watched, so an editor's replace-on-save counts), and every 5 seconds for elapsed
+ * times; a draw that reads the same as the last is skipped. On a TTY the screen is cleared between draws;
+ * otherwise each draw is printed after the last. Ctrl-C (or SIGTERM) ends it with exit 0.
+ */
+export function meterLive(scope: Brain, ref: string, detail: boolean, opts: { tickMs?: number; debounceMs?: number } = {}): Promise<number> {
+  const tty = !!process.stdout.isTTY;
+  const target = resolveMeterRef(scope, ref);
+  const log = progressLog(target.brain.dir);
+  mkdirSync(path.dirname(log), { recursive: true });
+  let last = '';
+  let watchers: FSWatcher[] = [];
+  let watched = '';
+  let timer: NodeJS.Timeout | null = null;
+
+  const rewatch = (files: Set<string>) => {
+    const dirs = new Map<string, Set<string>>();
+    for (const f of files) {
+      const d = path.dirname(f);
+      if (!dirs.has(d)) dirs.set(d, new Set());
+      dirs.get(d)!.add(path.basename(f));
+    }
+    const sig = [...dirs].map(([d, n]) => `${d}:${[...n].sort().join(',')}`).sort().join(';');
+    if (sig === watched) return;
+    watched = sig;
+    for (const w of watchers) w.close();
+    watchers = [];
+    for (const [d, names] of dirs) {
+      if (!existsSync(d)) continue;
+      try {
+        watchers.push(watch(d, (_ev, name) => { if (!name || names.has(String(name))) schedule(); }));
+      } catch {
+        /* the tick still redraws */
+      }
+    }
+  };
+
+  const draw = () => {
+    let text: string;
+    const files = new Set<string>([target.file, log]);
+    try {
+      const r = meter(scope, ref);
+      linkedFiles(r.root, target.brain.root, files);
+      text = renderMeter(r, renderOptions(detail));
+    } catch (e) {
+      text = `${last || ''}\n\n(redraw failed: ${String((e as Error)?.message ?? e).split('\n')[0]})`;
+    }
+    rewatch(files);
+    if (text === last) return;
+    last = text;
+    const stamp = new Date().toLocaleTimeString([], { hour12: false });
+    const foot = `live · ${stamp} · Ctrl-C to stop`;
+    if (tty) process.stdout.write(`\x1b[H\x1b[2J${text}\n\n${foot}\n`);
+    else process.stdout.write(`${text}\n${foot}\n\n`);
+  };
+
+  const schedule = () => {
+    if (timer) return;
+    timer = setTimeout(() => { timer = null; draw(); }, opts.debounceMs ?? 150);
+  };
+
+  return new Promise((resolve) => {
+    draw();
+    const tick = setInterval(draw, opts.tickMs ?? 5000);
+    const resize = () => { last = ''; draw(); };
+    if (tty) process.stdout.on('resize', resize);
+    const stop = () => {
+      clearInterval(tick);
+      if (timer) clearTimeout(timer);
+      for (const w of watchers) w.close();
+      if (tty) process.stdout.off('resize', resize);
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+      resolve(0);
+    };
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+  });
+}

@@ -5,7 +5,14 @@
 // A row whose items have no countable hours left shows its real state ("parked", "waiting on sam", "done")
 // and never "100%". Colour is added only when asked for (the CLI asks on a TTY with NO_COLOR unset).
 
-import { DEFAULT_HOURS_ITEMS, type MeterFigures, type MeterNode, type MeterReport } from './meter.js';
+import { DEFAULT_HOURS_ITEMS, type MeterFigures, type MeterLive, type MeterNode, type MeterReport } from './meter.js';
+import { elapsedText } from './progress.js';
+
+/** What a claimed item says beside its bar: `running · 2 agents · 1h20 in`. */
+export function liveText(l: MeterLive): string {
+  const agents = l.agents ? ` · ${l.agents} agent${l.agents === 1 ? '' : 's'}` : '';
+  return `${l.word}${agents} · ${elapsedText(l.minutes)} in`;
+}
 
 export interface RenderOptions {
   /** Columns to fit; clamped to 60 or more. */
@@ -131,11 +138,18 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
     ? `hours from settings (meter.*): ${sizes}${plan ? '; phases run in order' : ''}`
     : `hours are provisional: measured on ${DEFAULT_HOURS_ITEMS} items; set meter.hours to override. ${sizes}${plan ? '; phases run in order' : ''}`;
   for (const l of wrap(hoursLine, width, 2)) out.push(paint('2', l));
+  const live = r.live ?? [];
+  if (live.length) {
+    const bySession: Record<string, number> = {};
+    for (const l of live) Object.assign(bySession, l.agents_by_session ?? {});
+    const agents = Object.values(bySession).reduce((a, b) => a + b, 0);
+    out.push(paint('33', `live: ${live.length} claimed (${live.map((l) => l.id).join(', ')})${agents ? ` · ${agents} agent${agents === 1 ? '' : 's'} running` : ''}`));
+  }
   out.push('');
 
   // Rows.
   const rows = r.root.children;
-  const shown = (n: MeterNode) => (opts.detail ? n.children : n.children.filter((c) => c.state === 'running'));
+  const shown = (n: MeterNode) => (opts.detail ? n.children : n.children.filter((c) => c.state === 'running' || c.live));
   const idW = Math.max(unit.length, ...rows.map((n) => n.id.length), ...rows.flatMap((n) => shown(n).map((c) => c.id.length + 2)));
   const barW = Math.max(10, Math.min(20, width - idW - 28 - 30));
   const smallW = Math.min(10, barW);
@@ -155,7 +169,9 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
     const id = (sub ? `  ${n.id}` : n.id).padEnd(idW);
     const text = st.numbers ? st.text.padStart(4) : truncateWords(st.text, nw).padEnd(nw);
     const nums = st.numbers ? `  ${hrs(n.figures.agent_hours_left).padStart(6)}  ${hrs(n.figures.session_hours_left).padStart(7)}` : '';
-    return `${mark} ${sub ? paint('2', id) : paint('1', id)}  ${b}  ${paint(st.tone, text)}${nums}  ${truncateWords(n.title, titleW)}`.replace(/\s+$/, '');
+    const lv = n.live ? `${liveText(n.live)} — ` : '';
+    const title = lv ? `${paint('33', lv)}${truncateWords(n.title, Math.max(8, titleW - lv.length))}` : truncateWords(n.title, titleW);
+    return `${mark} ${sub ? paint('2', id) : paint('1', id)}  ${b}  ${paint(st.tone, text)}${nums}  ${title}`.replace(/\s+$/, '');
   };
 
   if (!rows.length) out.push('  nothing to measure (no tracks or phases found)');

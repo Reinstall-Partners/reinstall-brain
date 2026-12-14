@@ -103,13 +103,19 @@ await (async () => { try { await (async () => {
 guard('wiring', () => {
   const want = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'sub-switcher', ...(isHub ? ['hub'] : [])];
   const agents = (() => { try { return fs.readdirSync(path.join(PKG, 'agents')).filter((n) => n.endsWith('.md')); } catch { return []; } })();
-  // The plan-usage reminder hook, in a folder whose own settings.json carries our session hook (a folder
-  // wired before the reminder existed); a session hook wired some other way is left as it is.
+  // The plan-usage reminder and progress hooks, in a folder whose own settings.json carries our session hook (a
+  // folder wired before they existed); a session hook wired some other way is left as it is.
   const hookGap = () => {
     if (AGENT !== 'claude') return [];
     try {
       const s = fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8');
-      return /reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/.test(s) && !/reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/.test(s) ? ['the plan-usage reminder hook'] : [];
+      if (!/reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/.test(s)) return [];
+      const out = [];
+      if (!/reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/.test(s)) out.push('the plan-usage reminder hook');
+      const cfg = JSON.parse(s);
+      const has = (ev) => JSON.stringify(cfg?.hooks?.[ev] ?? []).match(/reinstall-brain[\\/]+hooks[\\/]+progress\.mjs/);
+      if (!['SubagentStart', 'SubagentStop', 'Stop'].every(has)) out.push('the progress hooks');
+      return out;
     } catch {
       return [];
     }

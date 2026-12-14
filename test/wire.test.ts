@@ -90,6 +90,13 @@ describe('wiring', () => {
     expect(settings.hooks.PreToolUse[0].matcher).toBe('Agent|Task');
     expect(settings.hooks.PreToolUse[0].hooks[0].command).toMatch(/reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/);
     expect(settings.hooks.PreToolUse[0].hooks[0].timeout).toBe(5);
+    // The live-progress hooks: one script on three events, no matcher, a short timeout.
+    for (const ev of ['SubagentStart', 'SubagentStop', 'Stop']) {
+      expect(settings.hooks[ev], ev).toHaveLength(1);
+      expect(settings.hooks[ev][0].matcher, ev).toBeUndefined();
+      expect(settings.hooks[ev][0].hooks[0].command, ev).toMatch(/reinstall-brain[\\/]+hooks[\\/]+progress\.mjs/);
+      expect(settings.hooks[ev][0].hooks[0].timeout, ev).toBe(5);
+    }
     const claude = readFileSync(path.join(r, 'CLAUDE.md'), 'utf8');
     expect(claude).toContain('Own notes.');
     expect(claude).toContain('brain/README.md');
@@ -102,6 +109,7 @@ describe('wiring', () => {
     const again = JSON.parse(readFileSync(path.join(r, '.claude', 'settings.json'), 'utf8'));
     expect(JSON.stringify(again).match(/session-start\.mjs/g)!.length).toBe(1);
     expect(JSON.stringify(again).match(/usage-reminder\.mjs/g)!.length).toBe(1);
+    expect(JSON.stringify(again).match(/progress\.mjs/g)!.length).toBe(3);
   });
 
   it('keeps the owner\'s own PreToolUse hooks beside the reminder, and the session hook adds the reminder to a folder wired before it', () => {
@@ -117,12 +125,14 @@ describe('wiring', () => {
     expect(s.hooks.PreToolUse[0]).toEqual(own);
     // A folder wired by an older version: our session hook, no reminder.
     s.hooks.PreToolUse = [own];
+    delete s.hooks.Stop; // and a folder wired before the progress hooks
     writeFileSync(sp, JSON.stringify(s));
     const hook = path.join(packageRoot(), 'hooks', 'session-start.mjs');
     const out = spawnSync(process.execPath, [hook, '--text'], { cwd: r, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: r } }).stdout;
-    expect(out).toMatch(/linked the plan-usage reminder hook/);
+    expect(out).toMatch(/linked the plan-usage reminder hook, the progress hooks/);
     s = JSON.parse(readFileSync(sp, 'utf8'));
     expect(JSON.stringify(s.hooks.PreToolUse).match(/usage-reminder\.mjs/g)!.length).toBe(1);
+    expect(JSON.stringify(s.hooks.Stop)).toMatch(/progress\.mjs/);
     unwire(r);
     expect(JSON.parse(readFileSync(sp, 'utf8'))).toEqual({ hooks: { PreToolUse: [own] } });
   });

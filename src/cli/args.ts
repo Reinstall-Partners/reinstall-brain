@@ -10,7 +10,7 @@ export interface Args {
   wantsHelp: boolean;
 }
 
-const BOOLEAN = new Set(['json', 'rebuild', 'help', 'dry-run', 'move-docs', 'top', 'bottom', 'all', 'default', 'no-wire', 'unserved', 'yes', 'fetch']);
+const BOOLEAN = new Set(['json', 'rebuild', 'help', 'dry-run', 'move-docs', 'top', 'bottom', 'all', 'default', 'no-wire', 'unserved', 'yes', 'fetch', 'once', 'clear', 'watch']);
 
 export function parseArgs(argv: string[]): Args {
   const positional: string[] = [];
@@ -46,8 +46,11 @@ export function parseArgs(argv: string[]): Args {
 export const GLOBAL_FLAGS = ['json', 'hub', 'help', 'author'];
 
 /** The flags a help text names (`--name`), plus the global ones. */
+/** Flags that work but are left out of the help (kept for old habits): `meter --watch`. */
+export const HIDDEN_FLAGS = ['watch'];
+
 export function knownFlags(help: string): Set<string> {
-  return new Set([...GLOBAL_FLAGS, ...[...help.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1])]);
+  return new Set([...GLOBAL_FLAGS, ...HIDDEN_FLAGS, ...[...help.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1])]);
 }
 
 /** One command's lines from a help text (its line and the more-indented lines under it), or null. */

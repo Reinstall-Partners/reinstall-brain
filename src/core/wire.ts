@@ -8,7 +8,9 @@
 //   - .claude/agents/<file>: the agent definitions the skills dispatch (swarm-agent.md), linked the same way
 //     (Windows: copies, refreshed on every wiring).
 //   - .claude/settings.json: a SessionStart hook that loads the brain's (or hub's) context and a line of plan
-//     usage, and a PreToolUse hook on subagent spawns that reminds the agent when that usage is near the limit.
+//     usage, a PreToolUse hook on subagent spawns that reminds the agent when that usage is near the limit, and
+//     the live-progress hooks (SubagentStart, SubagentStop, Stop: hooks/progress.mjs) that record subagents and
+//     ask for a state word for a claimed item that did not move (`reinstall-brain claim`).
 //   - CLAUDE.md and AGENTS.md: a short managed block telling any agent where the guide is.
 //   - .gitignore: the links hold this machine's paths, so they are ignored (managed block).
 //   - hubs only: brain/HUB.md, the hub guide, refreshed from the package on every wiring.
@@ -37,6 +39,7 @@ const IGNORE_END = '# <<< reinstall-brain <<<';
 const HOOK_MARK = 'reinstall-brain/hooks/session-start.mjs';
 const HOOK_MARK_RE = /reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/;
 const REMINDER_MARK_RE = /reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/;
+const PROGRESS_MARK_RE = /reinstall-brain[\\/]+hooks[\\/]+progress\.mjs/;
 const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic|plan|orchestrate|swarm)$/;
 const AGENT_RE = /reinstall-brain[\\/]+agents[\\/]+[^\\/]+\.md$/;
 
@@ -228,9 +231,14 @@ function guideBlock(role: Role): string {
 }
 
 /** Our hooks in .claude/settings.json: the event, the matcher (for tool events), the script, and what marks it as ours. */
+// The reminder must never slow a spawn: Claude Code gives up on it after 5 seconds (it answers in 1.5). The
+// progress hooks answer in well under a second; 5 seconds bounds a slow disk.
 const HOOKS = [
-  { event: 'SessionStart', matcher: undefined as string | undefined, script: 'session-start.mjs', mark: HOOK_MARK_RE, label: 'SessionStart hook' },
-  { event: 'PreToolUse', matcher: 'Agent|Task', script: 'usage-reminder.mjs', mark: REMINDER_MARK_RE, label: 'plan-usage reminder hook (PreToolUse)' },
+  { event: 'SessionStart', matcher: undefined as string | undefined, script: 'session-start.mjs', mark: HOOK_MARK_RE, label: 'SessionStart hook', timeout: undefined as number | undefined },
+  { event: 'PreToolUse', matcher: 'Agent|Task', script: 'usage-reminder.mjs', mark: REMINDER_MARK_RE, label: 'plan-usage reminder hook (PreToolUse)', timeout: 5 },
+  { event: 'SubagentStart', matcher: undefined, script: 'progress.mjs', mark: PROGRESS_MARK_RE, label: 'progress hook (SubagentStart)', timeout: 5 },
+  { event: 'SubagentStop', matcher: undefined, script: 'progress.mjs', mark: PROGRESS_MARK_RE, label: 'progress hook (SubagentStop)', timeout: 5 },
+  { event: 'Stop', matcher: undefined, script: 'progress.mjs', mark: PROGRESS_MARK_RE, label: 'progress hook (Stop)', timeout: 5 },
 ];
 
 /** Keep exactly one of our hook in cfg.hooks[event], with this command. True when cfg changed. */
@@ -294,7 +302,7 @@ function settingsHooks(root: string, src: { abs: string; shown: string; viaPoint
     try {
       cfg = JSON.parse(readFileSync(p, 'utf8'));
     } catch {
-      return [{ kind: 'occupied', what: '.claude/settings.json', note: 'is not valid JSON; add the SessionStart and PreToolUse hooks by hand' }];
+      return [{ kind: 'occupied', what: '.claude/settings.json', note: 'is not valid JSON; add the SessionStart, PreToolUse, SubagentStart, SubagentStop and Stop hooks by hand' }];
     }
   }
   const out: WireLine[] = [];
@@ -302,8 +310,7 @@ function settingsHooks(root: string, src: { abs: string; shown: string; viaPoint
   for (const h of HOOKS) {
     const script = src.viaPointer ? `${src.shown}/hooks/${h.script}` : `"${path.join(src.abs, 'hooks', h.script)}"`;
     const command = `node ${script}`;
-    // The reminder must never slow a spawn: Claude Code gives up on it after 5 seconds (it answers in 1.5).
-    const c = upsertHook(cfg, h.event, h.mark, command, h.matcher, h.event === 'PreToolUse' ? 5 : undefined);
+    const c = upsertHook(cfg, h.event, h.mark, command, h.matcher, h.timeout);
     changed ||= c;
     out.push(c ? { kind: 'write', what: `.claude/settings.json ${h.label}`, note: command } : { kind: 'ok', what: `.claude/settings.json ${h.label}` });
   }

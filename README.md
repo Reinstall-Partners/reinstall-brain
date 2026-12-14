@@ -305,7 +305,13 @@ reinstall-brain set <id> left_off="…"      where work stopped on a task; next 
 reinstall-brain meter epic:001             how far an epic (or plan:012) has come and how long is left, in agent
                                            hours and estimated session hours (provisional measured hours per size;
                                            settings meter.hours to override); rb is a short name for
-                                           reinstall-brain, added by setup only when no other rb is installed
+                                           reinstall-brain, added by setup only when no other rb is installed.
+                                           On a terminal it stays live and redraws as the files change, until
+                                           Ctrl-C; piped, with --json or --once it prints once
+reinstall-brain claim epic:001 S12         this session works on slice S12 (or plan:012 8, a phase; U4, a unit):
+                                           meter shows it running, with its agents and time in. Alone: this
+                                           session's claims; --state done|running|blocked|waiting:WHO|parked
+                                           records one word (done ends the claim); --clear [<id>] ends them
 
 Records
 reinstall-brain new task "Ship the importer" --tag import     # also: decision, question, goal, …

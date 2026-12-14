@@ -17,6 +17,8 @@ import { connectPath } from './hub.js';
 import { parseFrontmatter } from './frontmatter.js';
 import { readSettings, getSetting } from './settings.js';
 import { readPlan, planFiles, planHandle, parseScopeRef, epicTagFor, fenceMask } from './next.js';
+import { createHash } from 'node:crypto';
+import { liveItems, progressLog, type LiveItem } from './progress.js';
 
 // ---- the JSON contract ----
 
@@ -110,6 +112,23 @@ export interface MeterNode {
   critical_path: string[];
   figures: MeterFigures;
   children: MeterNode[];
+  /** An open claim on this item (`reinstall-brain claim`): the sessions working on it now. */
+  live: MeterLive | null;
+}
+
+/** An item a session has claimed (progress.jsonl). */
+export interface MeterLive {
+  /** The earliest open claim, ISO time. */
+  since: string;
+  /** Minutes since then. */
+  minutes: number;
+  /** Subagents running now in the claiming sessions. */
+  agents: number;
+  sessions: number;
+  /** Subagents running now, per claiming session. */
+  agents_by_session: Record<string, number>;
+  /** The latest state word a claiming session gave (`claim --state`), else running. */
+  word: string;
 }
 
 /** A pointer to one item, for the report's lists. */
@@ -148,6 +167,8 @@ export interface MeterReport {
   unlinked: MeterItemRef[];
   /** Linked slices whose own State and their plan phases disagree (with both). */
   differs: MeterItemRef[];
+  /** Claimed items (progress.jsonl), in tree order. */
+  live: (MeterItemRef & MeterLive)[];
   /** Dependency cycles, as ids; each was cut once to measure. */
   cycles: string[][];
   /** Depends entries that name no item (`text` is the entry) or words that name no id. */
@@ -413,6 +434,8 @@ export function findLink(text: string): { plan: string; phases: string[]; text: 
 
 interface Ctx {
   hours: MeterHours;
+  /** Claimed items, by absolute file. */
+  live: LiveItem[];
   /** Repository root of the brain being read. */
   root: string;
   /** Plan files by number, read on demand. */
@@ -432,7 +455,7 @@ function node(p: Partial<MeterNode> & Pick<MeterNode, 'key' | 'id' | 'kind' | 't
   return {
     size: null, size_text: null, hours: null, hours_from: null, state: 'unread', waiting_on: null, state_text: null,
     state_from: 'none', fraction_done: 0, checklist: null, depends: [], depends_text: null, link: null, cells: {},
-    notes: [], critical_path: [], figures: blankFigures(), children: [], ...p,
+    notes: [], critical_path: [], figures: blankFigures(), children: [], live: null, ...p,
   };
 }
 
@@ -631,6 +654,13 @@ export function readEpicTree(text: string, file: string, hours: MeterHours): { r
 // ---- figures ----
 
 const COUNTED: MeterState[] = ['done', 'running', 'open', 'blocked'];
+
+/** A claimed leaf with nothing inside it (no checklist, no units): time since its claim over its hours, at most 95% (D7). */
+export const LIVE_CAP = 0.95;
+function liveFraction(n: MeterNode): number | null {
+  if (!n.live || n.hours === null || n.hours <= 0) return null;
+  return Math.min(LIVE_CAP, n.live.minutes / 60 / n.hours);
+}
 const round = (x: number) => Math.round(x * 100) / 100;
 
 function leafFigures(n: MeterNode, hours: MeterHours): void {
@@ -638,7 +668,7 @@ function leafFigures(n: MeterNode, hours: MeterHours): void {
   f.counts.items = 1;
   f.counts[n.state] += 1;
   if (n.state === 'waiting') f.waiting_on[n.waiting_on ?? 'someone'] = 1;
-  n.fraction_done = n.state === 'done' ? 1 : n.state === 'running' ? (n.checklist && n.checklist.total ? n.checklist.done / n.checklist.total : 0.5) : 0;
+  n.fraction_done = n.state === 'done' ? 1 : n.state === 'running' ? (n.checklist && n.checklist.total ? n.checklist.done / n.checklist.total : liveFraction(n) ?? 0.5) : 0;
   if (COUNTED.includes(n.state)) {
     if (n.hours === null) f.counts.unsized = 1;
     else {
@@ -751,6 +781,7 @@ function planByNumber(ctx: Ctx, num: string): { file: string; tree: MeterNode } 
   files.sort((a, b) => a.split('/').length - b.split('/').length);
   const file = files[0];
   const got = file ? { file, tree: readPlanTree(readFileSync(path.join(ctx.root, file), 'utf8'), file, ctx.hours) } : null;
+  if (got) applyLive(got.tree, 'plan', path.resolve(ctx.root, file!), ctx.live);
   if (files.length > 1) ctx.notes.push(`Plan ${want}: ${files.length} plan files carry that number; read ${file}`);
   ctx.plans.set(want, got);
   return got;
@@ -964,22 +995,24 @@ function roundTree(n: MeterNode): void {
 }
 
 /** Measure a plan or epic file. `hours` defaults to DEFAULT_HOURS (measured, provisional). */
-export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: string; brain?: string; ref?: string; hours?: Partial<MeterHours> & { from?: HoursFrom } }): MeterReport {
+export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: string; brain?: string; ref?: string; hours?: Partial<MeterHours> & { from?: HoursFrom }; live?: LiveItem[] }): MeterReport {
   const text = readFileSync(file, 'utf8');
   const rel = path.relative(opts.root, file).split(path.sep).join('/');
   const { from: _from, ...given } = opts.hours ?? {};
   const hours: MeterHours = { ...DEFAULT_HOURS, ...given };
-  const ctx: Ctx = { hours, root: opts.root, plans: new Map(), notes: [] };
+  const ctx: Ctx = { hours, live: opts.live ?? [], root: opts.root, plans: new Map(), notes: [] };
   const cycles: string[][] = [];
   const unlinked: MeterItemRef[] = [];
   const differs: MeterItemRef[] = [];
   let root: MeterNode;
   if (kind === 'plan') {
     root = readPlanTree(text, rel, hours);
+    applyLive(root, 'plan', path.resolve(file), ctx.live);
     measurePlan(root, hours, cycles);
   } else {
     const r = readEpicTree(text, rel, hours);
     root = r.root;
+    applyLive(root, 'epic', path.resolve(file), ctx.live);
     measureEpic(root, r.deps, ctx, cycles, unlinked, differs);
   }
   roundTree(root);
@@ -991,8 +1024,10 @@ export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: str
   const unsized: MeterItemRef[] = [];
   const unknown: MeterItemRef[] = [];
   const keys = new Map<string, MeterNode>();
+  const live: (MeterItemRef & MeterLive)[] = [];
   walk(root, (n) => {
     keys.set(n.key, n);
+    if (n.live) live.push({ ...ref(n), ...n.live });
     if (n.children.length) return;
     if (n.state === 'waiting') {
       const w = n.waiting_on ?? 'someone';
@@ -1024,6 +1059,7 @@ export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: str
     unsized,
     unlinked,
     differs,
+    live,
     cycles,
     unknown_deps: unknown,
     notes: ctx.notes,
@@ -1035,5 +1071,101 @@ export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: str
 export function meter(scope: Brain, text: string): MeterReport {
   const t = resolveMeterRef(scope, text);
   const hours = meterHours(t.brain);
-  return meterFile(t.file, t.kind, { root: t.brain.root, brain: t.brain.config.name, ref: text, hours });
+  return meterFile(t.file, t.kind, { root: t.brain.root, brain: t.brain.config.name, ref: text, hours, live: liveItems(progressLog(t.brain.dir)) });
+}
+
+// ---- items, for claims ----
+
+/** The items a claim may name: an epic's slices; a plan's phases and their units (not linked copies). */
+export function claimable(root: MeterNode, kind: 'epic' | 'plan'): MeterNode[] {
+  const out: MeterNode[] = [];
+  if (kind === 'epic') {
+    for (const t of root.children) for (const s of t.children) if (s.kind === 'slice') out.push(s);
+  } else {
+    for (const ph of root.children) {
+      out.push(ph);
+      for (const u of ph.children) if (u.kind === 'unit') out.push(u);
+    }
+  }
+  return out;
+}
+
+/** A phase's unit as `8/U4`; anything else as its id. */
+function itemName(n: MeterNode, root: MeterNode): string {
+  if (n.kind !== 'unit') return n.id;
+  const ph = root.children.find((p) => p.children.includes(n));
+  return ph ? `${ph.id}/${n.id}` : n.id;
+}
+
+/**
+ * Find the item a claim names: `S12` in an epic; `8` (a phase), `U4` or `8/U4` in a plan; ids compared without
+ * case, a `Phase 8` or `P8` read as phase 8. Returns the node and the name to record (`8/U4` when a unit id
+ * repeats across phases), or an error that lists what the file holds.
+ */
+export function findItem(root: MeterNode, kind: 'epic' | 'plan', text: string): { node: MeterNode; item: string } | { error: string } {
+  const all = claimable(root, kind);
+  const want = text.trim().replace(/^phase\s*/i, '').replace(/^P(?=\d)/i, '');
+  const lower = want.toLowerCase();
+  let hits: MeterNode[];
+  const slash = /^(.+?)[/.](.+)$/.exec(want);
+  if (kind === 'plan' && slash && !/^\d+\.\d+[a-z]?$/i.test(want)) {
+    const ph = root.children.find((p) => p.id.toLowerCase() === slash[1].toLowerCase());
+    hits = ph ? ph.children.filter((u) => u.id.toLowerCase() === slash[2].toLowerCase()) : [];
+  } else {
+    hits = all.filter((n) => n.id.toLowerCase() === lower);
+    // A phase and a unit both named `8.1`-style or the like: the phase wins only when it is the one phase.
+    if (hits.length > 1 && hits.some((h) => h.kind === 'phase')) hits = hits.filter((h) => h.kind === 'phase');
+  }
+  if (hits.length === 1) {
+    const n = hits[0];
+    const repeated = n.kind === 'unit' && all.filter((x) => x.kind === 'unit' && x.id === n.id).length > 1;
+    return { node: n, item: repeated ? itemName(n, root) : n.id };
+  }
+  if (hits.length > 1) return { error: `${text} names ${hits.length} items: ${hits.map((h) => itemName(h, root)).join(', ')}; name one as <phase>/<unit>` };
+  const names = all.map((n) => (n.kind === 'unit' && all.filter((x) => x.kind === 'unit' && x.id === n.id).length > 1 ? itemName(n, root) : n.id));
+  const shown = names.length > 24 ? `${names.slice(0, 24).join(', ')} … (${names.length})` : names.join(', ') || 'none';
+  return { error: `no item ${text} in it; its ${kind === 'epic' ? 'slices' : 'phases and units'}: ${shown}` };
+}
+
+/** Mark the claimed items of one file's tree (an open one becomes running, unless its last word says otherwise). */
+function applyLive(root: MeterNode, kind: 'epic' | 'plan', fileAbs: string, live: LiveItem[]): void {
+  for (const l of live) {
+    if (path.resolve(l.file) !== fileAbs) continue;
+    const r = findItem(root, kind, l.item);
+    if ('error' in r) continue;
+    const n = r.node;
+    // The file says it is finished: an open claim on it is left over, not work in flight.
+    if (n.state === 'done' || n.state === 'dropped') continue;
+    n.live = { since: l.since, minutes: l.minutes, agents: l.agents, sessions: l.sessions, agents_by_session: { ...l.agents_by_session }, word: l.word };
+    if (n.state === 'open' && l.word === 'running') {
+      n.state = 'running';
+      n.notes.push(`claimed ${l.minutes} min ago: read as running`);
+    }
+  }
+}
+
+/**
+ * A fingerprint of an item's lines as the files write them: its state, State text, checklist and the same for
+ * everything inside it (a linked slice: its plan phases). The Stop hook compares it with the one taken at the
+ * claim or the last answer, to see whether the item moved.
+ */
+export function itemMark(n: MeterNode): string {
+  const parts: string[] = [];
+  const add = (x: MeterNode) => {
+    parts.push(`${x.id}|${x.state}|${x.state_text ?? ''}|${x.checklist ? `${x.checklist.done}/${x.checklist.total}` : ''}`);
+    x.children.forEach(add);
+  };
+  add(n);
+  return createHash('sha1').update(parts.join('\n')).digest('hex').slice(0, 12);
+}
+
+/** Read a file and fingerprint one item (no claims applied). Null when the file or the item is gone. */
+export function markOf(file: string, kind: 'epic' | 'plan', root: string, item: string): string | null {
+  try {
+    const r = meterFile(file, kind, { root });
+    const f = findItem(r.root, kind, item);
+    return 'error' in f ? null : itemMark(f.node);
+  } catch {
+    return null;
+  }
 }

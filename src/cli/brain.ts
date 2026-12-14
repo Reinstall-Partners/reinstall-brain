@@ -20,6 +20,7 @@ import {
   initBrain, defaultBrainName, goalsReport, type RecordRow,
 } from '../core/ops.js';
 import { parseArgs, preflight } from './args.js';
+import { claimCommand, meterLive } from './live.js';
 
 const HELP = `reinstall-brain ${VERSION}: context and project management for agents, as plain markdown in git.
 
@@ -35,11 +36,21 @@ Read
   sql "<SELECT ...>"                 read-only SQL over the index (table: records)
   goals [--all]                      goals (ranked ones first, in rank order), how many open tasks serve each,
                                      and tasks that serve none
-  meter <plan:REF|epic:REF> [--json] [--detail]
+  meter <plan:REF|epic:REF> [--json] [--detail] [--once]
                                      how far a plan or epic has come: percent done by agent hours, agent hours
                                      and estimated session hours left (critical path), waiting, parked, unread
-                                     states; in a hub <spoke>/epic:REF. Hours per size (provisional, measured):
-                                     settings meter.hours, meter.width, meter.session_overhead
+                                     states, claimed items (running · agents · time in); in a hub
+                                     <spoke>/epic:REF. On a terminal it stays live, redrawing as the files and
+                                     brain/.local/progress.jsonl change, until Ctrl-C; it prints once when
+                                     stdout is not a terminal, with --json, or with --once. Hours per size
+                                     (provisional, measured): settings meter.hours, meter.width, meter.session_overhead
+
+Live progress (events in brain/.local/progress.jsonl; the hooks wire adds record subagents and ask for state words)
+  claim <plan|epic>:<ref> <item id>  this session works on that item (a slice S12, a phase 8, a unit U4 or 8/U4);
+                                     a session may hold several. Alone: list this session's claims
+  claim <plan|epic>:<ref> <item id> --state <done|running|blocked|waiting:WHO|parked>
+                                     record one state word for the item; done also ends its claim
+  claim --clear [<ref>] [<item id>]  end one claim, or every claim of this session
 
 Order (this brain's own: goals ranked and tasks pinned in brain/priorities.md, keys are bare ids;
 a hub that connects this brain uses it for the goals the hub has not ranked)
@@ -280,9 +291,19 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case 'meter': {
-      if (!pos[0]) throw new Error('usage: reinstall-brain meter <plan:REF|epic:REF> [--json] [--detail]');
+      if (!pos[0]) throw new Error('usage: reinstall-brain meter <plan:REF|epic:REF> [--json] [--detail] [--once]');
+      // Live on a terminal; once when piped (agents run it through a non-TTY Bash), with --json, or --once.
+      // --watch (hidden) forces the live view even when stdout is not a terminal.
+      const forced = a.flag('watch');
+      if (forced && json) throw new Error('--json prints once; it does not go with --watch');
+      if (forced || (!json && !a.flag('once') && process.stdout.isTTY)) return meterLive(requireBrain(), pos[0], a.flag('detail'));
       const r = meter(requireBrain(), pos[0]);
       out(r, () => console.log(renderMeter(r, renderOptions(a.flag('detail')))));
+      return 0;
+    }
+    case 'claim': {
+      const res = claimCommand(requireBrain(), pos, { clear: a.flag('clear'), state: a.value('state') });
+      out(res.json, () => console.log(res.lines.join('\n')));
       return 0;
     }
     case 'settings': {
