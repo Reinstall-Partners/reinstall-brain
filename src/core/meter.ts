@@ -20,6 +20,8 @@ import { readSettings, getSetting } from './settings.js';
 import { readPlan, planFiles, planHandle, parseScopeRef, epicTagFor, fenceMask } from './next.js';
 import { createHash } from 'node:crypto';
 import { liveItems, progressLog, type LiveItem } from './progress.js';
+import { shownJobs, type Job } from './jobs.js';
+import { realpathSync } from 'node:fs';
 
 // ---- the JSON contract ----
 
@@ -125,6 +127,8 @@ export interface MeterNode {
   children: MeterNode[];
   /** An open claim on this item (`reinstall-brain claim`): the sessions working on it now. */
   live: MeterLive | null;
+  /** Background jobs started `--for` this item (`reinstall-brain job start`); absent when none. */
+  jobs?: Job[];
 }
 
 /** An item a session has claimed (progress.jsonl). */
@@ -185,6 +189,11 @@ export interface MeterReport {
   differs: MeterItemRef[];
   /** Claimed items (progress.jsonl), in tree order. */
   live: (MeterItemRef & MeterLive)[];
+  /**
+   * Background jobs of this brain with no item (`job start` without --for): the Jobs block at the end. Jobs
+   * started for an item are on its node (`jobs`). Running, stalled and lost ones, and ones ended in the last hour.
+   */
+  jobs?: Job[];
   /** Dependency cycles, as ids; each was cut once to measure. */
   cycles: string[][];
   /** Depends entries that name no item (`text` is the entry) or words that name no id. */
@@ -1208,7 +1217,7 @@ function roundTree(n: MeterNode): void {
 }
 
 /** Measure a plan or epic file. `hours` defaults to DEFAULT_HOURS (measured, provisional). */
-export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: string; brain?: string; ref?: string; text?: string; hours?: Partial<MeterHours> & { from?: HoursFrom }; live?: LiveItem[] }): MeterReport {
+export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: string; brain?: string; ref?: string; text?: string; hours?: Partial<MeterHours> & { from?: HoursFrom }; live?: LiveItem[]; jobs?: Job[] }): MeterReport {
   const text = opts.text ?? readFileSync(file, 'utf8');
   const rel = path.relative(opts.root, file).split(path.sep).join('/');
   const { from: _from, ...given } = opts.hours ?? {};
@@ -1230,6 +1239,7 @@ export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: str
     measureEpic(root, r.deps, ctx, cycles, unlinked, differs, r.plans, unsliced);
   }
   roundTree(root);
+  const looseJobs = opts.jobs ? applyJobs(root, opts.root, opts.jobs) : undefined;
 
   const ref = (n: MeterNode, t?: string): MeterItemRef => ({ key: n.key, id: n.id, title: n.title, file: n.file, line: n.line, ...(t !== undefined ? { text: t } : {}) });
   const waiting = new Map<string, MeterItemRef[]>();
@@ -1286,6 +1296,7 @@ export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: str
     unsliced,
     differs,
     live,
+    ...(looseJobs ? { jobs: looseJobs } : {}),
     cycles,
     unknown_deps: unknown,
     notes: ctx.notes,
@@ -1297,7 +1308,41 @@ export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: str
 export function meter(scope: Brain, text: string): MeterReport {
   const t = resolveMeterRef(scope, text);
   const hours = meterHours(t.brain);
-  return meterFile(t.file, t.kind, { root: t.brain.root, brain: t.brain.config.name, ref: text, hours, live: liveItems(progressLog(t.brain.dir)) });
+  const log = progressLog(t.brain.dir);
+  return meterFile(t.file, t.kind, { root: t.brain.root, brain: t.brain.config.name, ref: text, hours, live: liveItems(log), jobs: shownJobs(log) });
+}
+
+const realOr = (p: string) => {
+  try { return realpathSync.native(p); } catch { return path.resolve(p); }
+};
+
+/**
+ * Put each job started for an item on that item's node: a node read from the job's file (the plan or epic
+ * itself, or a plan an epic's slice links) whose id is the job's item (`8`, `U4`, `8/U4`, `S12`). Returns the
+ * jobs of this brain with no item (the Jobs block); jobs for items of other files are left out.
+ */
+export function applyJobs(root: MeterNode, brainRoot: string, jobs: Job[]): Job[] {
+  const here = realOr(brainRoot);
+  const loose = jobs.filter((j) => !j.file && realOr(j.root) === here);
+  const forItems = jobs.filter((j) => j.file && j.item);
+  if (!forItems.length) return loose;
+  const want = (j: Job) => {
+    const it = j.item!.trim().replace(/^(?:phase\s*|ph|p)(?=\d)/i, '').toLowerCase();
+    const slash = /^(.+?)\/(.+)$/.exec(it);
+    return slash ? { phase: slash[1], id: slash[2] } : { phase: null, id: it };
+  };
+  const visit = (n: MeterNode, parent: MeterNode | null) => {
+    for (const j of forItems) {
+      if (path.resolve(brainRoot, n.file) !== path.resolve(j.file!) && realOr(path.resolve(brainRoot, n.file)) !== realOr(j.file!)) continue;
+      const w = want(j);
+      if (n.id.toLowerCase() !== w.id || n.kind === 'plan' || n.kind === 'epic') continue;
+      if (w.phase !== null && parent?.id.toLowerCase() !== w.phase) continue;
+      (n.jobs ??= []).push(j);
+    }
+    for (const c of n.children) visit(c, n);
+  };
+  visit(root, null);
+  return loose;
 }
 
 // ---- items, for claims ----

@@ -10,7 +10,8 @@ import path from 'node:path';
 import { brainsFor } from './meter.js';
 import { openBrain, type Brain } from './brain.js';
 import { brainOverview, type MeterOverview, type MeterRow, type UnsizedItem } from './meter-hub.js';
-import { bar, parkedMark, percentText, truncateWords } from './meter-render.js';
+import { bar, jobLine, parkedMark, percentText, truncateWords } from './meter-render.js';
+import type { Job } from './jobs.js';
 
 // ---- the tree ----
 
@@ -192,8 +193,10 @@ export function resolve(tree: MachineTree, p: string[]): { at: Resolved; valid: 
 
 export interface NavRow {
   id: string;
-  kind: 'hub' | 'brain' | 'item' | 'unsized-head' | 'unsized-item';
+  kind: 'hub' | 'brain' | 'item' | 'unsized-head' | 'unsized-item' | 'jobs-head' | 'job';
   label: string;
+  /** A `job` row's job. */
+  job?: Job;
   /** Dim text after the figures: a title, or a count. */
   note: string;
   /** Absent on a row with nothing to measure. */
@@ -205,7 +208,9 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 export function rowsFor(tree: MachineTree, at: Resolved, expanded: string[]): NavRow[] {
   const brainRow = (b: NavBrain): NavRow => {
     const un = b.overview.unsized.length;
-    return { id: b.id, kind: 'brain', label: b.name, note: b.overview.rows.length || un ? `${b.overview.rows.length} open${un ? ` · ${un} unsized` : ''}` : 'nothing open', stat: b.stat };
+    const jobs = (b.overview.jobs ?? []).length;
+    const note = b.overview.rows.length || un ? `${b.overview.rows.length} open${un ? ` · ${un} unsized` : ''}` : 'nothing open';
+    return { id: b.id, kind: 'brain', label: b.name, note: jobs ? `${note} · ${plural(jobs, 'job')}` : note, stat: b.stat };
   };
   if (at.level === 'machine') {
     return [
@@ -222,6 +227,15 @@ export function rowsFor(tree: MachineTree, at: Resolved, expanded: string[]): Na
       const open = expanded.includes(b.id);
       out.push({ id: `unsized:${b.id}`, kind: 'unsized-head', label: `${open ? '▾' : '▸'} ${un.length} with nothing sized`, note: '' });
       if (open) for (const u of un) out.push({ id: itemId(b, u.ref), kind: 'unsized-item', label: u.ref, note: u.title });
+    }
+    const jobs = b.overview.jobs ?? [];
+    if (jobs.length) {
+      const key = `jobs:${b.id}`;
+      const open = expanded.includes(key);
+      const by = new Map<string, number>();
+      for (const j of jobs) by.set(j.state, (by.get(j.state) ?? 0) + 1);
+      out.push({ id: key, kind: 'jobs-head', label: `${open ? '▾' : '▸'} Jobs: ${[...by].map(([st, n]) => `${n} ${st}`).join(' · ')}`, note: '' });
+      if (open) for (const j of jobs) out.push({ id: `job:${j.id}`, kind: 'job', label: j.name, note: j.ref ? `${j.ref} ${j.item}` : '', job: j });
     }
     return out;
   }
@@ -307,6 +321,11 @@ export function step(tree: MachineTree, state0: NavState, action: Action, page =
       const row = rows[idx];
       if (!row) return same(state);
       const kept = setSel(state, state.path, rows, idx);
+      if (row.kind === 'job') return same(kept);
+      if (row.kind === 'jobs-head') {
+        const open = kept.expanded.includes(row.id);
+        return same({ ...kept, expanded: open ? kept.expanded.filter((x) => x !== row.id) : [...kept.expanded, row.id] });
+      }
       if (row.kind === 'unsized-head') {
         const brain = at.brain!.id;
         const open = kept.expanded.includes(brain);
@@ -422,6 +441,7 @@ export function renderFrame(f: Frame, o: FrameOptions, stamp = ''): string[] {
     } else {
       line = `${mark}${paint('2', truncateWords(r.label, o.width - 6))}`;
       if (r.kind === 'unsized-item') line = `${mark}  ${paint('2', truncateWords(`${r.label}  ${r.note}`, Math.max(10, o.width - 8)))}`;
+      if (r.kind === 'job' && r.job) line = `${mark}${jobLine(r.job, 2, o.width - 2, paint, r.note)}`;
     }
     line = line.replace(/\s+$/, '');
     lines.push(i === cur && o.color ? `\x1b[7m${line.replaceAll('\x1b[0m', '\x1b[0;7m')}\x1b[0m` : line);

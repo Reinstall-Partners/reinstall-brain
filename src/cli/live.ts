@@ -1,7 +1,11 @@
 // `reinstall-brain claim` and the live `meter` view: the two commands that read and write progress.jsonl.
 import { existsSync, mkdirSync, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
-import type { Brain } from '../core/brain.js';
+import { requireBrain, type Brain } from '../core/brain.js';
+import {
+  ENDED_STATES, jobFigures, machineJobs, measureText, parseMeasure, readMeasure, refreshCount, selfCommand, startJob, stopJob,
+  type Measure, type StartOptions,
+} from '../core/jobs.js';
 import { meter, meterFile, resolveMeterRef, findItem, itemMark, type MeterNode } from '../core/meter.js';
 import { renderMeter, renderOptions, renderOverview } from '../core/meter-render.js';
 import { meterOverview } from '../core/meter-hub.js';
@@ -213,4 +217,68 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
       reject(e);
     }
   });
+}
+
+// ---- jobs ----
+
+export interface JobArgs {
+  for?: string;
+  count?: string;
+  countCmd?: string;
+  total?: string;
+  alive?: string;
+  stall?: string;
+  state?: string;
+}
+
+/** `job start|stop|list`. Returns the lines to print and the JSON. (`job monitor` is run by `job start` itself.) */
+export function jobCommand(pos: string[], o: JobArgs, cwd = process.cwd(), monitor: { cmd: string; args: string[] } | null = selfCommand()): { lines: string[]; json: unknown } {
+  const [sub, ...rest] = pos;
+  if (sub === 'start') {
+    const [name, ...more] = rest;
+    if (!name) throw new Error('usage: reinstall-brain job start "<name>" [--for <plan|epic>:<ref> <item>] --count <measure> | --count-cmd "<command>" [--total N] [--alive <pattern>] [--stall <minutes>]');
+    if (!!o.count === !!o.countCmd) throw new Error('job start takes one of --count <measure> (lines:<file>, bytes:<file>, files:<dir>[:<glob>], log:<file>:<regex>) or --count-cmd "<command printing a number>"');
+    const scope = requireBrain(cwd);
+    const measure: Measure = o.countCmd ? { kind: 'cmd', cmd: o.countCmd, cwd: path.resolve(cwd) } : parseMeasure(o.count!, cwd);
+    const total = o.total === undefined ? null : Number(String(o.total).replace(/[,_]/g, ''));
+    if (total !== null && !(Number.isFinite(total) && total > 0)) throw new Error(`--total takes a positive number, not "${o.total}"`);
+    const stall = o.stall === undefined ? 15 : Number(o.stall);
+    if (!(Number.isFinite(stall) && stall > 0)) throw new Error(`--stall takes minutes, not "${o.stall}"`);
+    let target: StartOptions['target'] = null;
+    if (o.for !== undefined) {
+      const words = o.for.trim().split(/\s+/);
+      const ref = words[0];
+      const id = words[1] ?? more[0];
+      if (!id) throw new Error('--for takes a ref and an item: --for plan:012 8, --for epic:001 S12');
+      const t = resolveMeterRef(scope, ref);
+      const found = findItem(meterFile(t.file, t.kind, { root: t.brain.root }).root, t.kind, id);
+      if ('error' in found) throw new Error(`${ref}: ${found.error}`);
+      target = { ref, file: t.file, kind: t.kind, item: found.item, root: t.brain.root };
+    } else if (more.length) throw new Error(`unexpected "${more.join(' ')}": quote the job's name`);
+    const r = startJob({ name, measure, total, alive: o.alive ?? null, stall_min: stall, target, from: scope.root, monitor });
+    const first = readMeasure(measure);
+    const now = measure.kind === 'cmd' ? '' : first === null ? ' (nothing to count yet)' : ` (${first}${total !== null ? `/${total}` : ''} now)`;
+    return {
+      lines: [r.id, `job ${r.id} started: ${name}${target ? ` for ${target.ref} ${target.item}` : ''}, counting ${measureText(measure)}${now}; monitor pid ${r.pid ?? 'none'}, log brain/.local/jobs/${r.id}.log`],
+      json: { id: r.id, monitor_pid: r.pid, name, measure, total, alive: o.alive ?? null, stall_min: stall, for: target },
+    };
+  }
+  if (sub === 'stop') {
+    const [id] = rest;
+    if (!id) throw new Error('usage: reinstall-brain job stop <id> [--state done|failed]');
+    const st = o.state ?? 'stopped';
+    if (!['done', 'failed', 'stopped'].includes(st)) throw new Error(`--state takes done or failed, not "${st}"`);
+    const j = stopJob(id, st as 'done' | 'failed' | 'stopped');
+    return { lines: [`job ${id} (${j.name}): ${st}; its monitor exits at its next sample`], json: { id, state: st } };
+  }
+  if (sub === 'list') {
+    const jobs = machineJobs().filter((j) => !ENDED_STATES.has(j.state));
+    for (const j of jobs) refreshCount(j);
+    if (!jobs.length) return { lines: ['no running jobs on this machine'], json: [] };
+    return {
+      lines: jobs.map((j) => `${j.id}  ${j.name}${j.ref ? ` (${j.ref} ${j.item})` : ''} · ${jobFigures(j)} · ${path.basename(j.root)}`),
+      json: jobs,
+    };
+  }
+  throw new Error('usage: reinstall-brain job start|stop|list (reinstall-brain job --help)');
 }

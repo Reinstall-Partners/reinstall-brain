@@ -21,7 +21,8 @@ import {
   initBrain, defaultBrainName, goalsReport, type RecordRow,
 } from '../core/ops.js';
 import { parseArgs, preflight } from './args.js';
-import { claimCommand, meterLive } from './live.js';
+import { claimCommand, jobCommand, meterLive } from './live.js';
+import { runMonitor } from '../core/jobs.js';
 import { meterNavigate } from './nav.js';
 
 const HELP = `reinstall-brain ${VERSION}: context and project management for agents, as plain markdown in git.
@@ -58,6 +59,18 @@ Live progress (events in brain/.local/progress.jsonl; the hooks wire adds record
                                      record one state word for an item this session claimed; done also ends
                                      its claim; blocked, waiting and parked quiet the ask until the item moves
   claim --clear [<ref>] [<item id>]  end one claim, or every claim of this session
+  job start "<name>" [--for <plan|epic>:<ref> <item id>] --count <measure> [--total N] [--alive <pattern>] [--stall <minutes>]
+                                     register a long background job (5+ minutes) and launch a detached monitor;
+                                     prints the job id. Measures: lines:<file>, bytes:<file>, files:<dir>[:<glob>],
+                                     log:<file>:<regex with one (number) group>, or --count-cmd "<command printing a
+                                     number>" instead of --count (run by the monitor only, 10 s timeout).
+                                     --alive: a pgrep -f pattern, the job is finished when no process matches it
+                                     (write it '[m]y-job' so it cannot match the shell that waits on it);
+                                     --stall: minutes without a change before it is called stalled (15).
+                                     A notification goes out once when it finishes, ends or stalls. No --total: no
+                                     bar, only count, rate and elapsed. meter shows it under the item, else in Jobs
+  job stop <id> [--state done|failed] end a job's watch (its monitor exits at its next sample; nothing is killed)
+  job list                           this machine's running jobs, in any brain
 
 Order (this brain's own: goals ranked and tasks pinned in brain/priorities.md, keys are bare ids;
 a hub that connects this brain uses it for the goals the hub has not ranked)
@@ -319,6 +332,20 @@ async function main(argv: string[]): Promise<number> {
       }
       const r = meter(requireBrain(), pos[0]);
       out(r, () => console.log(renderMeter(r, renderOptions(a.flag('detail')))));
+      return 0;
+    }
+    case 'job': {
+      if (pos[0] === 'monitor') {
+        // Run by `job start` as a detached process: `job monitor <id> <progress log>`.
+        if (!pos[1] || !pos[2]) throw new Error('job monitor <id> <log> is started by job start');
+        await runMonitor(pos[1], pos[2]);
+        return 0;
+      }
+      const res = jobCommand(pos, {
+        for: a.value('for'), count: a.value('count'), countCmd: a.value('count-cmd'), total: a.value('total'),
+        alive: a.value('alive'), stall: a.value('stall'), state: a.value('state'),
+      });
+      out(res.json, () => console.log(res.lines.join('\n')));
       return 0;
     }
     case 'claim': {

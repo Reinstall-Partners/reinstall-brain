@@ -8,6 +8,24 @@
 import { DEFAULT_HOURS_ITEMS, type MeterFigures, type MeterLive, type MeterNode, type MeterReport } from './meter.js';
 import { elapsedText } from './progress.js';
 import type { MeterOverview } from './meter-hub.js';
+import { jobFigures, jobShare, jobTone, type Job } from './jobs.js';
+
+const JOB = '⧗';
+
+/**
+ * One job as a line: `⧗ name  ████░░░░░░  1,234/5,000 24% · 120/min · 34m left · running · 8s ago`. Without a total
+ * there is no bar (pbar's rule: no made-up percentages), only count, rate and elapsed time. `label` names the
+ * item when the job hangs under a row that is not its own item, or the ref in the overview.
+ */
+export function jobLine(j: Job, indent: number, width: number, paint: (code: string, s: string) => string, label = '', now = Date.now()): string {
+  const share = jobShare(j);
+  const barText = share === null ? '' : `${bar(share, 0, 10, paint)}  `;
+  const figures = jobFigures(j, now);
+  const lead = `${' '.repeat(indent)}${JOB} `;
+  const room = Math.max(8, width - lead.length - (share === null ? 0 : 12) - figures.length - 2);
+  const name = truncateWords(`${j.name}${label ? ` (${label})` : ''}`, Math.min(36, room));
+  return `${paint('33', lead)}${paint('1', name)}  ${barText}${paint(jobTone(j), figures)}`.replace(/\s+$/, '');
+}
 
 /** What a claimed item says beside its bar: `running · 2 agents · 1h20 in`. */
 export function liveText(l: MeterLive): string {
@@ -184,9 +202,25 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
   };
 
   if (!rows.length) out.push('  nothing to measure (no tracks or phases found)');
+  // Jobs hang under their item's row; under the top row when the item has no row of its own here.
+  const jobsUnder = (n: MeterNode, skip: Set<MeterNode>): { j: Job; item: string }[] => {
+    const got: { j: Job; item: string }[] = [];
+    const visit = (x: MeterNode) => {
+      if (x !== n && skip.has(x)) return;
+      for (const j of x.jobs ?? []) got.push({ j, item: x === n ? '' : x.id });
+      x.children.forEach(visit);
+    };
+    visit(n);
+    return got;
+  };
   for (const n of rows) {
     out.push(row(n, false));
-    for (const c of shown(n)) out.push(row(c, true));
+    const subs = shown(n);
+    for (const x of jobsUnder(n, new Set(subs))) out.push(jobLine(x.j, 4, width, paint, x.item));
+    for (const c of subs) {
+      out.push(row(c, true));
+      for (const x of jobsUnder(c, new Set())) out.push(jobLine(x.j, 6, width, paint, x.item));
+    }
   }
 
   // Footer.
@@ -248,6 +282,10 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
     block('notes', `${r.notes.length}${opts.detail ? '' : ' (--detail shows them)'}`, '2');
     if (opts.detail) for (const n of r.notes) block('', truncateWords(n, 300), '2');
   }
+  if (r.jobs?.length) {
+    out.push('', paint('1', 'Jobs'));
+    for (const j of r.jobs) out.push(jobLine(j, 2, width, paint));
+  }
   while (out[out.length - 1] === '') out.pop();
   return out.join('\n');
 }
@@ -288,5 +326,12 @@ export function renderOverview(o: MeterOverview, opts: RenderOptions): string {
   if (o.rows.some((r) => (r.agent_hours_waiting ?? 0) > 0)) tail.push(WAITING_LEGEND);
   if (o.unmeasurable) tail.push(`${o.unmeasurable} open plan${o.unmeasurable === 1 ? '' : 's'} or epic${o.unmeasurable === 1 ? '' : 's'} with nothing sized, not shown`);
   if (tail.length) out.push('', paint('2', tail.join(' · ')));
+  if (o.jobs?.length) {
+    out.push('', paint('1', 'Jobs'));
+    for (const j of o.jobs) {
+      const where = j.ref ? `${j.ref} ${j.item}` : '';
+      out.push(jobLine(j, 2, opts.width, paint, o.hub ? [j.brain, where].filter(Boolean).join(' ') : where));
+    }
+  }
   return out.join('\n');
 }

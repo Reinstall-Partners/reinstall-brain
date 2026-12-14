@@ -7,6 +7,7 @@
 //   moved        the Stop hook saw the item's lines change since it last looked (the new baseline)
 //   agent_start  a subagent started in a session that holds a claim (SubagentStart hook)
 //   agent_stop   it finished, with its duration in ms (SubagentStop hook)
+//   job_*        a background job and its monitor (`reinstall-brain job start`; see src/core/jobs.ts)
 //
 // One JSON object per line, written with a single append, so concurrent writers (several sessions, their
 // hooks) never interleave inside a line. The file is machine-local activity, not a record: it sits in the
@@ -20,7 +21,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-export type ProgressEventName = 'claim' | 'clear' | 'state' | 'moved' | 'agent_start' | 'agent_stop';
+export type ProgressEventName = 'claim' | 'clear' | 'state' | 'moved' | 'agent_start' | 'agent_stop' | 'job_start' | 'job_sample' | 'job_stall' | 'job_end';
 
 export interface ProgressEvent {
   /** ISO time. */
@@ -44,6 +45,16 @@ export interface ProgressEvent {
   agent?: string;
   type?: string;
   ms?: number;
+  /** Job events (src/core/jobs.ts): the job's id, its spec (job_start), the monitor's pid, a count, whether its
+   * process was seen, whether the count moved after a stall, the end state, the minutes a stall has lasted. */
+  job?: string;
+  spec?: import('./jobs.js').JobSpec;
+  pid?: number;
+  count?: number;
+  alive?: boolean;
+  moved?: boolean;
+  state?: string;
+  minutes?: number;
 }
 
 export const STATE_WORDS = ['done', 'running', 'blocked', 'waiting', 'parked'] as const;
@@ -155,6 +166,8 @@ export function activity(events: ProgressEvent[], now = Date.now()): SessionActi
   const running = new Map<string, Map<string, number>>();
   const last = new Map<string, string>();
   for (const e of events) {
+    // A job's monitor writes for hours on its session's behalf: that is not the session at work.
+    if (e.ev.startsWith('job_')) continue;
     last.set(e.session, e.t);
     if (e.ev === 'claim' && e.file && e.item) {
       const k = claimKey(e.session, e.file, e.item);

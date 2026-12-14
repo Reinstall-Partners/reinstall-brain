@@ -1,12 +1,13 @@
 // `meter` with no ref: one row per open epic and open plan, in a hub across its own brain and every spoke (in
 // the hub's project order), in a plain repo for that repo. Each file is read once; a plan or epic is measured
 // with meterFile, and only its headline figures are kept (the tree is dropped).
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { Brain } from './brain.js';
 import { parseFrontmatter } from './frontmatter.js';
 import { planFiles, planHandle } from './next.js';
 import { liveItems, progressLog } from './progress.js';
+import { shownJobs, type Job } from './jobs.js';
 import { brainsFor, epicFiles, meterFile, meterHours, planHeaderStatus, PLAN_CLOSED, type MeterReport } from './meter.js';
 
 export interface MeterRow {
@@ -50,10 +51,16 @@ export interface MeterOverview {
   unsized: UnsizedItem[];
   /** Plans closed by their header Status, or with no open phase. */
   closed: number;
+  /** Background jobs shown in these brains (`job start`), with the brain's name; ended ones stay an hour. */
+  jobs: (Job & { brain: string })[];
 }
 
 const CLOSED = PLAN_CLOSED;
 export { planHeaderStatus };
+
+const realOr = (p: string) => {
+  try { return realpathSync.native(p); } catch { return path.resolve(p); }
+};
 
 /** `<scope>-NNN` for a plan inside brain/plans/<scope>/, else its number. */
 export function planRefId(rel: string): string {
@@ -87,14 +94,14 @@ function row(r: MeterReport, brain: string, ref: string, hub: boolean, sh: { don
 /** The open epics and plans of this brain, and in a hub of every spoke, in the hub's project order. */
 export function meterOverview(scope: Brain): MeterOverview {
   const hub = !!scope.config.hub;
-  const out: MeterOverview = { schema: 1, hub, rows: [], unmeasurable: 0, unsized: [], closed: 0 };
+  const out: MeterOverview = { schema: 1, hub, rows: [], unmeasurable: 0, unsized: [], closed: 0, jobs: [] };
   for (const b of brainsFor(scope, null)) overviewInto(out, b, hub);
   return out;
 }
 
 /** One brain's open epics and plans (its own only, a hub's spokes left out), refs plain. */
 export function brainOverview(b: Brain): MeterOverview {
-  const out: MeterOverview = { schema: 1, hub: false, rows: [], unmeasurable: 0, unsized: [], closed: 0 };
+  const out: MeterOverview = { schema: 1, hub: false, rows: [], unmeasurable: 0, unsized: [], closed: 0, jobs: [] };
   overviewInto(out, b, false);
   return out;
 }
@@ -103,6 +110,9 @@ function overviewInto(out: MeterOverview, b: Brain, hub: boolean): void {
   const name = b.config.name;
   const hours = meterHours(b);
   const live = liveItems(progressLog(b.dir));
+  // A job shows in the brain of its item (or where it was started): a hub's job for a spoke's item is in both logs.
+  const here = realOr(b.root);
+  for (const j of shownJobs(progressLog(b.dir))) if (realOr(j.root) === here && !out.jobs.some((x) => x.id === j.id)) out.jobs.push({ ...j, brain: name });
   const unsized = (kind: 'epic' | 'plan', ref: string, file: string, title: string) => {
     out.unmeasurable++;
     out.unsized.push({ brain: name, ref: hub ? `${name}/${ref}` : ref, kind, title, file });

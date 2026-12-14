@@ -48,7 +48,7 @@ on brains for its own workflows (planning, research, agent swarms); the core nev
     ├── swarm/           optional: swarm-run records, one per finished /swarm run (see Epics)
     ├── <kit folders>/   optional folders owned by kits (for example plans/, research/)
     ├── .gitignore       contains `.local/`
-    └── .local/          NOT committed: index.db, progress.jsonl (live progress) and any kit's live state
+    └── .local/          NOT committed: index.db, progress.jsonl (live progress), jobs/ (job monitors' logs) and any kit's live state
 ```
 
 The folder is named `brain/`, not `.brain/`. Search tools such as ripgrep skip hidden folders by
@@ -528,6 +528,62 @@ hours and waiting summed, session hours the largest); a brain's unsized items si
   (an agent's shell), with `--json`, or with `--once`, it prints once. The old `--watch` flag still names
   the live view on a terminal; when stdout is not a terminal it is refused (exit 2), so an agent cannot
   hang on it.
+
+### Jobs
+
+A long background job (an import, a render, a batch, anything expected to run 5 minutes or more) is registered
+with `reinstall-brain job start`, and `meter` shows it moving. It replaces one-off watcher scripts.
+
+```
+reinstall-brain job start "<name>" [--for <plan|epic>:<ref> <item id>] --count <measure> [--total N]
+                         [--alive <pgrep -f pattern>] [--stall <minutes>]
+reinstall-brain job start "<name>" ... --count-cmd "<shell command printing a number>" ...
+reinstall-brain job stop <id> [--state done|failed]
+reinstall-brain job list
+```
+
+- **What it counts** (`--count`), paths resolved to absolute when the job starts: `lines:<file>` (newlines; a
+  growing file is read on from where the last count stopped), `bytes:<file>`, `files:<dir>[:<glob>]` (files
+  directly in the folder, `*` and `?` over the name; hidden files only when the glob starts with a dot), and
+  `log:<file>:<regex>` (the number in the one capture group of the regex's last match, commas allowed, as in
+  `log:run.log:processed ([\d,]+) rows`). `--count-cmd` is the escape hatch for counts only a command gives (a
+  database `count(*)`): it runs through `/bin/sh` with a 10-second timeout, only in the job's monitor, and its
+  first printed number is the count; a failure or a timeout is no count.
+- **No honest total, no bar.** `--total` is the number the count grows to. Without one, the job shows its count,
+  its rate and the time since it started, never a percent. A total probed once is an assumption: the count stays
+  honest when the total shifts.
+- **Liveness** is separate from progress: `--alive` is a `pgrep -f` pattern that matches the job's process while
+  it runs. Write it as `'[m]y-job'` so the pattern never matches a shell whose own command line holds it.
+- **`--for`** puts the job under an item of a plan or epic (named as `claim` names it: `8`, `U4`, `8/U4`, `S12`);
+  without it the job belongs to the brain it was started in.
+- `job start` prints the job id on its first line, writes `job_start`, and launches the job's **monitor**: a
+  detached process (`reinstall-brain job monitor <id> <log>`, its output in `brain/.local/jobs/<id>.log`). Every
+  10 seconds it reads the count and, with `--alive`, whether the process is there:
+  - the process is gone: `done` when the count reached the total, else `ended`;
+  - with no `--alive`, a count that reaches the total is `done`;
+  - the count has not moved for `--stall` minutes (15) while the job is alive: `job_stall`, once per still stretch;
+    the monitor keeps watching, and the job reads as running again when the count moves;
+  - `job stop` wrote the end (`stopped`, or the `--state` given): the monitor exits at its next sample;
+  - after 48 hours it writes `expired` and exits.
+
+  On finished, ended and stalled it sends one desktop notification (`osascript` on macOS, `notify-send` elsewhere
+  when present, else none; `REINSTALL_BRAIN_NOTIFY=off` turns them off). It exits within one sample of the job's
+  end. Nothing is ever killed: stopping a job's watch never touches the job.
+- **Events** in `progress.jsonl`, in the log of the brain the job was started in and, with `--for`, of the brain
+  that holds the item: `job_start` (`job`, `spec`: name, measure, total, alive, stall_min, ref, file, kind, item,
+  root, from), `job_sample` (`count`, `alive`, `moved` after a stall, the monitor's `pid`), `job_stall` (`count`,
+  `minutes`) and `job_end` (`state`: done, failed, ended, stopped, expired; `count`). Samples are throttled: when
+  the count moved and a minute has passed or it moved by 1% of the total, and a heartbeat every 5 minutes. A
+  running job with no event for 15 minutes reads as `monitor gone`. Job events do not keep a session's claims
+  alive. Their start and end are kept for calibration later; no figure uses them yet.
+- **meter** shows a job as one line, `⧗ <name>  <bar>  1,234/5,000 24% · 120/min · 31m left · running · 8s ago`
+  (rate over the last 10 minutes of samples; the time left at that rate; the age of the count): under its item's
+  row (under the top row when the item has no row of its own in the view, with the item's id), or in a **Jobs**
+  block at the end of `meter <ref>` for any ref of its brain. The bare overview lists every job of its brains in a
+  Jobs block, and the navigator's brain level has a Jobs row that opens to one row per job. Running, stalled and
+  lost jobs show, and ended ones for an hour. `meter` only reads the samples, and re-reads a file-based measure
+  for a fresher count; it never runs a `--count-cmd`. `job list` prints this machine's running jobs in any brain
+  (from a list kept in the config folder, `~/.config/reinstall-brain/jobs.jsonl`); `--json` on any of them.
 
 ### Plan usage
 
