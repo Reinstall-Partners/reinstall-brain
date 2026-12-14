@@ -228,7 +228,9 @@ instruction the skill applies), `plan.roots` and `plan.issues` (`/plan`), `swarm
 `commands.check` and `commands.test`: the project's quick check and its unit tests, each one command
 for the repository or a map from a package folder to that package's command, which every planning
 skill runs instead of inventing its own (`/plan`, **Checks**). `reinstall-brain settings [<key>]`
-prints them. A project set up before these skills shipped with the brain may keep the same keys
+prints them. `meter.hours` (`S`, `M`, `L`: agent hours per size, default 1, 3 and 8), `meter.width`
+(agents on one item at once, default 1) and `meter.owner` (who the owner's queue items `O<n>` wait on)
+are read by `reinstall-brain meter`, which says they are uncalibrated. A project set up before these skills shipped with the brain may keep the same keys
 (`plan`, `swarm`, `prune`, `issues`, `rules`) in `.claude/kit.json`: they are still read, and
 `settings:` wins key by key where both set one.
 

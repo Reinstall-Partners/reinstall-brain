@@ -10,6 +10,7 @@ import { openDb } from '../core/sqlite.js';
 import { doctor } from '../core/doctor.js';
 import { VERSION } from '../core/version.js';
 import { readSettings, getSetting, LEGACY_SETTINGS } from '../core/settings.js';
+import { meter, formatMeter } from '../core/meter.js';
 import { locateBrain, requireBrain } from '../core/brain.js';
 import { lintBrain, refresh, planDrift } from '../core/indexer.js';
 import {
@@ -32,6 +33,9 @@ Read
   sql "<SELECT ...>"                 read-only SQL over the index (table: records)
   goals [--all]                      goals (ranked ones first, in rank order), how many open tasks serve each,
                                      and tasks that serve none
+  meter <plan:REF|epic:REF> [--json] how far a plan or epic has come: percent done by agent hours, agent hours
+                                     and estimated session hours left (critical path), waiting, parked, unread
+                                     states; in a hub <spoke>/epic:REF. Hours per size: settings meter.hours
 
 Order (this brain's own: goals ranked and tasks pinned in brain/priorities.md, keys are bare ids;
 a hub that connects this brain uses it for the goals the hub has not ranked)
@@ -256,6 +260,12 @@ async function main(argv: string[]): Promise<number> {
     case 'where': {
       const brain = requireBrain();
       out({ root: brain.root, dir: brain.dir, name: brain.config.name }, () => console.log(brain.dir));
+      return 0;
+    }
+    case 'meter': {
+      if (!pos[0]) throw new Error('usage: reinstall-brain meter <plan:REF|epic:REF> [--json]');
+      const r = meter(requireBrain(), pos[0]);
+      out(r, () => console.log(formatMeter(r)));
       return 0;
     }
     case 'settings': {

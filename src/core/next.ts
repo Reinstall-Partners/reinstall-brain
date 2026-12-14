@@ -257,7 +257,7 @@ function brainRoots(db: Db): Map<string, string> {
 }
 
 /** Plan files under a brain's brain/plans/ (`NNN_…md`, at any depth), as paths from the repository root. */
-function planFiles(root: string): string[] {
+export function planFiles(root: string): string[] {
   const out: string[] = [];
   const walk = (rel: string) => {
     const abs = path.join(root, rel);
@@ -287,7 +287,7 @@ function addDays(day: string, n: number): string {
 }
 
 /** A plan's handle for people: its tasks' plan_id, else its file's number. */
-function planHandle(planPath: string, planId: string | null): string {
+export function planHandle(planPath: string, planId: string | null): string {
   if (planId) return planId;
   return /\/(\d{3}[a-z]?)_[^/]*$/.exec(planPath)?.[1] ?? path.basename(planPath, '.md');
 }
@@ -490,6 +490,28 @@ function deadline(scope: Brain, db: Db, pick: Candidate | null, record: boolean)
   return null;
 }
 
+/** A scope ref as `--within` and `meter` take it: `[<brain>/](plan|goal|epic):<ref>`. */
+export interface ScopeRef {
+  /** The brain named by a `<brain>/` prefix; else this brain's own name, or null in a hub (any brain). */
+  brain: string | null;
+  /** True when the ref named its brain with a prefix. */
+  prefixed: boolean;
+  kind: 'plan' | 'goal' | 'epic';
+  ref: string;
+}
+
+export function parseScopeRef(scope: Brain, text: string): ScopeRef | null {
+  const m = /^(?:([a-z0-9-]+)\/)?(plan|goal|epic):(.+)$/.exec(text);
+  if (!m) return null;
+  return { brain: m[1] ?? (scope.config.hub ? null : scope.config.name), prefixed: !!m[1], kind: m[2] as ScopeRef['kind'], ref: m[3] };
+}
+
+/** The `epic-NNN` tag an epic number names (`001`, `1`, `<scope>-001`), or null when the ref is not a number. */
+export function epicTagFor(ref: string): string | null {
+  const num = /^(?:([a-z0-9-]+)-)?(\d+)$/.exec(ref);
+  return num ? `epic-${num[1] ? `${num[1]}-` : ''}${num[2].padStart(3, '0')}` : null;
+}
+
 /**
  * What to work on now. `words` narrows to the best match; `alternatives` returns that many more,
  * in order. `record: false` leaves the shown-today state for overdue flags alone.
@@ -499,20 +521,19 @@ function deadline(scope: Brain, db: Db, pick: Candidate | null, record: boolean)
  * (`<brain>/<id>` in a hub), or `pins` (the owner's pinned work).
  */
 export function inScope(scope: Brain, db: Db, within: string): (c: Candidate) => boolean {
-  const own = scope.config.name;
-  const m = /^(?:([a-z0-9-]+)\/)?(plan|goal|epic):(.+)$/.exec(within);
   if (within === 'pins') {
     const pinned = new Set([...orderBuckets(scope, db)].filter(([, b]) => b[0] === -1).map(([k]) => k));
     return (c) => pinned.has(c.key) || (!!c.task && pinned.has(c.task));
   }
+  const m = parseScopeRef(scope, within);
   if (!m) throw new Error(`--within takes plan:<id or path>, goal:<id>, epic:<number or id> or pins, not "${within}"`);
-  const brain = m[1] ?? (scope.config.hub ? null : own);
-  if (m[2] === 'epic') return epicScope(db, brain, m[3]);
-  if (m[2] === 'plan') {
-    const ref = m[3];
+  const brain = m.brain;
+  if (m.kind === 'epic') return epicScope(db, brain, m.ref);
+  if (m.kind === 'plan') {
+    const ref = m.ref;
     return (c) => c.kind === 'plan' && !!c.plan && (c.plan.id === ref || c.plan.key.endsWith(`:${ref}`) || c.plan.key.split(':')[1]?.includes(ref)) && (!brain || c.key.startsWith(`${brain}/`));
   }
-  const goal = brain ? `${brain}/${m[3]}` : m[3];
+  const goal = brain ? `${brain}/${m.ref}` : m.ref;
   return (c) => !!c.goal && (c.goal === goal || c.goal.endsWith(`/${goal}`));
 }
 
@@ -525,10 +546,8 @@ export function inScope(scope: Brain, db: Db, within: string): (c: Candidate) =>
 function epicScope(db: Db, brain: string | null, ref: string): (c: Candidate) => boolean {
   const inBrain = (k: string) => !brain || k.startsWith(`${brain}/`);
   const tagsOf = (r: Row) => JSON.parse(String(r.tags ?? '[]')) as string[];
-  let tag: string | null = null;
-  const num = /^(?:([a-z0-9-]+)-)?(\d+)$/.exec(ref);
-  if (num) tag = `epic-${num[1] ? `${num[1]}-` : ''}${num[2].padStart(3, '0')}`;
-  else {
+  let tag = epicTagFor(ref);
+  if (!tag) {
     const rec = db.prepare("SELECT key, tags FROM items WHERE type = 'epic' AND (id = ? OR key = ?)").all(ref, ref).filter((r) => inBrain(String(r.key)))[0];
     if (!rec) throw new Error(`--within epic:${ref}: no epic record with that id${brain ? ` in ${brain}` : ''}`);
     tag = tagsOf(rec).find((t) => /^epic-.+/.test(t)) ?? null;

@@ -1,0 +1,991 @@
+// `meter`: how far a plan or an epic has come, and how long is left. One tree for both (epic -> track ->
+// slice, plan -> phase -> unit), read from the files as written: track and unit tables found by their header
+// row, sizes (S/M/L) turned into agent hours, State cells read by their leading words, Depends parsed into ids.
+//
+// Two time figures: agent hours (all the work left, summed over agents) and estimated session hours (wall
+// clock: an item's agent hours over its parallel width; a container's is its longest chain through Depends).
+// Waiting and parked items are in neither figure and are listed on their own. Nothing is guessed: a State
+// cell the words below cannot read is `unread`, an item with no size is `unsized`, and both are listed.
+//
+// The JSON (`reinstall-brain meter <ref> --json`) is MeterReport below; a renderer draws from it.
+
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { openBrain, locateBrain, type Brain } from './brain.js';
+import { connectPath } from './hub.js';
+import { parseFrontmatter } from './frontmatter.js';
+import { readSettings, getSetting } from './settings.js';
+import { readPlan, planFiles, planHandle, parseScopeRef, epicTagFor } from './next.js';
+
+// ---- the JSON contract ----
+
+/** The state words (D3). `waiting` carries who in `waiting_on`; `unread` is a cell no rule could read. */
+export type MeterState = 'done' | 'running' | 'open' | 'blocked' | 'waiting' | 'parked' | 'dropped' | 'unread';
+export type MeterSize = 'S' | 'M' | 'L';
+export type MeterKind = 'epic' | 'plan' | 'track' | 'phase' | 'slice' | 'unit';
+
+/** How many leaf items under a node (the node itself when it is a leaf) are in each state. */
+export interface MeterCounts {
+  items: number;
+  done: number;
+  running: number;
+  open: number;
+  blocked: number;
+  waiting: number;
+  parked: number;
+  dropped: number;
+  unread: number;
+  /** Done, running, open or blocked, but with no size: left out of every figure. */
+  unsized: number;
+}
+
+export interface MeterFigures {
+  /** Agent hours of the counted items: sized, and done, running, open or blocked. */
+  agent_hours_total: number;
+  agent_hours_done: number;
+  agent_hours_left: number;
+  /** agent_hours_done over agent_hours_total, 0-100, one decimal; null when nothing is counted. */
+  percent_done: number | null;
+  /** Estimated session hours left: a leaf's agent hours left over the width; a container's longest chain. */
+  session_hours_left: number;
+  counts: MeterCounts;
+  /** Items waiting, per who (`owner` for the owner's queue items, O<n>). */
+  waiting_on: Record<string, number>;
+}
+
+/** A slice's link to plan phases it names in Covers ("Plan 012 Phase 3", "Plan 012 Phases 1-2"). */
+export interface MeterLink {
+  /** The words that named it. */
+  text: string;
+  /** The plan's number as written. */
+  plan: string;
+  phases: string[];
+  /** The plan file, from the repository root; null when no plan has that number. */
+  file: string | null;
+  resolved: boolean;
+  /**
+   * True when the slice's figures come from the phases (they are its children). False when its own State is
+   * done, dropped, parked or waiting: a slice the epic has closed or set aside is not reopened by its plan.
+   */
+  used: boolean;
+  /** Other plan phases the Covers text names after the first (taken as other names for the same work). */
+  aliases: string[];
+}
+
+export interface MeterNode {
+  /** Unique in the report: `track:A/S12`, `phase:8/U4`, `track:K/S128/plan:085/phase:8/U4`. */
+  key: string;
+  /** As the file writes it: `S12`, `U4`, `8.1`, a track's letter, a phase's number. */
+  id: string;
+  kind: MeterKind;
+  title: string;
+  /** The file it was read from, from the repository root (a linked phase comes from its plan). */
+  file: string;
+  line: number;
+  size: MeterSize | null;
+  /** The Size cell or `**Size:**` line as written. */
+  size_text: string | null;
+  /** A leaf's agent hours when whole: from its size, or lent by the slice that links it. Null when unsized. */
+  hours: number | null;
+  hours_from: 'size' | 'slice' | null;
+  state: MeterState;
+  /** Who a `waiting` item waits on. */
+  waiting_on: string | null;
+  /** The State cell or `**Status:**` line, whole. */
+  state_text: string | null;
+  state_from: 'cell' | 'status' | 'items' | 'children' | 'link' | 'none';
+  /** 0-1: done 1, running its checklist's share or 0.5, else 0; a container's is its percent_done / 100. */
+  fraction_done: number;
+  /** A plan phase's `- [ ]` / `- [x]` items. */
+  checklist: { done: number; total: number } | null;
+  /** Ids this item depends on, in the same file (an epic: any track). */
+  depends: string[];
+  depends_text: string | null;
+  link: MeterLink | null;
+  /** The table row as written, by header; cells past the header are `+1`, `+2`. */
+  cells: Record<string, string>;
+  notes: string[];
+  /** A container's longest chain, as its children's keys in order (first to last). */
+  critical_path: string[];
+  figures: MeterFigures;
+  children: MeterNode[];
+}
+
+/** A pointer to one item, for the report's lists. */
+export interface MeterItemRef {
+  key: string;
+  id: string;
+  title: string;
+  file: string;
+  line: number;
+  /** What the list is about: the unread cell, why a link did not resolve, the unknown dependency. */
+  text?: string;
+}
+
+export interface MeterReport {
+  schema: 1;
+  /** The ref as given (`epic:001`, `spoke/plan:012`). */
+  ref: string;
+  kind: 'epic' | 'plan';
+  brain: string;
+  /** Absolute path of the epic or plan file. */
+  file: string;
+  title: string;
+  hours_per_size: MeterHours & { calibrated: false; from: 'default' | 'settings' };
+  figures: MeterFigures;
+  /** The whole epic's or plan's longest chain of open work, first to last. */
+  critical_path: (MeterItemRef & { session_hours_left: number })[];
+  waiting: { who: string; items: MeterItemRef[] }[];
+  parked: MeterItemRef[];
+  unread: MeterItemRef[];
+  unsized: MeterItemRef[];
+  /** Slices that name a plan phase the meter could not link (with why). */
+  unlinked: MeterItemRef[];
+  /** Linked slices whose own State and their plan phases disagree (with both). */
+  differs: MeterItemRef[];
+  /** Dependency cycles, as ids; each was cut once to measure. */
+  cycles: string[][];
+  /** Depends entries that name no item (`text` is the entry) or words that name no id. */
+  unknown_deps: MeterItemRef[];
+  notes: string[];
+  root: MeterNode;
+}
+
+// ---- hours per size (D4) ----
+
+export interface MeterHours {
+  S: number;
+  M: number;
+  L: number;
+  /** Agents working one item at once: session hours = agent hours / width. */
+  width: number;
+  /** Who the owner's queue items (O<n> in Depends) wait on. */
+  owner: string;
+}
+
+export const DEFAULT_HOURS: MeterHours = { S: 1, M: 3, L: 8, width: 1, owner: 'owner' };
+
+/** `meter:` in the brain's settings: `hours: {S, M, L}`, `width`, `owner`. Anything missing keeps its default. */
+export function meterHours(brain: Brain): MeterHours & { from: 'default' | 'settings' } {
+  const s = getSetting(readSettings(brain), 'meter') as Record<string, any> | undefined;
+  const h = { ...DEFAULT_HOURS };
+  let from: 'default' | 'settings' = 'default';
+  const num = (v: unknown) => (typeof v === 'number' && v > 0 ? v : typeof v === 'string' && Number(v) > 0 ? Number(v) : null);
+  if (s && typeof s === 'object') {
+    for (const k of ['S', 'M', 'L'] as const) {
+      const v = num(s.hours?.[k]);
+      if (v !== null) { h[k] = v; from = 'settings'; }
+    }
+    const w = num(s.width);
+    if (w !== null) { h.width = w; from = 'settings'; }
+    if (typeof s.owner === 'string' && s.owner.trim()) h.owner = s.owner.trim().toLowerCase();
+  }
+  return { ...h, from };
+}
+
+// ---- tables ----
+
+/** One markdown table row's cells. A `|` inside backticks or escaped `\|` stays in its cell. */
+export function splitRow(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const naive = () => s.split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, '|').trim());
+  const cells: string[] = [];
+  let cur = '';
+  let tick = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\' && s[i + 1] === '|') { cur += '|'; i++; continue; }
+    if (c === '`') tick = !tick;
+    if (c === '|' && !tick) { cells.push(cur.trim()); cur = ''; continue; }
+    cur += c;
+  }
+  if (tick) return naive(); // an unmatched backtick: don't let it swallow the row
+  cells.push(cur.trim());
+  return cells;
+}
+
+export interface TableRow { line: number; cells: string[] }
+export interface Table { line: number; header: string[]; rows: TableRow[] }
+
+/** Every markdown table in lines [from, to) (1-based line numbers in the result). */
+export function readTables(lines: string[], from = 0, to = lines.length): Table[] {
+  const out: Table[] = [];
+  for (let i = from; i < to - 1; i++) {
+    if (!/^\s*\|/.test(lines[i]) || !/^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) continue;
+    const t: Table = { line: i + 1, header: splitRow(lines[i]), rows: [] };
+    let j = i + 2;
+    for (; j < to && /^\s*\|/.test(lines[j]); j++) t.rows.push({ line: j + 1, cells: splitRow(lines[j]) });
+    out.push(t);
+    i = j - 1;
+  }
+  return out;
+}
+
+type Col = 'id' | 'covers' | 'size' | 'depends' | 'state' | 'task';
+const COLS: [Col, RegExp][] = [
+  ['id', /^(slice|unit)s?$/i],
+  ['covers', /^(covers?|what|title)$/i],
+  ['size', /^size$/i],
+  ['depends', /^depends(\s+on)?$/i],
+  ['state', /^(state|status)$/i],
+  ['task', /^tasks?$/i],
+];
+
+/** A table's columns by role; null when it is not an item table (an id column named Slice or Unit, plus Size or State). */
+export function itemColumns(header: string[]): Partial<Record<Col, number>> | null {
+  const cols: Partial<Record<Col, number>> = {};
+  header.forEach((h, i) => {
+    const name = h.replace(/[*_`]/g, '').trim();
+    for (const [c, re] of COLS) if (cols[c] === undefined && re.test(name)) cols[c] = i;
+  });
+  if (cols.id === undefined || (cols.size === undefined && cols.state === undefined)) return null;
+  return cols;
+}
+
+// ---- state words (D3) ----
+
+const STATE_WORDS: [Exclude<MeterState, 'waiting' | 'unread'>, RegExp][] = [
+  ['done', /^(done|on main|deployed|released|shipped|merged|passed|complete|completed|closed|finished|live)\b/],
+  ['running', /^(running|in review|in fixes|in progress|under review|started|building)\b/],
+  ['dropped', /^(dropped|moved to|superseded|cancell?ed|won'?t do|not needed)\b/],
+  ['parked', /^parked\b/],
+  ['blocked', /^blocked\b/],
+  ['open', /^(open|not started|to ?do|ready|planned)\b/],
+];
+
+/**
+ * A State cell (or a `**Status:**` line) read by its leading words: markdown marks and a leading date are
+ * skipped. `needs <Name>'s word` and `waits on <Name>` are waiting on that name. Anything else is unread.
+ */
+export function readState(text: string | null | undefined): { state: MeterState; who: string | null } {
+  const raw = (text ?? '').replace(/^[\s*_`>~]+/, '').replace(/^\d{4}-\d{2}-\d{2}\b[\s:,—–-]*/, '').replace(/^[\s*_`]+/, '');
+  if (!raw) return { state: 'unread', who: null };
+  const wait = /^(?:needs|waits on|waiting on|waiting for)\s+([A-Z][\w-]*)(?:'s\b|\b)/.exec(raw.replace(/^(\w)/, (c) => c.toLowerCase()));
+  if (wait) return { state: 'waiting', who: wait[1].toLowerCase() };
+  const lower = raw.toLowerCase();
+  for (const [state, re] of STATE_WORDS) if (re.test(lower)) return { state, who: null };
+  return { state: 'unread', who: null };
+}
+
+/** A Size cell or `**Size:**` value: S, M or L at its start; anything else is no size. */
+export function readSize(text: string | null | undefined): MeterSize | null {
+  const m = /^[\s*_`]*(S|M|L)\b/i.exec(text ?? '');
+  return m ? (m[1].toUpperCase() as MeterSize) : null;
+}
+
+// ---- dependencies ----
+
+export interface ParsedDepends {
+  ids: string[];
+  /** The owner's queue items (O<n>) named. */
+  owner: string[];
+  /** Plan phases named ("Plan 012 Phase 3 done"). */
+  plans: { plan: string; phase: string }[];
+  /** Ids that look like this file's ids but name no item. */
+  missing: string[];
+  /** Parts that name nothing the meter can follow. */
+  words: string[];
+}
+
+const ID_TOKEN = /\b([A-Z]{1,3}\d+[a-z]?|\d+\.\d+[a-z]?)\b/g;
+const PLAN_PHASE = /\bPlan\s+(\d{2,4}[a-z]?)\s+Phases?\s+(\d+[a-z]?\b(?:\s*(?:[-–]|to|and|,|&)\s*\d+[a-z]?\b)*)/gi;
+
+/** The shape of an id (`S`, `U`, or `.` for dotted ids like 8.1), to tell an unknown id from a word. */
+export function idShape(id: string): string {
+  return /^\d+\.\d+/.test(id) ? '.' : (/^[A-Z]+/.exec(id)?.[0] ?? '');
+}
+
+/** Split on `sep` where it is not inside parentheses. */
+function splitOutside(text: string, sep: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = '';
+  for (const c of text) {
+    if (c === '(') depth++;
+    if (c === ')') depth = Math.max(0, depth - 1);
+    if (c === sep && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
+    cur += c;
+  }
+  out.push(cur.trim());
+  return out.filter(Boolean);
+}
+
+/** Every number a phase list names: `1-2` -> 1, 2; `3, 6 and 7` -> 3, 6, 7. */
+function phaseList(text: string): string[] {
+  const out: string[] = [];
+  for (const part of text.split(/\s*(?:,|and|&)\s*/)) {
+    const r = /^(\d+)\s*(?:[-–]|to)\s*(\d+)$/.exec(part.trim());
+    if (r && Number(r[2]) >= Number(r[1]) && Number(r[2]) - Number(r[1]) < 50) for (let n = Number(r[1]); n <= Number(r[2]); n++) out.push(String(n));
+    else if (/^\d+[a-z]?$/.test(part.trim())) out.push(part.trim().toLowerCase());
+  }
+  return out;
+}
+
+/**
+ * A Depends cell: `none`, `—`, ids (`S3`, `S3's interfaces`, `U1-U4`, `8.1`), the owner's queue (`O2`), plan
+ * phases. `known` holds every id in the file; tokens shaped like them but unknown are `missing`.
+ */
+export function parseDepends(text: string | null | undefined, known: Set<string>): ParsedDepends {
+  const out: ParsedDepends = { ids: [], owner: [], plans: [], missing: [], words: [] };
+  const shapes = new Set([...known].map(idShape));
+  const add = (id: string) => { if (!out.ids.includes(id)) out.ids.push(id); };
+  const t = (text ?? '').trim();
+  if (!t || /^[\s—–\-]*$/.test(t)) return out;
+  for (const part0 of splitOutside(t, ';')) {
+    let part = part0;
+    let named = false;
+    for (const m of part.matchAll(PLAN_PHASE)) {
+      for (const ph of phaseList(m[2])) out.plans.push({ plan: m[1], phase: ph });
+      named = true;
+    }
+    part = part.replace(PLAN_PHASE, ' ');
+    for (const m of part.matchAll(/(?<![\w'])O(\d+)?(?![\w'])/g)) { out.owner.push(`O${m[1] ?? ''}`); named = true; }
+    // Ranges first: S70-S75, U1-U4, U1-4.
+    part = part.replace(/\b([A-Z]{1,3})(\d+)\s*[-–]\s*(?:\1)?(\d+)\b/g, (all, p: string, a: string, b: string) => {
+      if (!shapes.has(p)) return all;
+      const lo = Number(a), hi = Number(b);
+      const hits = [...known].filter((k) => { const m = /^([A-Z]+)(\d+)/.exec(k); return !!m && m[1] === p && Number(m[2]) >= lo && Number(m[2]) <= hi; });
+      if (hits.length) hits.forEach(add); else out.missing.push(all);
+      named = true;
+      return ' ';
+    });
+    for (const m of part.matchAll(ID_TOKEN)) {
+      const id = m[1];
+      if (!shapes.has(idShape(id))) continue;
+      if (known.has(id)) add(id); else if (!out.missing.includes(id)) out.missing.push(id);
+      named = true;
+    }
+    const bare = part.replace(/\([^)]*\)/g, '').trim().toLowerCase();
+    if (!named && bare && !/\b(none|nothing)\b|^n\/?a\b|^[—–-]+$/.test(bare)) out.words.push(part0.trim());
+  }
+  return out;
+}
+
+// ---- links (D2) ----
+
+/** The first `Plan NNN Phase N` a Covers text names, with any later ones as aliases. Part of a phase (`Phase 8 item 0`, `Phase 10.2`) is not a link. */
+export function findLink(text: string): { plan: string; phases: string[]; text: string; part: boolean; aliases: string[] } | null {
+  const ms = [...text.matchAll(PLAN_PHASE)];
+  if (!ms.length) return null;
+  const m = ms[0];
+  const after = text.slice(m.index! + m[0].length);
+  const sub = /^\.\d[\w.]*(?:\s*[-–]\s*[\d.]+\w*)?/.exec(after)?.[0];
+  const item = /^\s+(?:items?|units?|steps?)\s+[\w.]+/i.exec(after)?.[0];
+  return { plan: m[1], phases: phaseList(m[2]), text: m[0] + (sub ?? item ?? ''), part: !!(sub || item), aliases: ms.slice(1).map((x) => x[0]) };
+}
+
+// ---- reading files into a tree ----
+
+interface Ctx {
+  hours: MeterHours;
+  /** Repository root of the brain being read. */
+  root: string;
+  /** Plan files by number, read on demand. */
+  plans: Map<string, { file: string; tree: MeterNode } | null>;
+  notes: string[];
+}
+
+function blankFigures(): MeterFigures {
+  return {
+    agent_hours_total: 0, agent_hours_done: 0, agent_hours_left: 0, percent_done: null, session_hours_left: 0,
+    counts: { items: 0, done: 0, running: 0, open: 0, blocked: 0, waiting: 0, parked: 0, dropped: 0, unread: 0, unsized: 0 },
+    waiting_on: {},
+  };
+}
+
+function node(p: Partial<MeterNode> & Pick<MeterNode, 'key' | 'id' | 'kind' | 'title' | 'file' | 'line'>): MeterNode {
+  return {
+    size: null, size_text: null, hours: null, hours_from: null, state: 'unread', waiting_on: null, state_text: null,
+    state_from: 'none', fraction_done: 0, checklist: null, depends: [], depends_text: null, link: null, cells: {},
+    notes: [], critical_path: [], figures: blankFigures(), children: [], ...p,
+  };
+}
+
+function headingLevel(line: string): number {
+  return /^(#{1,6})\s/.exec(line)?.[1].length ?? 0;
+}
+
+/** Where a heading's section ends: the next heading at its level or above (0-based index, exclusive). */
+function sectionEnd(lines: string[], start: number, level: number): number {
+  for (let i = start + 1; i < lines.length; i++) {
+    const l = headingLevel(lines[i]);
+    if (l && l <= level) return i;
+  }
+  return lines.length;
+}
+
+/** Item rows from the tables in [from, to): one node each, with depends left as text for later. */
+function rowsToItems(lines: string[], from: number, to: number, file: string, kind: 'slice' | 'unit', keyPrefix: string, hours: MeterHours): { items: MeterNode[]; deps: Map<MeterNode, string> } {
+  const items: MeterNode[] = [];
+  const deps = new Map<MeterNode, string>();
+  for (const t of readTables(lines, from, to)) {
+    const cols = itemColumns(t.header);
+    if (!cols) continue;
+    for (const r of t.rows) {
+      const id = (r.cells[cols.id!] ?? '').replace(/[*_`]/g, '').trim();
+      if (!id) continue;
+      const cells: Record<string, string> = {};
+      t.header.forEach((h, i) => { if (r.cells[i] !== undefined) cells[h] = r.cells[i]; });
+      r.cells.slice(t.header.length).forEach((c, i) => { cells[`+${i + 1}`] = c; });
+      const notes: string[] = [];
+      const get = (c: Col) => (cols[c] !== undefined ? r.cells[cols[c]!] : undefined);
+      let stateText = get('state');
+      let sizeText = get('size');
+      let depText = get('depends');
+      if (r.cells.length < t.header.length) {
+        // A short row: its last cell is taken for the State when State is the last column; the cells between are unknown.
+        notes.push(`the row has ${r.cells.length} cells, its header ${t.header.length}`);
+        if (cols.state === t.header.length - 1) {
+          stateText = r.cells[r.cells.length - 1];
+          const known = r.cells.length - 1;
+          if (cols.size !== undefined && cols.size >= known) sizeText = undefined;
+          if (cols.depends !== undefined && cols.depends >= known) depText = undefined;
+        }
+      }
+      if (r.cells.length > t.header.length) notes.push(`${r.cells.length - t.header.length} cell(s) past the header, kept as +1…`);
+      const size = readSize(sizeText);
+      const st = readState(stateText);
+      const n = node({
+        key: `${keyPrefix}${id}`, id, kind, title: (get('covers') ?? id).trim(), file, line: r.line,
+        size, size_text: sizeText?.trim() || null, hours: size ? hours[size] : null, hours_from: size ? 'size' : null,
+        state: st.state, waiting_on: st.who, state_text: stateText?.trim() ?? null, state_from: stateText ? 'cell' : 'none',
+        depends_text: depText?.trim() || null, cells, notes,
+      });
+      if (sizeText && !size && !/^[\s—–\-]*$/.test(sizeText)) n.notes.push(`size "${sizeText.trim()}" is not S, M or L`);
+      items.push(n);
+      deps.set(n, depText ?? '');
+    }
+  }
+  return { items, deps };
+}
+
+/** Resolve each item's Depends among `all` (ids unique in the file); the owner's queue makes an open item wait. */
+function resolveDepends(deps: Map<MeterNode, string>, all: MeterNode[], hours: MeterHours, linked?: Map<string, MeterNode>): void {
+  const known = new Set(all.map((n) => n.id));
+  for (const [n, text] of deps) {
+    const d = parseDepends(text, known);
+    n.depends = d.ids.filter((x) => x !== n.id);
+    for (const p of d.plans) {
+      const via = linked?.get(`${p.plan}#${p.phase}`);
+      if (via && via !== n && !n.depends.includes(via.id)) n.depends.push(via.id);
+      else if (!via) d.words.push(`Plan ${p.plan} Phase ${p.phase}`);
+    }
+    if (d.owner.length && (n.state === 'open' || n.state === 'blocked')) {
+      n.state = 'waiting';
+      n.waiting_on = hours.owner;
+      n.notes.push(`waits on the owner's queue (${d.owner.join(', ')})`);
+    }
+    for (const m of d.missing) n.notes.push(`depends on ${m}, which no row names`);
+    for (const w of d.words) n.notes.push(`depends on "${w}"`);
+    (n as MeterNode & { _unknown?: string[] })._unknown = [...d.missing, ...d.words];
+  }
+}
+
+/** A plan file as a tree: phases (reusing readPlan), each with its unit table, `**Size:**` and `**Status:**` lines. */
+export function readPlanTree(text: string, file: string, hours: MeterHours, keyPrefix = ''): MeterNode {
+  const doc = readPlan(text);
+  const lines = text.split(/\r?\n/);
+  const root = node({ key: `${keyPrefix}plan`, id: planHandle(file, null), kind: 'plan', title: doc.title || path.basename(file, '.md'), file, line: 1 });
+  doc.phases.forEach((ph, i) => {
+    const start = ph.line - 1;
+    const level = headingLevel(lines[start]);
+    const nextPhase = doc.phases[i + 1] ? doc.phases[i + 1].line - 1 : lines.length;
+    const end = Math.min(sectionEnd(lines, start, level), nextPhase);
+    const key = `${keyPrefix}phase:${ph.num}`;
+    const n = node({ key, id: ph.num, kind: 'phase', title: ph.title, file, line: ph.line });
+    let status: string | null = null;
+    let sizeText: string | null = null;
+    for (let j = start + 1; j < end; j++) {
+      const s = /^\s*\*\*Status:?\*\*:?\s*(.*)$/i.exec(lines[j]);
+      if (s && status === null) status = s[1].trim();
+      const z = /^\s*\*\*Size:?\*\*:?\s*(.*)$/i.exec(lines[j]);
+      if (z && sizeText === null) sizeText = z[1].trim();
+    }
+    const ticked = ph.items.filter((x) => x.done).length;
+    n.checklist = ph.items.length ? { done: ticked, total: ph.items.length } : null;
+    n.state_text = status;
+    n.size_text = sizeText;
+    const { items, deps } = rowsToItems(lines, start + 1, end, file, 'unit', `${key}/`, hours);
+    if (items.length) {
+      resolveDepends(deps, items, hours);
+      n.children = items;
+      n.state_from = 'children';
+      if (ph.items.some((x) => !x.done)) n.notes.push(`${ph.items.filter((x) => !x.done).length} open checklist item(s) beside the unit table, not counted: the units are the phase's work`);
+      if (sizeText) n.notes.push(`its **Size:** line is not used: the units are sized`);
+    } else {
+      n.size = readSize(sizeText);
+      n.hours = n.size ? hours[n.size] : null;
+      n.hours_from = n.size ? 'size' : null;
+      const st = status !== null ? readState(status) : { state: 'unread' as MeterState, who: null };
+      if (status !== null && st.state !== 'unread') {
+        n.state = st.state; n.waiting_on = st.who; n.state_from = 'status';
+      } else if (ph.items.length) {
+        n.state = ticked === ph.items.length ? 'done' : ticked > 0 ? 'running' : 'open';
+        n.state_from = 'items';
+        if (status !== null) n.notes.push('its Status line is unread; its state comes from its checklist');
+      } else if (status === null) {
+        n.state = ph.done ? 'done' : 'open';
+        n.state_from = 'none';
+      } else {
+        n.state = 'unread'; n.state_from = 'status';
+      }
+    }
+    root.children.push(n);
+  });
+  if (!doc.phases.length) root.notes.push('no `## Phase N` headings: nothing to measure');
+  return root;
+}
+
+/** An epic file as a tree: tracks (`### Track X: …` headings), each with its slice table. */
+export function readEpicTree(text: string, file: string, hours: MeterHours): { root: MeterNode; deps: Map<MeterNode, string> } {
+  const { data, body } = parseFrontmatter(text);
+  const offset = text.split(/\r?\n/).length - body.split(/\r?\n/).length;
+  const lines = text.split(/\r?\n/);
+  const title = /^#\s+(.*)$/m.exec(body)?.[1]?.trim() ?? String(data.title ?? path.basename(file, '.md'));
+  const root = node({ key: 'epic', id: String((data.meta as any)?.epic_id ?? data.id ?? path.basename(file).slice(0, 3)), kind: 'epic', title, file, line: 1 });
+  const deps = new Map<MeterNode, string>();
+  const tracks: { start: number; end: number; n: MeterNode }[] = [];
+  for (let i = offset; i < lines.length; i++) {
+    const h = /^(#{2,4})\s+Track\s+([A-Za-z0-9]+)\b[\s:.—–-]*(.*)$/.exec(lines[i]);
+    if (!h) continue;
+    const id = h[2];
+    tracks.push({ start: i, end: sectionEnd(lines, i, h[1].length), n: node({ key: `track:${id}`, id, kind: 'track', title: h[3].trim(), file, line: i + 1, state_from: 'children' }) });
+  }
+  const loose = node({ key: 'track:-', id: '-', kind: 'track', title: 'slices outside any track', file, line: 1, state_from: 'children' });
+  const inTrack = (line: number) => tracks.some((t) => line - 1 >= t.start && line - 1 < t.end);
+  for (const t of tracks) {
+    const r = rowsToItems(lines, t.start + 1, t.end, file, 'slice', `${t.n.key}/`, hours);
+    t.n.children = r.items;
+    for (const [k, v] of r.deps) deps.set(k, v);
+  }
+  const rest = rowsToItems(lines, offset, lines.length, file, 'slice', 'track:-/', hours);
+  for (const it of rest.items) if (!inTrack(it.line)) { loose.children.push(it); deps.set(it, rest.deps.get(it) ?? ''); }
+  root.children = tracks.map((t) => t.n);
+  if (loose.children.length) root.children.push(loose);
+  if (!tracks.length) root.notes.push('no `### Track X` headings');
+  return { root, deps };
+}
+
+// ---- figures ----
+
+const COUNTED: MeterState[] = ['done', 'running', 'open', 'blocked'];
+const round = (x: number) => Math.round(x * 100) / 100;
+
+function leafFigures(n: MeterNode, hours: MeterHours): void {
+  const f = blankFigures();
+  f.counts.items = 1;
+  f.counts[n.state] += 1;
+  if (n.state === 'waiting') f.waiting_on[n.waiting_on ?? 'someone'] = 1;
+  n.fraction_done = n.state === 'done' ? 1 : n.state === 'running' ? (n.checklist && n.checklist.total ? n.checklist.done / n.checklist.total : 0.5) : 0;
+  if (COUNTED.includes(n.state)) {
+    if (n.hours === null) f.counts.unsized = 1;
+    else {
+      f.agent_hours_total = n.hours;
+      f.agent_hours_done = n.hours * n.fraction_done;
+      f.agent_hours_left = n.hours - f.agent_hours_done;
+      f.session_hours_left = f.agent_hours_left / hours.width;
+    }
+  }
+  f.percent_done = f.agent_hours_total > 0 ? (f.agent_hours_done / f.agent_hours_total) * 100 : null;
+  n.figures = f;
+}
+
+/** Sum the children's figures into `n` (session hours are set by the caller). */
+function sumFigures(n: MeterNode): void {
+  const f = blankFigures();
+  for (const c of n.children) {
+    f.agent_hours_total += c.figures.agent_hours_total;
+    f.agent_hours_done += c.figures.agent_hours_done;
+    f.agent_hours_left += c.figures.agent_hours_left;
+    for (const k of Object.keys(f.counts) as (keyof MeterCounts)[]) f.counts[k] += c.figures.counts[k];
+    for (const [w, x] of Object.entries(c.figures.waiting_on)) f.waiting_on[w] = (f.waiting_on[w] ?? 0) + x;
+  }
+  f.percent_done = f.agent_hours_total > 0 ? (f.agent_hours_done / f.agent_hours_total) * 100 : null;
+  n.figures = f;
+  n.fraction_done = f.percent_done === null ? 0 : f.percent_done / 100;
+  const c = f.counts;
+  const live = c.done + c.running + c.open + c.blocked;
+  n.state = live && c.done === live ? 'done' : c.running || (c.done && live > c.done) ? 'running' : c.blocked && !c.open ? 'blocked' : c.open || c.blocked ? 'open' : c.waiting ? 'waiting' : c.parked ? 'parked' : c.dropped && c.dropped === c.items ? 'dropped' : c.unread ? 'unread' : 'open';
+  if (n.state === 'waiting') n.waiting_on = Object.keys(f.waiting_on)[0] ?? null;
+}
+
+/**
+ * The longest chain through Depends among `nodes`, weighted by session hours left. Deps outside `nodes`
+ * are not followed. A cycle is cut where it closes and reported.
+ */
+export function longestChain(nodes: MeterNode[], cycles: string[][]): { hours: number; path: MeterNode[] } {
+  const byId = new Map<string, MeterNode>();
+  for (const n of nodes) if (!byId.has(n.id)) byId.set(n.id, n);
+  const memo = new Map<MeterNode, { hours: number; path: MeterNode[] }>();
+  const stack: MeterNode[] = [];
+  const seen = new Set<string>(cycles.map((c) => c.slice(0, -1).sort().join(',')));
+  const visit = (n: MeterNode): { hours: number; path: MeterNode[] } => {
+    const m = memo.get(n);
+    if (m) return m;
+    stack.push(n);
+    let best = { hours: 0, path: [] as MeterNode[] };
+    for (const id of n.depends) {
+      const d = byId.get(id);
+      if (!d) continue;
+      const at = stack.indexOf(d);
+      if (at >= 0) {
+        const cyc = stack.slice(at).map((x) => x.id);
+        const sig = [...cyc].sort().join(',');
+        if (!seen.has(sig)) { seen.add(sig); cycles.push([...cyc, d.id]); }
+        continue;
+      }
+      const r = visit(d);
+      if (r.hours > best.hours) best = r;
+    }
+    stack.pop();
+    const res = { hours: best.hours + n.figures.session_hours_left, path: [...best.path, n] };
+    memo.set(n, res);
+    return res;
+  };
+  let top = { hours: 0, path: [] as MeterNode[] };
+  for (const n of nodes) {
+    const r = visit(n);
+    if (r.hours > top.hours) top = r;
+  }
+  return { hours: top.hours, path: top.path.filter((x) => x.figures.session_hours_left > 0) };
+}
+
+/** One phase: a leaf, or its units chained through their Depends. */
+function measurePhase(ph: MeterNode, hours: MeterHours, cycles: string[][]): void {
+  if (!ph.children.length) return leafFigures(ph, hours);
+  for (const u of ph.children) leafFigures(u, hours);
+  sumFigures(ph);
+  const ch = longestChain(ph.children, cycles);
+  ph.figures.session_hours_left = ch.hours;
+  ph.critical_path = ch.path.map((x) => x.key);
+}
+
+/** Figures for a plan tree: units chain inside their phase; phases, which state no dependencies, run side by side. */
+export function measurePlan(root: MeterNode, hours: MeterHours, cycles: string[][]): void {
+  for (const ph of root.children) measurePhase(ph, hours, cycles);
+  sumFigures(root);
+  const ch = longestChain(root.children, cycles);
+  root.figures.session_hours_left = ch.hours;
+  root.critical_path = ch.path.map((x) => x.key);
+}
+
+function cloneTree(n: MeterNode, prefix: string): MeterNode {
+  return { ...n, key: `${prefix}${n.key}`, notes: [...n.notes], depends: [...n.depends], cells: { ...n.cells }, figures: blankFigures(), critical_path: [], children: n.children.map((c) => cloneTree(c, prefix)) };
+}
+
+/** A plan in the same brain by its number, read once. */
+function planByNumber(ctx: Ctx, num: string): { file: string; tree: MeterNode } | null {
+  const want = /^\d+$/.test(num) ? num.padStart(3, '0') : num;
+  if (ctx.plans.has(want)) return ctx.plans.get(want)!;
+  const files = planFiles(ctx.root).filter((p) => planHandle(p, null) === want);
+  // A plan directory holds its plan as NNN_…/NNN_….md; prefer the shallowest file.
+  files.sort((a, b) => a.split('/').length - b.split('/').length);
+  const file = files[0];
+  const got = file ? { file, tree: readPlanTree(readFileSync(path.join(ctx.root, file), 'utf8'), file, ctx.hours) } : null;
+  if (files.length > 1) ctx.notes.push(`Plan ${want}: ${files.length} plan files carry that number; read ${file}`);
+  ctx.plans.set(want, got);
+  return got;
+}
+
+/** Link each slice that names a plan phase; the slice's figures then come from that phase (D2). */
+/** Own states a link does not override. */
+const KEEP_OWN: MeterState[] = ['done', 'dropped', 'parked', 'waiting'];
+
+function linkSlices(slices: MeterNode[], ctx: Ctx, unlinked: MeterItemRef[], differs: MeterItemRef[]): Map<string, MeterNode> {
+  const byPhase = new Map<string, MeterNode>();
+  for (const s of slices) {
+    const l = findLink(s.title);
+    if (!l) continue;
+    const ref = (text: string): MeterItemRef => ({ key: s.key, id: s.id, title: s.title, file: s.file, line: s.line, text });
+    if (l.part) {
+      s.notes.push(`names part of a plan phase ("${l.text}"): keeps its own figures`);
+      unlinked.push(ref(`names part of a phase: ${l.text}`));
+      continue;
+    }
+    const plan = planByNumber(ctx, l.plan);
+    const link: MeterLink = { text: l.text, plan: l.plan, phases: l.phases, file: plan?.file ?? null, resolved: false, used: false, aliases: l.aliases };
+    s.link = link;
+    if (!plan) {
+      s.notes.push(`no Plan ${l.plan} in this brain: keeps its own figures`);
+      unlinked.push(ref(`no Plan ${l.plan} in this brain`));
+      continue;
+    }
+    const phases = l.phases.map((p) => plan.tree.children.find((ph) => ph.id === p));
+    const missing = l.phases.filter((_, i) => !phases[i]);
+    if (missing.length) {
+      s.notes.push(`Plan ${l.plan} has no Phase ${missing.join(', ')}: keeps its own figures`);
+      unlinked.push(ref(`Plan ${l.plan} has no Phase ${missing.join(', ')}`));
+      continue;
+    }
+    link.resolved = true;
+    const linked = (phases as MeterNode[]).map((ph) => cloneTree(ph, `${s.key}/plan:${l.plan}/`));
+    if (KEEP_OWN.includes(s.state)) {
+      const theirs = linked.map((ph) => `Phase ${ph.id} ${ph.state}`).join(', ');
+      if (linked.some((ph) => ph.state !== s.state)) {
+        s.notes.push(`its own State (${s.state}) stands; Plan ${l.plan} reads ${theirs}`);
+        differs.push(ref(`own ${s.state}; Plan ${l.plan} ${theirs}`));
+      }
+    } else {
+      link.used = true;
+      s.children = linked;
+    }
+    for (const p of l.phases) {
+      const k = `${l.plan.padStart(3, '0')}#${p}`;
+      const other = byPhase.get(k);
+      if (other) {
+        s.notes.push(`Plan ${l.plan} Phase ${p} is also linked by ${other.id}: counted twice`);
+        other.notes.push(`Plan ${l.plan} Phase ${p} is also linked by ${s.id}: counted twice`);
+      } else byPhase.set(k, s);
+      byPhase.set(`${l.plan}#${p}`, byPhase.get(k)!);
+    }
+  }
+  return byPhase;
+}
+
+/** A linked slice's figures: its phases measured, an unsized leaf phase lent the slice's own hours. */
+function measureLinked(s: MeterNode, hours: MeterHours, cycles: string[][], differs: MeterItemRef[]): void {
+  const unsized = s.children.filter((ph) => !ph.children.length && ph.hours === null);
+  const ownHours = s.size ? hours[s.size] : null;
+  for (const ph of unsized) {
+    if (ownHours === null) continue;
+    ph.hours = ownHours / unsized.length;
+    ph.hours_from = 'slice';
+    ph.notes.push(`unsized in its plan: takes ${s.id}'s size (${s.size}${unsized.length > 1 ? `, split over ${unsized.length} phases` : ''})`);
+  }
+  for (const ph of s.children) measurePhase(ph, hours, cycles);
+  const own = { state: s.state, text: s.state_text };
+  sumFigures(s);
+  if (own.state !== s.state) differs.push({ key: s.key, id: s.id, title: s.title, file: s.file, line: s.line, text: `own ${own.state}; linked ${s.children.map((c) => `Phase ${c.id} ${c.state}`).join(', ')}` });
+  // One slice is one piece of work: its phases follow each other.
+  s.figures.session_hours_left = s.children.reduce((a, c) => a + c.figures.session_hours_left, 0);
+  s.critical_path = s.children.filter((c) => c.figures.session_hours_left > 0).map((c) => c.key);
+  s.state_from = 'link';
+  if (own.state !== s.state) s.notes.push(`its own State reads ${own.state}; its linked phase(s) read ${s.state}`);
+}
+
+/** Figures for an epic tree: slices (linked ones through their phases), tracks by their own chains, the epic by one chain across every track. */
+export function measureEpic(root: MeterNode, deps: Map<MeterNode, string>, ctx: Ctx, cycles: string[][], unlinked: MeterItemRef[], differs: MeterItemRef[]): void {
+  const slices = root.children.flatMap((t) => t.children);
+  const byPhase = linkSlices(slices, ctx, unlinked, differs);
+  const ids = new Map<string, number>();
+  for (const s of slices) ids.set(s.id, (ids.get(s.id) ?? 0) + 1);
+  for (const [id, n] of ids) if (n > 1) ctx.notes.push(`slice id ${id} appears ${n} times; dependencies go to the first`);
+  resolveDepends(deps, slices, ctx.hours, byPhase);
+  for (const s of slices) {
+    if (s.link?.used) measureLinked(s, ctx.hours, cycles, differs);
+    else leafFigures(s, ctx.hours);
+  }
+  for (const t of root.children) {
+    sumFigures(t);
+    const ch = longestChain(t.children, cycles);
+    t.figures.session_hours_left = ch.hours;
+    t.critical_path = ch.path.map((x) => x.key);
+  }
+  sumFigures(root);
+  const ch = longestChain(slices, cycles);
+  root.figures.session_hours_left = ch.hours;
+  root.critical_path = ch.path.map((x) => x.key);
+}
+
+// ---- resolving a ref ----
+
+export interface MeterTarget {
+  brain: Brain;
+  kind: 'epic' | 'plan';
+  /** Absolute path. */
+  file: string;
+}
+
+/** The brains a ref may name: this one, and in a hub its spokes. */
+function brainsFor(scope: Brain, name: string | null): Brain[] {
+  const out: Brain[] = [];
+  if (!name || name === scope.config.name) out.push(scope);
+  if (scope.config.hub) {
+    for (const s of scope.config.spokes) {
+      if (name && s.name !== name) continue;
+      const root = s.path ? locateBrain(connectPath(scope, s.path)) : undefined;
+      if (root && existsSync(path.join(root, 'brain', 'brain.yaml'))) out.push(openBrain(root));
+      else if (name) throw new Error(`spoke ${name} has no brain on this machine`);
+    }
+  }
+  if (name && !out.length) throw new Error(`no brain named ${name}${scope.config.hub ? ' in this hub' : ` (this brain is ${scope.config.name})`}`);
+  return out;
+}
+
+function epicFiles(brain: Brain): string[] {
+  const dir = brain.typeDirs.get('epic') ?? path.join(brain.dir, 'epics');
+  const out: string[] = [];
+  const walk = (d: string) => {
+    let es: string[] = [];
+    try { es = readdirSync(d); } catch { return; }
+    for (const e of es) {
+      const p = path.join(d, e);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (e.endsWith('.md')) out.push(p);
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
+function findIn(brain: Brain, kind: 'epic' | 'plan', ref: string): string[] {
+  if (kind === 'plan') {
+    const want = /^\d+$/.test(ref) ? ref.padStart(3, '0') : ref;
+    const files = planFiles(brain.root);
+    const exact = files.filter((p) => planHandle(p, null) === want || p === ref || p === `brain/plans/${ref}`);
+    const hits = exact.length ? exact : files.filter((p) => p.includes(ref));
+    hits.sort((a, b) => a.split('/').length - b.split('/').length);
+    // The shallowest wins only when it is alone at its depth.
+    const top = hits.filter((p) => p.split('/').length === hits[0]?.split('/').length);
+    return (top.length === 1 ? top : hits).map((p) => path.join(brain.root, p));
+  }
+  const tag = epicTagFor(ref);
+  const num = /^\d+$/.test(ref) ? ref.padStart(3, '0') : null;
+  return epicFiles(brain).filter((f) => {
+    let data: Record<string, any> = {};
+    try { data = parseFrontmatter(readFileSync(f, 'utf8')).data; } catch { /* no frontmatter */ }
+    const tags = Array.isArray(data.tags) ? data.tags.map(String) : [];
+    return data.id === ref || (tag && tags.includes(tag)) || (num && (String(data.meta?.epic_id ?? '') === num || path.basename(f).startsWith(`${num}_`)));
+  });
+}
+
+/** `[<brain>/](plan|epic):<ref>`, resolved as `next --within` reads it: a hub's `<spoke>/` prefix reads that spoke's brain. */
+export function resolveMeterRef(scope: Brain, text: string): MeterTarget {
+  const m = parseScopeRef(scope, text);
+  if (!m || m.kind === 'goal') throw new Error(`meter takes plan:<number or path> or epic:<number or id> (a hub: <spoke>/epic:<ref>), not "${text}"`);
+  const kind = m.kind;
+  const hits: { brain: Brain; file: string }[] = [];
+  for (const b of brainsFor(scope, m.brain)) for (const f of findIn(b, kind, m.ref)) hits.push({ brain: b, file: f });
+  if (!hits.length) throw new Error(`no ${kind} "${m.ref}"${m.brain ? ` in ${m.brain}` : ''}`);
+  if (hits.length > 1) throw new Error(`${kind}:${m.ref} names ${hits.length} files: ${hits.map((h) => `${h.brain.config.name}/${path.relative(h.brain.root, h.file)}`).join(', ')}; name one (a path, or <brain>/${kind}:…)`);
+  return { brain: hits[0].brain, kind, file: hits[0].file };
+}
+
+// ---- the report ----
+
+function walk(n: MeterNode, f: (n: MeterNode) => void): void {
+  f(n);
+  for (const c of n.children) walk(c, f);
+}
+
+function roundTree(n: MeterNode): void {
+  walk(n, (x) => {
+    const f = x.figures;
+    f.agent_hours_total = round(f.agent_hours_total);
+    f.agent_hours_done = round(f.agent_hours_done);
+    f.agent_hours_left = round(f.agent_hours_left);
+    f.session_hours_left = round(f.session_hours_left);
+    f.percent_done = f.percent_done === null ? null : Math.round(f.percent_done * 10) / 10;
+    x.fraction_done = round(x.fraction_done);
+    if (x.hours !== null) x.hours = round(x.hours);
+  });
+}
+
+/** Measure a plan or epic file. `hours` defaults to D4's uncalibrated sizes. */
+export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: string; brain?: string; ref?: string; hours?: MeterHours & { from?: 'default' | 'settings' } }): MeterReport {
+  const text = readFileSync(file, 'utf8');
+  const rel = path.relative(opts.root, file).split(path.sep).join('/');
+  const hours = { ...DEFAULT_HOURS, ...(opts.hours ?? {}) };
+  const ctx: Ctx = { hours, root: opts.root, plans: new Map(), notes: [] };
+  const cycles: string[][] = [];
+  const unlinked: MeterItemRef[] = [];
+  const differs: MeterItemRef[] = [];
+  let root: MeterNode;
+  if (kind === 'plan') {
+    root = readPlanTree(text, rel, hours);
+    measurePlan(root, hours, cycles);
+  } else {
+    const r = readEpicTree(text, rel, hours);
+    root = r.root;
+    measureEpic(root, r.deps, ctx, cycles, unlinked, differs);
+  }
+  roundTree(root);
+
+  const ref = (n: MeterNode, t?: string): MeterItemRef => ({ key: n.key, id: n.id, title: n.title, file: n.file, line: n.line, ...(t !== undefined ? { text: t } : {}) });
+  const waiting = new Map<string, MeterItemRef[]>();
+  const parked: MeterItemRef[] = [];
+  const unread: MeterItemRef[] = [];
+  const unsized: MeterItemRef[] = [];
+  const unknown: MeterItemRef[] = [];
+  const keys = new Map<string, MeterNode>();
+  walk(root, (n) => {
+    keys.set(n.key, n);
+    if (n.children.length) return;
+    if (n.state === 'waiting') {
+      const w = n.waiting_on ?? 'someone';
+      if (!waiting.has(w)) waiting.set(w, []);
+      waiting.get(w)!.push(ref(n));
+    }
+    if (n.state === 'parked') parked.push(ref(n));
+    if (n.state === 'unread') unread.push(ref(n, n.state_text ?? ''));
+    if (n.figures.counts.unsized) unsized.push(ref(n));
+  });
+  walk(root, (n) => {
+    const u = (n as MeterNode & { _unknown?: string[] })._unknown;
+    delete (n as MeterNode & { _unknown?: string[] })._unknown;
+    if (u && n.state !== 'done' && n.state !== 'dropped') for (const x of u) unknown.push(ref(n, x));
+  });
+  return {
+    schema: 1,
+    ref: opts.ref ?? `${kind}:${root.id}`,
+    kind,
+    brain: opts.brain ?? '',
+    file,
+    title: root.title,
+    hours_per_size: { S: hours.S, M: hours.M, L: hours.L, width: hours.width, owner: hours.owner, calibrated: false, from: opts.hours?.from ?? 'default' },
+    figures: root.figures,
+    critical_path: root.critical_path.map((k) => keys.get(k)!).map((n) => ({ ...ref(n), session_hours_left: n.figures.session_hours_left })),
+    waiting: [...waiting].map(([who, items]) => ({ who, items })),
+    parked,
+    unread,
+    unsized,
+    unlinked,
+    differs,
+    cycles,
+    unknown_deps: unknown,
+    notes: [...ctx.notes, ...(kind === 'plan' ? ['phases state no dependencies on each other: they are taken as side by side'] : [])],
+    root,
+  };
+}
+
+/** `meter <ref>` from a brain or a hub. */
+export function meter(scope: Brain, text: string): MeterReport {
+  const t = resolveMeterRef(scope, text);
+  const hours = meterHours(t.brain);
+  return meterFile(t.file, t.kind, { root: t.brain.root, brain: t.brain.config.name, ref: text, hours });
+}
+
+// ---- a plain text placeholder (the renderer comes later) ----
+
+const h = (x: number) => (Math.round(x * 10) / 10).toString();
+
+export function formatMeter(r: MeterReport): string {
+  const f = r.figures;
+  const pct = f.percent_done === null ? '–' : `${Math.round(f.percent_done)}%`;
+  const waitN = Object.values(f.waiting_on).reduce((a, b) => a + b, 0);
+  const out = [
+    `${r.kind} ${r.root.id}: ${r.title}`,
+    `${pct} done · ${h(f.agent_hours_left)} agent h left · ${h(f.session_hours_left)} session h left (estimated) · ${waitN} waiting${waitN ? ` (${Object.entries(f.waiting_on).map(([w, n]) => `${w} ${n}`).join(', ')})` : ''}`,
+    `hours per size S ${r.hours_per_size.S} · M ${r.hours_per_size.M} · L ${r.hours_per_size.L}, width ${r.hours_per_size.width}: uncalibrated`,
+    '',
+  ];
+  for (const c of r.root.children) {
+    const cf = c.figures;
+    const p = cf.percent_done === null ? '  – ' : `${String(Math.round(cf.percent_done)).padStart(3)}%`;
+    const label = `${c.kind === 'track' ? 'Track' : 'Phase'} ${c.id}`;
+    out.push(`${label.padEnd(10)} ${p}  ${h(cf.agent_hours_left).padStart(5)} agent h  ${h(cf.session_hours_left).padStart(5)} session h  ${c.title.slice(0, 50)}`);
+  }
+  if (r.critical_path.length) out.push('', `critical path: ${r.critical_path.map((c) => c.id).join(' -> ')}`);
+  for (const w of r.waiting) out.push(`waiting on ${w.who}: ${w.items.map((i) => i.id).join(', ')}`);
+  if (r.parked.length) out.push(`parked: ${r.parked.map((i) => i.id).join(', ')}`);
+  if (r.unsized.length) out.push(`unsized (not counted): ${r.unsized.map((i) => i.id).join(', ')}`);
+  if (r.unread.length) {
+    out.push('', 'unread states (not counted):');
+    for (const u of r.unread) out.push(`  ${u.id}: ${(u.text ?? '').slice(0, 90)}`);
+  }
+  if (r.unlinked.length) out.push(`unlinked: ${r.unlinked.map((u) => `${u.id} (${u.text})`).join('; ')}`);
+  if (r.cycles.length) out.push(`cycles: ${r.cycles.map((c) => c.join(' -> ')).join('; ')}`);
+  return out.join('\n');
+}

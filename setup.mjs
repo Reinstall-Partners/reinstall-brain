@@ -115,7 +115,7 @@ if (!IS_WIN) {
   let nodeBin = process.execPath;
   try { nodeBin = fs.realpathSync(process.execPath); } catch {}
   if (!dryRun) fs.mkdirSync(shimDir, { recursive: true });
-  for (const [name, entry] of [['reinstall-brain', 'brain.js'], ['reinstall-hub', 'hub.js']]) {
+  for (const [name, entry] of [['reinstall-brain', 'brain.js'], ['rb', 'brain.js'], ['reinstall-hub', 'hub.js']]) {
     const body = `#!/bin/sh
 # Written by reinstall-brain setup.mjs: runs the CLI without depending on PATH. Re-run setup after
 # changing Node versions (it falls back to any node on PATH meanwhile).
@@ -128,7 +128,7 @@ exec "$NODE" '${path.join(HERE, 'dist', 'cli', entry).replace(/'/g, "'\\''")}' "
       fs.chmodSync(path.join(shimDir, name), 0o755);
     }
   }
-  say(`[shim] ~/.reinstall-brain/shim/reinstall-brain and reinstall-hub (node: ${nodeBin})`);
+  say(`[shim] ~/.reinstall-brain/shim/reinstall-brain, rb and reinstall-hub (node: ${nodeBin})`);
 }
 
 // 6. Codex: the session hook in ~/.codex/hooks.json (a JSON merge: other hooks are kept).
