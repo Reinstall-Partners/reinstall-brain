@@ -248,7 +248,7 @@ describe('an acme epic', () => {
     expect(r.unknown_deps).toEqual([expect.objectContaining({ id: 'S7', text: 'S99' })]);
   });
 
-  it('keeps waiting, parked, dropped and unread out of both figures, and lists them', () => {
+  it('keeps waiting, dropped and unread out of both figures; counts parked (D9), told apart; lists them', () => {
     const text = epicHead + '### Track A: mixed\n\n' + sliceHeader
       + row('S1', 'a', 'M', 'none', 'done')
       + row('S2', 'b', 'M', 'O3', 'open')
@@ -258,7 +258,8 @@ describe('an acme epic', () => {
       + row('S6', 'f', 'M', 'none', 'first half agreed')
       + row('S7', 'g', '—', 'none', 'open');
     const r = measure('epic', text);
-    expect(r.figures).toMatchObject({ agent_hours_total: 3, agent_hours_left: 0, percent_done: 100, session_hours_left: 0 });
+    // S1 done (3 h) and S3 parked (8 h): parked is work set aside, not dropped.
+    expect(r.figures).toMatchObject({ agent_hours_total: 11, agent_hours_left: 8, agent_hours_parked: 8, percent_done: 27.3, session_hours_left: 8 });
     expect(r.figures.counts).toMatchObject({ waiting: 2, parked: 1, dropped: 1, unread: 1, unsized: 1 });
     expect(r.figures.waiting_on).toEqual({ owner: 1, robin: 1 });
     expect(r.waiting.map((w) => [w.who, w.items.map((i) => i.id)])).toEqual([['owner', ['S2']], ['robin', ['S4']]]);
@@ -424,12 +425,48 @@ describe('review fixes', () => {
     const r = measure('epic', text);
     expect(r.critical_path.map((c) => c.id)).toEqual(['S1']);
     expect(find(r.root, 'A')!.figures.session_hours_left).toBe(8);
-    // S3's own chain stops at S2 (1 h); with S1 parked it is the longest left.
-    const only = measure('epic', epicHead + '### Track A: chain\n\n' + sliceHeader
-      + row('S1', 'first', 'L', 'none', 'parked')
+    // S3's own chain stops at S2 (1 h); with S1 dropped it is the longest left.
+    const chain = (s1: string) => measure('epic', epicHead + '### Track A: chain\n\n' + sliceHeader
+      + row('S1', 'first', 'L', 'none', s1)
       + row('S2', 'second', 'S', 'S1', 'done')
       + row('S3', 'third', 'S', 'S2', 'open'));
-    expect(only.figures.session_hours_left).toBe(1);
+    expect(chain('dropped').figures.session_hours_left).toBe(1);
+    // A parked S1 still counts (D9): it is the longest chain.
+    const parked = chain('parked');
+    expect(parked.figures.session_hours_left).toBe(8);
+    expect(parked.critical_path.map((c) => c.id)).toEqual(['S1']);
+  });
+
+  it('a parked slice linked to plan phases takes their hours (done units credited) and stays parked', () => {
+    const plan2 = plan.replace('| U2 | second | U1 | M | done |', '| U2 | second | U1 | M | open |');
+    const text = epicHead + '### Track A: widgets\n\n' + sliceHeader
+      + row('S1', 'Plan 002 Phase 3: migration', 'S', 'none', 'parked (after the launch)')
+      + row('S2', 'Plan 002 Phase 1: base', 'M', 'none', 'parked');
+    const r = measure('epic', text, { 'brain/plans/002_2026-01-01_widgets.md': plan2 });
+    const s1 = find(r.root, 'S1')!;
+    // Phase 3's units (L done + M open = 11 h), not S1's own S; U1 is credited, U2 reads parked.
+    expect(s1).toMatchObject({ state: 'parked', state_from: 'link' });
+    expect(s1.link).toMatchObject({ resolved: true, used: true });
+    expect(s1.figures).toMatchObject({ agent_hours_total: 11, agent_hours_done: 8, agent_hours_left: 3, agent_hours_parked: 3, session_hours_left: 3 });
+    expect(find(s1, 'U2')!.state).toBe('parked');
+    // S2's Phase 1 reads done: it stays parked, with nothing left, and the disagreement is listed.
+    const s2 = find(r.root, 'S2')!;
+    expect(s2).toMatchObject({ state: 'parked' });
+    expect(s2.figures).toMatchObject({ agent_hours_left: 0, agent_hours_parked: 0 });
+    expect(r.differs.map((d) => [d.id, d.text])).toEqual([['S2', 'own parked; linked Phase 1 done']]);
+    expect(r.parked.map((i) => i.id)).toEqual(['S1', 'S2']);
+    expect(r.figures).toMatchObject({ agent_hours_left: 3, agent_hours_parked: 3 });
+    expect(find(r.root, 'A')!.state).toBe('parked');
+    const out = renderMeter(r, { color: false, width: 100, detail: false });
+    expect(out).toContain('3 agent h left (incl. 3 h parked)');
+    expect(out).toMatch(/A +[█░▓]+ +parked +3h +3h/);
+  });
+
+  it('a parked phase in a plan counts, its ticked items credited', () => {
+    const r = measure('plan', '# Plan: widgets\n\n## Build Order\n\n### Phase 1 — Base\n**Size:** L\n**Status:** parked\n- [x] one\n- [ ] two\n\n### Phase 2 — Reader\n**Size:** M\n- [ ] one\n');
+    expect(find(r.root, '1')!).toMatchObject({ state: 'parked', fraction_done: 0.5 });
+    expect(r.figures).toMatchObject({ agent_hours_total: 11, agent_hours_done: 4, agent_hours_left: 7, agent_hours_parked: 4, session_hours_left: 7 });
+    expect(r.parked.map((i) => i.id)).toEqual(['1']);
   });
 
   it('keeps O<n> on a slice that names a plan phase: it waits on the owner and does not take the link', () => {

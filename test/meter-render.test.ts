@@ -68,19 +68,19 @@ describe('renderMeter (plain)', () => {
   it('an epic: big bar, honest rows, running items, critical path, folded footer', () => {
     expect(renderMeter(measure('epic', epic), plain)).toMatchInlineSnapshot(`
       "Epic 001: acme widgets
-      ████████████████████████████████████████▓▓▓▓▓▓░░░░  79%
-      2.5 agent h left · 2.5 session h left (estimated)
+      ██████████████████████████████▓▓▓▓▓░░░░░░░░░░░░░░░  59%
+      6.5 agent h left (incl. 4 h parked) · 3 session h left (estimated)
       waiting on sam: 1
       hours are provisional: measured on 41 items; set meter.hours to override. S 1h · M 3h · L 8h per
         item, width 1, session ×1
 
         track  progress                 %   agent  session  title
-      ◆ A      ████████████████▓▓▓░   79%    2.5h     2.5h  the gadget line, built first and tested…
-      ◆   S2   █████▓▓▓▓▓             50%    1.5h     1.5h  the gadget writer for the widgets, with a…
-        B      ░░░░░░░░░░░░░░░░░░░░  parked                 the sprocket
+        A      ████████████████▓▓▓░   79%    2.5h     2.5h  the gadget line, built first and tested…
+          S2   █████▓▓▓▓▓             50%    1.5h     1.5h  the gadget writer for the widgets, with a…
+      ◆ B      ░░░░░░░░░░░░░░░░░░░░  parked    4h       3h  the sprocket
         C      ░░░░░░░░░░░░░░░░░░░░  waiting on sam         sign-off
 
-      ◆ critical S2 (1.5h) → S3 (1h) = 2.5h
+      ◆ critical S4 (3h) = 3h
       waiting    sam: S6
       parked     2: S4, S5
       unread     1 not counted: S7 (--detail shows their texts)
@@ -91,26 +91,26 @@ describe('renderMeter (plain)', () => {
   it('an epic with --detail: every slice under its track, unread texts in full', () => {
     expect(renderMeter(measure('epic', epic), { ...plain, detail: true })).toMatchInlineSnapshot(`
       "Epic 001: acme widgets
-      ████████████████████████████████████████▓▓▓▓▓▓░░░░  79%
-      2.5 agent h left · 2.5 session h left (estimated)
+      ██████████████████████████████▓▓▓▓▓░░░░░░░░░░░░░░░  59%
+      6.5 agent h left (incl. 4 h parked) · 3 session h left (estimated)
       waiting on sam: 1
       hours are provisional: measured on 41 items; set meter.hours to override. S 1h · M 3h · L 8h per
         item, width 1, session ×1
 
         track  progress                 %   agent  session  title
-      ◆ A      ████████████████▓▓▓░   79%    2.5h     2.5h  the gadget line, built first and tested…
+        A      ████████████████▓▓▓░   79%    2.5h     2.5h  the gadget line, built first and tested…
           S1   ██████████            done                   the gadget reader
-      ◆   S2   █████▓▓▓▓▓             50%    1.5h     1.5h  the gadget writer for the widgets, with a…
-      ◆   S3   ░░░░░░░░░░              0%      1h       1h  the gadget gate
-        B      ░░░░░░░░░░░░░░░░░░░░  parked                 the sprocket
-          S4   ░░░░░░░░░░            parked                 the sprocket
-          S5   ░░░░░░░░░░            parked                 the sprocket test
+          S2   █████▓▓▓▓▓             50%    1.5h     1.5h  the gadget writer for the widgets, with a…
+          S3   ░░░░░░░░░░              0%      1h       1h  the gadget gate
+      ◆ B      ░░░░░░░░░░░░░░░░░░░░  parked    4h       3h  the sprocket
+      ◆   S4   ░░░░░░░░░░            parked    3h       3h  the sprocket
+          S5   ░░░░░░░░░░            parked    1h       1h  the sprocket test
         C      ░░░░░░░░░░░░░░░░░░░░  waiting on sam         sign-off
           S6   ░░░░░░░░░░            waiting on sam         the sign-off
           S7   ░░░░░░░░░░            unread                 a thing in odd words
           S8   ░░░░░░░░░░            unsized                unsized thing
 
-      ◆ critical S2 (1.5h) → S3 (1h) = 2.5h
+      ◆ critical S4 (3h) = 3h
       waiting    sam: S6
       parked     2: S4, S5
       unread     1 not counted: S7

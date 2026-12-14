@@ -18,6 +18,8 @@ export interface MeterRow {
   file: string;
   percent_done: number | null;
   agent_hours_left: number;
+  /** The part of agent_hours_left in parked work. */
+  agent_hours_parked: number;
   session_hours_left: number;
   waiting: number;
   live: { claims: number; agents: number };
@@ -70,6 +72,7 @@ function row(r: MeterReport, brain: string, ref: string, hub: boolean, sh: { don
     file: r.file,
     percent_done: r.figures.percent_done,
     agent_hours_left: r.figures.agent_hours_left,
+    agent_hours_parked: r.figures.agent_hours_parked,
     session_hours_left: r.figures.session_hours_left,
     waiting: Object.values(r.figures.waiting_on).reduce((a, b) => a + b, 0),
     live: { claims: r.live.length, agents: Object.values(bySession).reduce((a, b) => a + b, 0) },

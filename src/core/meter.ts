@@ -5,7 +5,8 @@
 // Two time figures: agent hours (all the work left, summed over agents) and estimated session hours (wall
 // clock: an item's agent hours over its parallel width, times the session overhead for the main session's own
 // time; a container's is its longest chain through Depends; a plan's phases run in order, so its is their sum).
-// Waiting and parked items are in neither figure and are listed on their own. Nothing is guessed: a State
+// Parked items count like open work (parked is set aside, not dropped: D9), and their share of the hours left
+// is said on its own; waiting items are in neither figure. Both are listed. Nothing is guessed: a State
 // cell the words below cannot read is `unread`, an item with no size is `unsized`, and both are listed.
 //
 // The JSON (`reinstall-brain meter <ref> --json`) is MeterReport below; meter-render.ts draws from it.
@@ -38,15 +39,17 @@ export interface MeterCounts {
   parked: number;
   dropped: number;
   unread: number;
-  /** Done, running, open or blocked, but with no size: left out of every figure. */
+  /** Done, running, open, blocked or parked, but with no size: left out of every figure. */
   unsized: number;
 }
 
 export interface MeterFigures {
-  /** Agent hours of the counted items: sized, and done, running, open or blocked. */
+  /** Agent hours of the counted items: sized, and done, running, open, blocked or parked. */
   agent_hours_total: number;
   agent_hours_done: number;
   agent_hours_left: number;
+  /** The part of agent_hours_left in parked items (a parked slice linked to plan phases: those phases' hours left). */
+  agent_hours_parked: number;
   /** agent_hours_done over agent_hours_total, 0-100, one decimal; null when nothing is counted. */
   percent_done: number | null;
   /** Estimated session hours left: a leaf's (agent hours left / width) × session_overhead; a container's longest chain. */
@@ -68,7 +71,8 @@ export interface MeterLink {
   resolved: boolean;
   /**
    * True when the slice's figures come from the phases (they are its children). False when its own State is
-   * done, dropped, parked or waiting: a slice the epic has closed or set aside is not reopened by its plan.
+   * done, dropped or waiting: a slice the epic has closed is not reopened by its plan. A parked slice takes its
+   * phases' hours (their open work read as parked) and keeps its state.
    */
   used: boolean;
   /** Other plan phases the Covers text names after the first (taken as other names for the same work). */
@@ -481,7 +485,7 @@ interface Ctx {
 
 function blankFigures(): MeterFigures {
   return {
-    agent_hours_total: 0, agent_hours_done: 0, agent_hours_left: 0, percent_done: null, session_hours_left: 0,
+    agent_hours_total: 0, agent_hours_done: 0, agent_hours_left: 0, agent_hours_parked: 0, percent_done: null, session_hours_left: 0,
     counts: { items: 0, done: 0, running: 0, open: 0, blocked: 0, waiting: 0, parked: 0, dropped: 0, unread: 0, unsized: 0 },
     waiting_on: {},
   };
@@ -723,7 +727,8 @@ export function readEpicTree(text: string, file: string, hours: MeterHours): { r
 
 // ---- figures ----
 
-const COUNTED: MeterState[] = ['done', 'running', 'open', 'blocked'];
+/** States in the figures. Parked is work set aside, not dropped (D9): it counts, and is told apart in agent_hours_parked. */
+const COUNTED: MeterState[] = ['done', 'running', 'open', 'blocked', 'parked'];
 
 /** A claimed leaf with nothing inside it (no checklist, no units): time since its claim over its hours, at most 95% (D7). */
 export const LIVE_CAP = 0.95;
@@ -738,7 +743,9 @@ function leafFigures(n: MeterNode, hours: MeterHours): void {
   f.counts.items = 1;
   f.counts[n.state] += 1;
   if (n.state === 'waiting') f.waiting_on[n.waiting_on ?? 'someone'] = 1;
-  n.fraction_done = n.state === 'done' ? 1 : n.state === 'running' ? (n.checklist && n.checklist.total ? n.checklist.done / n.checklist.total : liveFraction(n) ?? 0.5) : 0;
+  const ticked = n.checklist && n.checklist.total ? n.checklist.done / n.checklist.total : null;
+  // A parked item is measured like open work, its ticked items credited.
+  n.fraction_done = n.state === 'done' ? 1 : n.state === 'running' ? (ticked ?? liveFraction(n) ?? 0.5) : n.state === 'parked' ? (ticked ?? 0) : 0;
   if (COUNTED.includes(n.state)) {
     if (n.hours === null) f.counts.unsized = 1;
     else {
@@ -746,6 +753,7 @@ function leafFigures(n: MeterNode, hours: MeterHours): void {
       f.agent_hours_done = n.hours * n.fraction_done;
       f.agent_hours_left = n.hours - f.agent_hours_done;
       f.session_hours_left = (f.agent_hours_left / hours.width) * hours.session_overhead;
+      if (n.state === 'parked') f.agent_hours_parked = f.agent_hours_left;
     }
   }
   f.percent_done = f.agent_hours_total > 0 ? (f.agent_hours_done / f.agent_hours_total) * 100 : null;
@@ -759,6 +767,7 @@ function sumFigures(n: MeterNode): void {
     f.agent_hours_total += c.figures.agent_hours_total;
     f.agent_hours_done += c.figures.agent_hours_done;
     f.agent_hours_left += c.figures.agent_hours_left;
+    f.agent_hours_parked += c.figures.agent_hours_parked;
     for (const k of Object.keys(f.counts) as (keyof MeterCounts)[]) f.counts[k] += c.figures.counts[k];
     for (const [w, x] of Object.entries(c.figures.waiting_on)) f.waiting_on[w] = (f.waiting_on[w] ?? 0) + x;
   }
@@ -767,7 +776,8 @@ function sumFigures(n: MeterNode): void {
   n.fraction_done = f.percent_done === null ? 0 : f.percent_done / 100;
   const c = f.counts;
   const live = c.done + c.running + c.open + c.blocked;
-  n.state = live && c.done === live ? 'done' : c.running || (c.done && live > c.done) ? 'running' : c.blocked && !c.open ? 'blocked' : c.open || c.blocked ? 'open' : c.waiting ? 'waiting' : c.parked ? 'parked' : c.dropped && c.dropped === c.items ? 'dropped' : c.unread ? 'unread' : 'open';
+  // Done items beside parked ones are not a done container: the parked work is still to do.
+  n.state = live && c.done === live && !c.parked ? 'done' : c.running || (c.done && live > c.done) ? 'running' : c.blocked && !c.open ? 'blocked' : c.open || c.blocked ? 'open' : c.waiting ? 'waiting' : c.parked ? 'parked' : c.dropped && c.dropped === c.items ? 'dropped' : c.unread ? 'unread' : 'open';
   if (n.state === 'waiting') n.waiting_on = Object.keys(f.waiting_on)[0] ?? null;
 }
 
@@ -857,8 +867,16 @@ function planByNumber(ctx: Ctx, num: string): { file: string; tree: MeterNode } 
   return got;
 }
 
-/** Own states a link does not override. */
-const KEEP_OWN: MeterState[] = ['done', 'dropped', 'parked', 'waiting'];
+/** Own states a link does not override. A parked slice takes its phases' hours and stays parked (D9). */
+const KEEP_OWN: MeterState[] = ['done', 'dropped', 'waiting'];
+
+/** A parked slice's linked phases: their open work (open, running, blocked leaves) reads as parked; done stays done. */
+function parkTree(n: MeterNode, by: string): void {
+  if (n.children.length) { for (const c of n.children) parkTree(c, by); return; }
+  if (n.state !== 'open' && n.state !== 'running' && n.state !== 'blocked') return;
+  n.notes.push(`read as parked: ${by} is parked (its own State reads ${n.state})`);
+  n.state = 'parked';
+}
 
 /**
  * Link each slice that names a plan phase; the slice's figures then come from that phase (D2). Slices are
@@ -923,6 +941,7 @@ function linkSlices(slices: MeterNode[], ctx: Ctx, cycles: string[][], unlinked:
       }
     } else {
       link.used = true;
+      if (s.state === 'parked') for (const ph of linked) parkTree(ph, s.id);
       s.children = linked;
     }
   }
@@ -942,6 +961,16 @@ function measureLinked(s: MeterNode, hours: MeterHours, cycles: string[][], diff
   for (const ph of s.children) measurePhase(ph, hours, cycles);
   const own = { state: s.state, text: s.state_text };
   sumFigures(s);
+  if (own.state === 'parked') {
+    // It stays parked; only a plan that reads it all done disagrees.
+    if (s.state === 'done') {
+      differs.push({ key: s.key, id: s.id, title: s.title, file: s.file, line: s.line, text: `own parked; linked ${s.children.map((c) => `Phase ${c.id} ${c.state}`).join(', ')}` });
+      s.notes.push('its own State reads parked; its linked phase(s) read done');
+    }
+    s.state = 'parked';
+    s.waiting_on = null;
+    own.state = s.state;
+  }
   if (own.state !== s.state) differs.push({ key: s.key, id: s.id, title: s.title, file: s.file, line: s.line, text: `own ${own.state}; linked ${s.children.map((c) => `Phase ${c.id} ${c.state}`).join(', ')}` });
   // One slice is one piece of work: its phases follow each other.
   s.figures.session_hours_left = s.children.reduce((a, c) => a + c.figures.session_hours_left, 0);
@@ -959,8 +988,8 @@ export function planHeaderStatus(text: string): string | null {
 /** A plan header Status that closes the plan. */
 export const PLAN_CLOSED = /^(closed|done|complete|completed|shipped|dropped|abandoned|superseded|cancelled|canceled|finished)\b/i;
 
-/** Phase states that are work left: the ones a member plan's unsliced phases are taken in. */
-const OPEN_WORK: MeterState[] = ['open', 'running', 'blocked'];
+/** Phase states that are work left: the ones a member plan's unsliced phases are taken in (parked counts, D9). */
+const OPEN_WORK: MeterState[] = ['open', 'running', 'blocked', 'parked'];
 
 /**
  * The epic's member plans' open phases that no slice names: one row per plan (kind `plan`, its phases as
@@ -1163,6 +1192,7 @@ function roundTree(n: MeterNode): void {
     f.agent_hours_total = round(f.agent_hours_total);
     f.agent_hours_done = round(f.agent_hours_done);
     f.agent_hours_left = round(f.agent_hours_left);
+    f.agent_hours_parked = round(f.agent_hours_parked);
     f.session_hours_left = round(f.session_hours_left);
     f.percent_done = f.percent_done === null ? null : Math.round(f.percent_done * 10) / 10;
     x.fraction_done = round(x.fraction_done);
@@ -1211,10 +1241,15 @@ export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: str
       if (!waiting.has(w)) waiting.set(w, []);
       waiting.get(w)!.push(ref(n));
     }
-    if (n.state === 'parked') parked.push(ref(n));
     if (n.state === 'unread') unread.push(ref(n, n.state_text ?? ''));
     if (n.figures.counts.unsized) unsized.push(ref(n));
   });
+  // Parked: leaf items, and a parked slice linked to plan phases as itself (not its phases).
+  const park = (n: MeterNode) => {
+    if (n.state === 'parked' && (!n.children.length || n.link?.used)) { parked.push(ref(n)); return; }
+    n.children.forEach(park);
+  };
+  park(root);
   walk(root, (n) => {
     const u = (n as MeterNode & { _unknown?: string[] })._unknown;
     delete (n as MeterNode & { _unknown?: string[] })._unknown;

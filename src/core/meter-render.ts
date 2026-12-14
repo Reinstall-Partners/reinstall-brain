@@ -2,8 +2,8 @@
 // per track (epic) or phase (plan), the running items under their row, and a footer for the critical path
 // and for what is not counted. It reads the report only; the maths are in meter.ts.
 //
-// A row whose items have no countable hours left shows its real state ("parked", "waiting on sam", "done")
-// and never "100%". Colour is added only when asked for (the CLI asks on a TTY with NO_COLOR unset).
+// A row whose items have no countable hours left shows its real state ("waiting on sam", "done") and never
+// "100%"; a row whose only work left is parked shows "parked" with its hours (parked counts: D9). Colour is added only when asked for (the CLI asks on a TTY with NO_COLOR unset).
 
 import { DEFAULT_HOURS_ITEMS, type MeterFigures, type MeterLive, type MeterNode, type MeterReport } from './meter.js';
 import { elapsedText } from './progress.js';
@@ -88,9 +88,9 @@ function status(n: MeterNode): { text: string; tone: string; numbers: boolean; f
   const open = c.running + c.open + c.blocked;
   const mk = (text: string, tone: string, full = false, numbers = false) => ({ text, tone, numbers, full });
   if (f.agent_hours_total > 0 && open > 0) return mk(percentText({ percent_done: f.percent_done ?? 0, agent_hours_left: f.agent_hours_left }), '1', false, true);
-  // Nothing counted is left to do: what remains, if anything, is waiting, parked or already done.
+  // No open work: what remains, if anything, is waiting, parked (counted, with its hours) or already done.
   if (c.waiting) return mk(`waiting on ${who}`, '33');
-  if (c.parked) return mk('parked', '2');
+  if (c.parked) return mk('parked', '2', false, f.agent_hours_left > 0);
   if (c.items && c.dropped === c.items) return mk('dropped', '2');
   if (c.done) return mk('done', '32', true);
   if (c.unsized) return mk('unsized', '31');
@@ -130,7 +130,8 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
   const sh = shares(r.root);
   out.push(`${bar(sh.done, sh.running, bigW, paint)}  ${paint('1', pct)}${f.percent_done === null ? ' nothing countable yet' : ''}`);
   const num = (x: number) => String(Math.round(x * 10) / 10);
-  out.push(`${num(f.agent_hours_left)} agent h left · ${num(f.session_hours_left)} session h left (estimated)`);
+  const parkedH = f.agent_hours_parked ?? 0;
+  out.push(`${num(f.agent_hours_left)} agent h left${parkedH > 0 ? ` (incl. ${num(parkedH)} h parked)` : ''} · ${num(f.session_hours_left)} session h left (estimated)`);
   const waitN = Object.values(f.waiting_on).reduce((a, b) => a + b, 0);
   if (waitN) out.push(paint('33', `waiting on ${Object.entries(f.waiting_on).map(([w, n]) => `${w}: ${n}`).join(' · ')}`));
   const hp = r.hours_per_size;
@@ -168,8 +169,11 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
     const b = bar(s.done, s.running, w, paint) + ' '.repeat(barW - w);
     const mark = onCritical(n) ? paint('36', MARK) : ' ';
     const id = (sub ? `  ${n.id}` : n.id).padEnd(idW);
-    const text = st.numbers ? st.text.padStart(4) : truncateWords(st.text, nw).padEnd(nw);
-    const nums = st.numbers ? `  ${hrs(n.figures.agent_hours_left).padStart(6)}  ${hrs(n.figures.session_hours_left).padStart(7)}` : '';
+    // A parked row's word runs into the agent column: `parked  2.1h`, the same width as `  9%    2.1h`.
+    const parkedRow = st.numbers && st.text === 'parked';
+    const text = parkedRow ? 'parked' : st.numbers ? st.text.padStart(4) : truncateWords(st.text, nw).padEnd(nw);
+    const agentCol = hrs(n.figures.agent_hours_left).padStart(parkedRow ? 6 - (st.text.length - 4) : 6);
+    const nums = st.numbers ? `  ${agentCol}  ${hrs(n.figures.session_hours_left).padStart(7)}` : '';
     const lv = n.live ? `${liveText(n.live)} — ` : '';
     const title = lv ? `${paint('33', lv)}${truncateWords(n.title, Math.max(8, titleW - lv.length))}` : truncateWords(n.title, titleW);
     return `${mark} ${sub ? paint('2', id) : paint('1', id)}  ${b}  ${paint(st.tone, text)}${nums}  ${title}`.replace(/\s+$/, '');
@@ -244,6 +248,15 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
   return out.join('\n');
 }
 
+/** What a `P` after agent hours means, in the overview and the navigator. */
+export const PARKED_LEGEND = 'P: agent h include parked work';
+
+/** Agent hours left as a 7-wide column shows them, with `P` when some are parked (dropped when it would not fit). */
+export function parkedMark(left: number, parked: number, num: (x: number) => string): string {
+  const t = num(left);
+  return parked > 0 && t.length < 7 ? `${t}P` : t;
+}
+
 /** `meter` with no ref: one line per open epic and plan, with a small bar. */
 export function renderOverview(o: MeterOverview, opts: RenderOptions): string {
   const paint: Paint = opts.color ? (code, s) => (s ? `\x1b[${code}m${s}\x1b[0m` : s) : (_c, s) => s;
@@ -262,9 +275,10 @@ export function renderOverview(o: MeterOverview, opts: RenderOptions): string {
     const used = (o.hub ? brainW + 2 : 0) + refW + 2 + barW + 2 + 4 + 2 + 7 + 2 + 9 + 2 + 4 + 2;
     const liveLen = r.live.claims ? `${MARK} ${r.live.claims} claimed${r.live.agents ? ` · ${r.live.agents} agents` : ''}`.length : 0;
     const title = truncateWords(r.title, Math.max(10, opts.width - used - Math.max(liveLen, 4) - 2));
-    out.push(`${o.hub ? `${r.brain.padEnd(brainW)}  ` : ''}${paint('1', refOf(r).padEnd(refW))}  ${bar(r.shares.done, r.shares.running, barW, paint)}  ${paint('1', pct.padStart(4))}  ${num(r.agent_hours_left).padStart(7)}  ${num(r.session_hours_left).padStart(9)}  ${(r.waiting ? String(r.waiting) : '').padStart(4)}  ${live}${live ? '  ' : ''}${paint('2', title)}`.replace(/\s+$/, ''));
+    out.push(`${o.hub ? `${r.brain.padEnd(brainW)}  ` : ''}${paint('1', refOf(r).padEnd(refW))}  ${bar(r.shares.done, r.shares.running, barW, paint)}  ${paint('1', pct.padStart(4))}  ${parkedMark(r.agent_hours_left, r.agent_hours_parked ?? 0, num).padStart(7)}  ${num(r.session_hours_left).padStart(9)}  ${(r.waiting ? String(r.waiting) : '').padStart(4)}  ${live}${live ? '  ' : ''}${paint('2', title)}`.replace(/\s+$/, ''));
   }
   const tail: string[] = [];
+  if (o.rows.some((r) => (r.agent_hours_parked ?? 0) > 0)) tail.push(PARKED_LEGEND);
   if (o.unmeasurable) tail.push(`${o.unmeasurable} open plan${o.unmeasurable === 1 ? '' : 's'} or epic${o.unmeasurable === 1 ? '' : 's'} with nothing sized, not shown`);
   if (tail.length) out.push('', paint('2', tail.join(' · ')));
   return out.join('\n');
