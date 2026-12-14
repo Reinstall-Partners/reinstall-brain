@@ -18,9 +18,10 @@
 // `pgrep -f`, and stopping a job's watch is an event the monitor reads.
 //
 // Node standard library only.
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import { appendEvent, elapsedText, progressLog, readEvents, sessionId, type ProgressEvent } from './progress.js';
@@ -33,19 +34,52 @@ export type Measure =
   | { kind: 'log'; file: string; regex: string }
   | { kind: 'cmd'; cmd: string; cwd: string };
 
-/** A measure as written on the command line: paths resolved against `cwd`. */
+/**
+ * Split `<path>:<rest>` (files, log): at the first `::` when there is one (`log:C:\logs\run.log::done (\d+)`, a path
+ * that holds a colon), else at the first `:`.
+ */
+function splitPath(rest: string): [string, string | null] {
+  const dbl = rest.indexOf('::');
+  if (dbl > 0) return [rest.slice(0, dbl), rest.slice(dbl + 2)];
+  const i = rest.indexOf(':');
+  return i > 0 ? [rest.slice(0, i), rest.slice(i + 1)] : [rest, null];
+}
+
+/** What is at a path: a regular file, a folder, something else (a FIFO, a socket, a device), or nothing yet. */
+function kindAt(p: string): 'file' | 'dir' | 'other' | 'none' {
+  try {
+    const st = statSync(p);
+    return st.isFile() ? 'file' : st.isDirectory() ? 'dir' : 'other';
+  } catch {
+    return 'none';
+  }
+}
+
+/**
+ * A measure as written on the command line: paths resolved against `cwd`. A file measure refuses a path that is a
+ * folder or not a regular file (a FIFO would block the read); `files:` refuses one that is not a folder. A path
+ * that does not exist yet is fine: the job may create it.
+ */
 export function parseMeasure(text: string, cwd: string): Measure {
   const m = /^(lines|bytes|files|log):(.+)$/.exec(text.trim());
   if (!m) throw new Error(`--count takes lines:<file>, bytes:<file>, files:<dir>[:<glob>] or log:<file>:<regex>, not "${text}" (a command: --count-cmd)`);
   const [, kind, rest] = m;
-  if (kind === 'lines' || kind === 'bytes') return { kind, file: path.resolve(cwd, rest) };
+  const fileOnly = (file: string) => {
+    const k = kindAt(file);
+    if (k === 'dir') throw new Error(`${kind}: ${file} is a folder (count the files in it with files:${file})`);
+    if (k === 'other') throw new Error(`${kind}: ${file} is not a regular file (a pipe or a device cannot be counted)`);
+    return file;
+  };
+  if (kind === 'lines' || kind === 'bytes') return { kind, file: fileOnly(path.resolve(cwd, rest)) };
   if (kind === 'files') {
-    const i = rest.indexOf(':');
-    return i > 0 ? { kind, dir: path.resolve(cwd, rest.slice(0, i)), glob: rest.slice(i + 1) || null } : { kind, dir: path.resolve(cwd, rest), glob: null };
+    const [dirText, glob] = splitPath(rest);
+    const dir = path.resolve(cwd, dirText);
+    const k = kindAt(dir);
+    if (k === 'file' || k === 'other') throw new Error(`files: ${dir} is not a folder`);
+    return { kind, dir, glob: glob || null };
   }
-  const i = rest.indexOf(':');
-  if (i < 1) throw new Error(`log:<file>:<regex> needs a file and a pattern, not "${text}"`);
-  const regex = rest.slice(i + 1);
+  const [fileText, regex] = splitPath(rest);
+  if (regex === null || !fileText) throw new Error(`log:<file>:<regex> needs a file and a pattern, not "${text}"`);
   let re: RegExp;
   try {
     re = new RegExp(regex);
@@ -53,30 +87,47 @@ export function parseMeasure(text: string, cwd: string): Measure {
     throw new Error(`log pattern "${regex}" is not a regular expression: ${(e as Error).message}`);
   }
   if (new RegExp(`${re.source}|`).exec('')!.length < 2) throw new Error(`log pattern "${regex}" needs one capture group around the number, as in "done (\\d+)"`);
-  return { kind: 'log', file: path.resolve(cwd, rest.slice(0, i)), regex };
+  return { kind: 'log', file: fileOnly(path.resolve(cwd, fileText)), regex };
 }
 
-/** A measure as text, for the event and the display. */
+/** A measure as text, for the event and the display (`::` after a path that holds a colon). */
 export function measureText(m: Measure): string {
+  const sep = (p: string) => (p.includes(':') ? '::' : ':');
   switch (m.kind) {
     case 'lines':
     case 'bytes': return `${m.kind}:${m.file}`;
-    case 'files': return `files:${m.dir}${m.glob ? `:${m.glob}` : ''}`;
-    case 'log': return `log:${m.file}:${m.regex}`;
+    case 'files': return `files:${m.dir}${m.glob ? `${sep(m.dir)}${m.glob}` : ''}`;
+    case 'log': return `log:${m.file}${sep(m.file)}${m.regex}`;
     case 'cmd': return `cmd:${m.cmd}`;
   }
+}
+
+/**
+ * Open a path for reading only when it is a regular file: opened without blocking (a FIFO's open would wait for
+ * a writer) and its type checked on the open descriptor, so a path swapped since the job started is refused too.
+ */
+function openRegular(file: string): number | null {
+  let fd: number;
+  try {
+    fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+  } catch {
+    return null;
+  }
+  try {
+    if (fstatSync(fd).isFile()) return fd;
+  } catch {
+    /* fall through */
+  }
+  closeSync(fd);
+  return null;
 }
 
 /** Counts carried between readings of one file (a growing file is read only from where the last count stopped). */
 const lineCache = new Map<string, { ino: number; size: number; count: number }>();
 
 function countLines(file: string): number | null {
-  let fd: number;
-  try {
-    fd = openSync(file, 'r');
-  } catch {
-    return null;
-  }
+  const fd = openRegular(file);
+  if (fd === null) return null;
   try {
     const st = fstatSync(fd);
     const was = lineCache.get(file);
@@ -92,8 +143,19 @@ function countLines(file: string): number | null {
     }
     lineCache.set(file, { ino: st.ino, size: pos, count });
     return count;
+  } catch {
+    return null;
   } finally {
     closeSync(fd);
+  }
+}
+
+function countBytes(file: string): number | null {
+  try {
+    const st = statSync(file);
+    return st.isFile() ? st.size : null;
+  } catch {
+    return null;
   }
 }
 
@@ -134,58 +196,105 @@ const toNumber = (s: string | undefined): number | null => {
 
 /** The last match's number in a log: its tail first, the whole file only when the tail has none. */
 function lastInLog(file: string, regex: string): number | null {
-  let size: number;
+  const fd = openRegular(file);
+  if (fd === null) return null;
   try {
-    size = statSync(file).size;
-  } catch {
-    return null;
-  }
-  const re = new RegExp(regex, 'g');
-  const scan = (text: string) => {
-    let last: string | undefined;
-    for (const m of text.matchAll(re)) last = m[1];
-    return toNumber(last);
-  };
-  const read = (from: number) => {
-    const fd = openSync(file, 'r');
-    try {
+    const size = fstatSync(fd).size;
+    const re = new RegExp(regex, 'g');
+    const scan = (text: string) => {
+      let last: string | undefined;
+      for (const m of text.matchAll(re)) last = m[1];
+      return toNumber(last);
+    };
+    const read = (from: number) => {
       const buf = Buffer.alloc(size - from);
       readSync(fd, buf, 0, buf.length, from);
       return buf.toString('utf8');
-    } finally {
-      closeSync(fd);
-    }
-  };
-  const TAIL = 256 * 1024;
-  try {
+    };
+    const TAIL = 256 * 1024;
     const tail = scan(read(Math.max(0, size - TAIL)));
     if (tail !== null || size <= TAIL || size > 64 * 1024 * 1024) return tail;
     return scan(read(0));
   } catch {
     return null;
+  } finally {
+    closeSync(fd);
   }
-}
-
-/** A command's printed number: the first number in its output, or null (failed, timed out, printed none). */
-export function runCountCmd(cmd: string, cwd: string, timeoutMs = 10_000): number | null {
-  const r = spawnSync('/bin/sh', ['-c', cmd], { cwd: existsSync(cwd) ? cwd : undefined, encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'ignore'] });
-  if (r.status !== 0 || typeof r.stdout !== 'string') return null;
-  return toNumber(/-?\d[\d,]*(?:\.\d+)?/.exec(r.stdout)?.[0]);
 }
 
 /**
- * Read a measure now. A `cmd` measure runs only when `allowCmd` (the monitor); otherwise it is null and the
- * caller keeps the last sample.
+ * A command's count from its output: the last number on its last non-empty line (`rows 2026-12-14: 500` is 500;
+ * a progress dump's final figure wins). Exit 0 only, except exit 1 with `0` as that line (`grep -c` finding none).
  */
-export function readMeasure(m: Measure, allowCmd = false): number | null {
-  switch (m.kind) {
-    case 'lines': return countLines(m.file);
-    case 'bytes':
-      try { return statSync(m.file).size; } catch { return null; }
-    case 'files': return countFiles(m.dir, m.glob);
-    case 'log': return lastInLog(m.file, m.regex);
-    case 'cmd': return allowCmd ? runCountCmd(m.cmd, m.cwd) : null;
+export function parseCount(stdout: string, status: number | null): number | null {
+  const line = stdout.split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? '';
+  if (status === 1 && line === '0') return 0;
+  if (status !== 0) return null;
+  return toNumber(line.match(/-?\d[\d,]*(?:\.\d+)?/g)?.at(-1));
+}
+
+/**
+ * Run a `--count-cmd` through /bin/sh in its own process group, and read its count (parseCount). On the timeout
+ * the whole group is killed (the shell and everything it started), and it is no count; once the shell is done,
+ * anything it left running in the background is killed too. Output past 64 KB keeps its tail.
+ */
+export function runCountCmd(cmd: string, cwd: string, timeoutMs = 10_000): Promise<number | null> {
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn('/bin/sh', ['-c', cmd], { cwd: existsSync(cwd) ? cwd : undefined, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      resolve(null);
+      return;
+    }
+    const killGroup = () => {
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    };
+    let out = '';
+    let settled = false;
+    const done = (n: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      killGroup();
+      resolve(n);
+    };
+    const timer = setTimeout(() => done(null), timeoutMs);
+    child.stdout!.setEncoding('utf8');
+    child.stdout!.on('data', (s: string) => {
+      out += s;
+      if (out.length > 128 * 1024) out = out.slice(-64 * 1024);
+    });
+    child.on('error', () => done(null));
+    child.on('close', (status) => done(parseCount(out, status)));
+  });
+}
+
+/**
+ * Read a file-based measure now; a `cmd` measure is null here (only the monitor runs it, with sampleMeasure).
+ * A path that cannot be read (gone, a folder, a FIFO, no permission) is null, never an error.
+ */
+export function readMeasure(m: Measure): number | null {
+  try {
+    switch (m.kind) {
+      case 'lines': return countLines(m.file);
+      case 'bytes': return countBytes(m.file);
+      case 'files': return countFiles(m.dir, m.glob);
+      case 'log': return lastInLog(m.file, m.regex);
+      case 'cmd': return null;
+    }
+  } catch {
+    return null;
   }
+}
+
+/** The monitor's reading: a file-based measure as readMeasure, a command run with its timeout. */
+export async function sampleMeasure(m: Measure, timeoutMs = 10_000): Promise<number | null> {
+  return m.kind === 'cmd' ? runCountCmd(m.cmd, m.cwd, timeoutMs) : readMeasure(m);
 }
 
 // ---- the job as recorded ----
@@ -236,6 +345,11 @@ export const HEARTBEAT_MS = 5 * 60_000;
 export const LOST_AFTER_MS = 3 * HEARTBEAT_MS;
 /** The longest a monitor watches. */
 export const MAX_WATCH_MS = 48 * 3600_000;
+/**
+ * A job with no end this long after its start ended unseen (its monitor was killed, the machine was off): it
+ * reads as `expired`, ended at this mark, and leaves meter an hour later like any ended job.
+ */
+export const EXPIRE_AFTER_MS = MAX_WATCH_MS + 3600_000;
 /** An ended job stays in meter this long. */
 export const SHOW_ENDED_MS = 3600_000;
 
@@ -273,7 +387,11 @@ export function jobsFrom(events: ProgressEvent[], now = Date.now()): Job[] {
     }
   }
   return [...jobs.values()].map(({ _samples, ...j }) => {
-    if (!ENDED_STATES.has(j.state) && now - Date.parse(j.last_at) > LOST_AFTER_MS) j.state = 'lost';
+    const startedAt = Date.parse(j.started);
+    if (!ENDED_STATES.has(j.state) && now - startedAt > EXPIRE_AFTER_MS) {
+      j.state = 'expired';
+      j.ended_at = new Date(startedAt + EXPIRE_AFTER_MS).toISOString();
+    } else if (!ENDED_STATES.has(j.state) && now - Date.parse(j.last_at) > LOST_AFTER_MS) j.state = 'lost';
     const end = j.ended_at ? Date.parse(j.ended_at) : now;
     j.elapsed_min = Math.max(0, Math.floor((end - Date.parse(j.started)) / 60_000));
     j.rate = rateOf(_samples);
@@ -336,23 +454,32 @@ const ago = (iso: string | null, now: number) => {
   return s < 90 ? `${s}s ago` : `${elapsedText(Math.round(s / 60))} ago`;
 };
 
-/** The text after a job's bar: `1,234/5,000 24% · 120/min · 34m left · running · 8s ago`. No total: count, rate, elapsed. */
-export function jobFigures(j: Job, now = Date.now()): string {
-  const parts: string[] = [];
+/**
+ * The figures after a job's bar, as parts: `1,234/5,000 24%`, `120/min`, `34m left` (or `12m elapsed`, `took 1h`),
+ * the state, `8s ago`. No total: count, rate, elapsed. `rate`, `time` and `ago` are absent when they do not apply.
+ */
+export function jobFigureParts(j: Job, now = Date.now()): { count: string; rate?: string; time?: string; state: string; ago?: string } {
   const count = j.count === null ? '–' : fmtCount(j.count);
+  let countText = count;
   if (j.total !== null) {
     const pct = j.count === null ? '' : ` ${Math.min(100, Math.floor((j.count / j.total) * 100))}%`;
-    parts.push(`${count}/${fmtCount(j.total)}${pct}`);
-  } else parts.push(count);
+    countText = `${count}/${fmtCount(j.total)}${pct}`;
+  }
   const ended = ENDED_STATES.has(j.state);
-  if (j.rate !== null && !ended) parts.push(`${fmtCount(Math.round(j.rate * 10) / 10)}/min`);
   const took = durationText((j.ended_at ? Date.parse(j.ended_at) : now) - Date.parse(j.started));
-  if (ended) parts.push(`took ${took}`);
-  else if (j.eta_min !== null) parts.push(`${j.eta_min < 1 ? '<1m' : elapsedText(Math.ceil(j.eta_min))} left`);
-  else parts.push(`${took} elapsed`);
-  parts.push(j.state === 'lost' ? 'monitor gone' : j.state);
-  if (!ended) parts.push(ago(j.count_at ?? null, now));
-  return parts.join(' · ');
+  return {
+    count: countText,
+    ...(j.rate !== null && !ended ? { rate: `${fmtCount(Math.round(j.rate * 10) / 10)}/min` } : {}),
+    time: ended ? `took ${took}` : j.eta_min !== null ? `${j.eta_min < 1 ? '<1m' : elapsedText(Math.ceil(j.eta_min))} left` : `${took} elapsed`,
+    state: j.state === 'lost' ? 'monitor gone' : j.state,
+    ...(!ended ? { ago: ago(j.count_at ?? null, now) } : {}),
+  };
+}
+
+/** The text after a job's bar: `1,234/5,000 24% · 120/min · 34m left · running · 8s ago`. No total: count, rate, elapsed. */
+export function jobFigures(j: Job, now = Date.now()): string {
+  const p = jobFigureParts(j, now);
+  return [p.count, p.rate, p.time, p.state, p.ago].filter(Boolean).join(' · ');
 }
 
 /** 0-1 share for the bar, or null without a total. */
@@ -377,23 +504,52 @@ export interface StartOptions {
   monitor: { cmd: string; args: string[] } | null;
 }
 
-/** The command that runs this CLI again: node and the script, or the compiled binary alone. */
-export function selfCommand(): { cmd: string; args: string[] } {
-  const script = process.argv[1];
-  return script && /\.(c|m)?[jt]s$/.test(script) ? { cmd: process.execPath, args: [script] } : { cmd: process.execPath, args: [] };
+/**
+ * The command that runs this CLI again: node and the script, or the compiled binary alone. The script is the
+ * real path of argv[1]: a bin link (`rb`, `reinstall-brain`, npm's shims) has no `.js` and is not a module
+ * node can load by that name. When argv[1] does not lead to a script, this package's own dist/cli/brain.js.
+ */
+export function selfCommand(script: string | undefined = process.argv[1]): { cmd: string; args: string[] } {
+  const isScript = (p: string) => /\.(c|m)?[jt]s$/.test(p);
+  if (script) {
+    let real = script;
+    try {
+      real = realpathSync(script);
+    } catch {
+      /* keep it as given */
+    }
+    if (isScript(real)) return { cmd: process.execPath, args: [real] };
+  }
+  // dist/core/jobs.js -> dist/cli/brain.js (a source checkout run by vitest has no runnable script there).
+  const own = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli', 'brain.js');
+  if (script && existsSync(own)) return { cmd: process.execPath, args: [own] };
+  return { cmd: process.execPath, args: [] };
 }
 
 export const jobsDir = (brainDir: string) => path.join(brainDir, '.local', 'jobs');
 
+/**
+ * A `--alive` pattern pgrep accepts: checked once at `job start`, so a typo is an error now and not a job that
+ * reads as gone. Throws with pgrep's own words.
+ */
+export function checkAlivePattern(pattern: string): void {
+  const r = spawnSync('pgrep', ['-f', '--', pattern], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'ignore', 'pipe'] });
+  if (r.error) throw new Error(`--alive needs pgrep, which did not run: ${r.error.message}`);
+  if (r.status !== 0 && r.status !== 1) throw new Error(`--alive "${pattern}" is not a pattern pgrep takes${r.stderr?.trim() ? `: ${r.stderr.trim()}` : ''}`);
+}
+
 /** Record a job and launch its monitor. Returns the job id and the monitor's pid. */
 export function startJob(o: StartOptions): { id: string; pid: number | null; logs: string[] } {
+  const own = progressLog(path.join(o.from, 'brain'));
+  // One watch per job: the same name and measure already running in this brain is that job.
+  const twin = jobsFrom(readEvents(own)).find((j) => (j.state === 'running' || j.state === 'stalled') && j.name === o.name && measureText(j.measure) === measureText(o.measure));
+  if (twin) throw new Error(`job ${twin.id} already watches "${o.name}" (${measureText(o.measure)}); reinstall-brain job stop ${twin.id} first to start it again`);
   const id = randomBytes(3).toString('hex');
   const spec: JobSpec = {
     name: o.name, measure: o.measure, total: o.total, alive: o.alive, stall_min: o.stall_min,
     ref: o.target?.ref ?? null, file: o.target?.file ?? null, kind: o.target?.kind ?? null, item: o.target?.item ?? null,
     root: o.target?.root ?? o.from, from: o.from,
   };
-  const own = progressLog(path.join(o.from, 'brain'));
   const logs = [...new Set([own, progressLog(path.join(spec.root, 'brain'))])];
   let pid: number | null = null;
   if (o.monitor) {
@@ -431,8 +587,11 @@ function registerJob(id: string, log: string): void {
   }
 }
 
-/** Jobs registered on this machine in the last 48 hours plus a day, each from its log. */
-export function machineJobs(now = Date.now()): (Job & { log: string })[] {
+/**
+ * Jobs registered on this machine, each from its log: those registered in the last 48 hours plus a day (`job
+ * list`), or with `all` every one in the list (`job stop` finds any job, however old).
+ */
+export function machineJobs(now = Date.now(), all = false): (Job & { log: string })[] {
   let text = '';
   try {
     text = readFileSync(machineJobsFile(), 'utf8');
@@ -443,7 +602,7 @@ export function machineJobs(now = Date.now()): (Job & { log: string })[] {
   for (const line of text.split('\n')) {
     try {
       const r = JSON.parse(line);
-      if (r?.id && r?.log && now - Date.parse(r.t) < MAX_WATCH_MS + 24 * 3600_000) {
+      if (r?.id && r?.log && (all || now - Date.parse(r.t) < MAX_WATCH_MS + 24 * 3600_000)) {
         if (!logs.has(r.log)) logs.set(r.log, new Set());
         logs.get(r.log)!.add(r.id);
       }
@@ -456,12 +615,16 @@ export function machineJobs(now = Date.now()): (Job & { log: string })[] {
   return out;
 }
 
-/** Write a job's end; its monitor reads it at its next sample and exits. */
+/**
+ * Write a job's end; its monitor reads it at its next sample and exits. Any job in this machine's list, however
+ * old; one that only reads as expired (no end was ever written) gets its end written now.
+ */
 export function stopJob(id: string, state: 'done' | 'failed' | 'stopped', now = Date.now()): Job & { log: string } {
-  const j = machineJobs(now).find((x) => x.id === id);
+  const j = machineJobs(now, true).find((x) => x.id === id);
   if (!j) throw new Error(`no job ${id} on this machine (reinstall-brain job list shows the running ones)`);
-  if (ENDED_STATES.has(j.state)) throw new Error(`job ${id} already ended: ${j.state}`);
-  appendEvent(jobLogs(j), { ev: 'job_end', session: sessionId(), job: id, state, count: j.count ?? undefined });
+  const ended = readEvents(j.log).some((e) => e.job === id && e.ev === 'job_end');
+  if (ended) throw new Error(`job ${id} already ended: ${j.state}`);
+  appendEvent(jobLogs(j), { ev: 'job_end', session: sessionId(), job: id, state, count: j.count ?? undefined }, { create: false });
   return { ...j, state };
 }
 
@@ -469,14 +632,14 @@ const jobLogs = (j: Pick<JobSpec, 'from' | 'root'>) => [...new Set([progressLog(
 
 // ---- the monitor ----
 
-/** Whether a process matches the pattern (`pgrep -f`; pgrep never matches itself). */
-export function processAlive(pattern: string): boolean {
-  try {
-    execFileSync('pgrep', ['-f', pattern], { stdio: 'ignore', timeout: 5000 });
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * Whether a process matches the pattern (`pgrep -f -- <pattern>`; pgrep never matches itself): `alive` (exit 0),
+ * `gone` (exit 1), or `unknown` (a bad pattern, pgrep missing, a timeout: exit 2 or 3, an error, a signal).
+ */
+export function processAlive(pattern: string): 'alive' | 'gone' | 'unknown' {
+  const r = spawnSync('pgrep', ['-f', '--', pattern], { stdio: 'ignore', timeout: 5000 });
+  if (r.error || r.signal) return 'unknown';
+  return r.status === 0 ? 'alive' : r.status === 1 ? 'gone' : 'unknown';
 }
 
 /** A desktop notification: osascript on macOS, notify-send elsewhere when present; nothing otherwise. Off with REINSTALL_BRAIN_NOTIFY=off. */
@@ -485,39 +648,53 @@ export function notify(title: string, message: string): boolean {
   const q = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   const r = process.platform === 'darwin'
     ? spawnSync('osascript', ['-e', `display notification ${q(message)} with title ${q(title)}`], { stdio: 'ignore', timeout: 10_000 })
-    : spawnSync('notify-send', [title, message], { stdio: 'ignore', timeout: 10_000 });
+    : spawnSync('notify-send', ['--', title, message], { stdio: 'ignore', timeout: 10_000 });
   return !r.error && r.status === 0;
 }
+
+/** A process matching `--alive` must have been seen once, or the job be this old, before "no match" reads as gone. */
+export const ALIVE_GRACE_MS = 60_000;
+/** Without `--alive`, a count still this long (4 × the stall minutes, at least an hour) ends the watch as `ended`. */
+export const stillEndMs = (stallMin: number) => Math.max(3600_000, 4 * stallMin * 60_000);
 
 export interface MonitorOptions {
   sampleMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   say?: (line: string) => void;
+  /** pgrep, replaceable in tests. */
+  alive?: (pattern: string) => 'alive' | 'gone' | 'unknown';
 }
 
 /**
  * Watch one job until it ends: sample its count every `sampleMs` (10 s; REINSTALL_BRAIN_JOB_SAMPLE_MS), write
  * throttled samples, a stall once per still stretch, and its end, with one notification for each. Ends when
- * the job ends, when `job stop` wrote its end, or after 48 hours. Returns the end state.
+ * the job ends, when `job stop` wrote its end, after a long stall when there is no `--alive`, when its brain's
+ * folder is gone (deleted or moved: nothing is written, no folder is made again), or after 48 hours. Returns
+ * the end state.
  */
 export async function runMonitor(id: string, ownLog: string, o: MonitorOptions = {}): Promise<string> {
   const sampleMs = o.sampleMs ?? (Number(process.env.REINSTALL_BRAIN_JOB_SAMPLE_MS) || 10_000);
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const say = o.say ?? ((l: string) => process.stdout.write(`${new Date(now()).toISOString()} ${l}\n`));
+  const aliveOf = o.alive ?? processAlive;
   const start = jobsFrom(readEvents(ownLog), now()).find((j) => j.id === id);
   if (!start) { say(`no job ${id} in ${ownLog}`); return 'missing'; }
   const logs = jobLogs(start);
   const session = start.session;
-  const write = (e: Omit<ProgressEvent, 't' | 'session' | 'job'>) => appendEvent(logs, { ...e, session, job: id } as ProgressEvent);
+  // Never make a folder again: a brain deleted or moved away stays gone, and its monitor exits below.
+  const write = (e: Omit<ProgressEvent, 't' | 'session' | 'job'>) => appendEvent(logs, { ...e, session, job: id } as ProgressEvent, { create: false });
   const label = start.ref ? `${start.name} (${start.ref} ${start.item})` : start.name;
   const began = Date.parse(start.started);
+  const ownDir = path.dirname(ownLog);
 
   let lastWritten: { t: number; n: number | null } = { t: 0, n: null };
   let lastMove = now();
   let lastN: number | null = null;
+  let lastT: number | null = null;
   let stalled = false;
+  let seen = false;
   say(`watching ${label}: ${measureText(start.measure)}${start.total !== null ? ` to ${start.total}` : ''}${start.alive ? `, alive while pgrep -f ${JSON.stringify(start.alive)}` : ''}, stall after ${start.stall_min} min`);
 
   const finish = (state: string, n: number | null, message: string) => {
@@ -529,11 +706,22 @@ export async function runMonitor(id: string, ownLog: string, o: MonitorOptions =
 
   for (;;) {
     const t = now();
+    // The brain was deleted or moved: nothing to write to, nobody to show it to.
+    if (!existsSync(ownDir)) { say(`its brain's folder is gone (${ownDir}): stopped watching`); return 'gone'; }
     // `job stop` (or anything else) ended it: nothing more to watch.
     const cur = jobsFrom(readEvents(ownLog), t).find((j) => j.id === id);
     if (cur && ENDED_STATES.has(cur.state)) { say(`ended by its log: ${cur.state}`); return cur.state; }
-    const n = readMeasure(start.measure, true);
-    const alive = start.alive ? processAlive(start.alive) : null;
+    // Asleep (a laptop lid, a suspended process): the gap is not the job standing still.
+    if (lastT !== null && t - lastT > 3 * sampleMs) {
+      say(`woke after ${durationText(t - lastT)}: the stall clock starts again`);
+      lastMove = t;
+    }
+    lastT = t;
+    const n = await sampleMeasure(start.measure);
+    const probe = start.alive ? aliveOf(start.alive) : null;
+    if (probe === 'alive') seen = true;
+    // "No match" means gone only once the process was seen, or after the grace: a job slow to start is not over.
+    const alive = probe === null || probe === 'unknown' ? null : probe === 'alive' ? true : seen || t - began >= ALIVE_GRACE_MS ? false : null;
     const moved = n !== null && n !== lastN;
     if (moved) {
       lastMove = t;
@@ -550,7 +738,7 @@ export async function runMonitor(id: string, ownLog: string, o: MonitorOptions =
       write({ ev: 'job_sample', count: n ?? undefined, alive: false, moved: changed || undefined });
       return finish(atTotal ? 'done' : 'ended', n, `${label}: ${atTotal ? 'finished' : 'its process is gone'} at ${countText} after ${durationText(t - began)}`);
     }
-    if (atTotal && alive === null) {
+    if (atTotal && !start.alive) {
       write({ ev: 'job_sample', count: n!, moved: true });
       return finish('done', n, `${label}: reached ${countText} after ${durationText(t - began)}`);
     }
@@ -565,6 +753,10 @@ export async function runMonitor(id: string, ownLog: string, o: MonitorOptions =
       write({ ev: 'job_stall', count: n ?? undefined, minutes: Math.round((t - lastMove) / 6000) / 10 });
       const sent = notify(`Job stalled: ${start.name}`, `${label}: no change in ${still} at ${countText}${alive ? ', process still running' : ''}`);
       say(`stalled at ${countText} for ${still}${sent ? ' (notified)' : ''}`);
+    }
+    // No --alive: nothing says the job is still there, so a long stall ends the watch.
+    if (!start.alive && t - lastMove >= stillEndMs(start.stall_min)) {
+      return finish('ended', n, `${label}: no change in ${durationText(t - lastMove)} at ${countText}; stopped watching (no --alive to tell it is still running)`);
     }
     if (t - began >= MAX_WATCH_MS) return finish('expired', n, `${label}: watched for 48 hours; stopped watching at ${countText}`);
     await sleep(sampleMs);

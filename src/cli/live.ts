@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import { requireBrain, type Brain } from '../core/brain.js';
 import {
-  ENDED_STATES, jobFigures, machineJobs, measureText, parseMeasure, readMeasure, refreshCount, selfCommand, startJob, stopJob,
+  checkAlivePattern, ENDED_STATES, jobFigures, machineJobs, measureText, parseMeasure, readMeasure, refreshCount, selfCommand, startJob, stopJob,
   type Measure, type StartOptions,
 } from '../core/jobs.js';
 import { meter, meterFile, resolveMeterRef, findItem, itemMark, type MeterNode } from '../core/meter.js';
@@ -255,6 +255,10 @@ export function jobCommand(pos: string[], o: JobArgs, cwd = process.cwd(), monit
       if ('error' in found) throw new Error(`${ref}: ${found.error}`);
       target = { ref, file: t.file, kind: t.kind, item: found.item, root: t.brain.root };
     } else if (more.length) throw new Error(`unexpected "${more.join(' ')}": quote the job's name`);
+    if (o.alive !== undefined) {
+      if (!String(o.alive).trim()) throw new Error('--alive takes a pgrep -f pattern, as in \'[i]mport.py\'');
+      checkAlivePattern(String(o.alive));
+    }
     const r = startJob({ name, measure, total, alive: o.alive ?? null, stall_min: stall, target, from: scope.root, monitor });
     const first = readMeasure(measure);
     const now = measure.kind === 'cmd' ? '' : first === null ? ' (nothing to count yet)' : ` (${first}${total !== null ? `/${total}` : ''} now)`;

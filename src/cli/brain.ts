@@ -62,10 +62,12 @@ Live progress (events in brain/.local/progress.jsonl; the hooks wire adds record
   job start "<name>" [--for <plan|epic>:<ref> <item id>] --count <measure> [--total N] [--alive <pattern>] [--stall <minutes>]
                                      register a long background job (5+ minutes) and launch a detached monitor;
                                      prints the job id. Measures: lines:<file>, bytes:<file>, files:<dir>[:<glob>],
-                                     log:<file>:<regex with one (number) group>, or --count-cmd "<command printing a
-                                     number>" instead of --count (run by the monitor only, 10 s timeout).
+                                     log:<file>:<regex with one (number) group> (a path with a colon: <file>::<regex>),
+                                     or --count-cmd "<command printing a number>" instead of --count (run by the
+                                     monitor only, 10 s timeout; the last number on its last line).
                                      --alive: a pgrep -f pattern, the job is finished when no process matches it
-                                     (write it '[m]y-job' so it cannot match the shell that waits on it);
+                                     (write it '[m]y-job' so it cannot match the shell that waits on it); without
+                                     it a count still for 4 x --stall (at least an hour) ends the watch;
                                      --stall: minutes without a change before it is called stalled (15).
                                      A notification goes out once when it finishes, ends or stalls. No --total: no
                                      bar, only count, rate and elapsed. meter shows it under the item, else in Jobs

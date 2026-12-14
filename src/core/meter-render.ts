@@ -8,7 +8,7 @@
 import { DEFAULT_HOURS_ITEMS, type MeterFigures, type MeterLive, type MeterNode, type MeterReport } from './meter.js';
 import { elapsedText } from './progress.js';
 import type { MeterOverview } from './meter-hub.js';
-import { jobFigures, jobShare, jobTone, type Job } from './jobs.js';
+import { jobFigureParts, jobShare, jobTone, type Job } from './jobs.js';
 
 const JOB = '⧗';
 
@@ -16,14 +16,35 @@ const JOB = '⧗';
  * One job as a line: `⧗ name  ████░░░░░░  1,234/5,000 24% · 120/min · 34m left · running · 8s ago`. Without a total
  * there is no bar (pbar's rule: no made-up percentages), only count, rate and elapsed time. `label` names the
  * item when the job hangs under a row that is not its own item, or the ref in the overview.
+ *
+ * It always fits `width` on one line: when it does not, the figures lose the count's age first, then the time
+ * left (or elapsed), then the rate, and only then is the name cut. Never wrapped.
  */
 export function jobLine(j: Job, indent: number, width: number, paint: (code: string, s: string) => string, label = '', now = Date.now()): string {
-  const share = jobShare(j);
-  const barText = share === null ? '' : `${bar(share, 0, 10, paint)}  `;
-  const figures = jobFigures(j, now);
   const lead = `${' '.repeat(indent)}${JOB} `;
-  const room = Math.max(8, width - lead.length - (share === null ? 0 : 12) - figures.length - 2);
-  const name = truncateWords(`${j.name}${label ? ` (${label})` : ''}`, Math.min(36, room));
+  // The bar goes on a screen too narrow for it next to a few letters of the name and a short count.
+  const share = lead.length + 4 + 2 + 12 + 8 <= width ? jobShare(j) : null;
+  const barText = share === null ? '' : `${bar(share, 0, 10, paint)}  `;
+  const barW = share === null ? 0 : 12;
+  const p = jobFigureParts(j, now);
+  const join = (xs: (string | undefined)[]) => xs.filter(Boolean).join(' · ');
+  const variants = [
+    join([p.count, p.rate, p.time, p.state, p.ago]),
+    join([p.count, p.rate, p.time, p.state]),
+    join([p.count, p.rate, p.state]),
+    join([p.count, p.state]),
+  ];
+  const full = truncateWords(`${j.name}${label ? ` (${label})` : ''}`, 36);
+  const fixed = (figures: string) => lead.length + 2 + barW + figures.length;
+  let figures = variants.find((f) => fixed(f) + full.length <= width) ?? variants[variants.length - 1];
+  let name = full;
+  if (fixed(figures) + name.length > width) {
+    // The shortest figures and still too wide: cut the name, keeping at least a few letters of it.
+    name = truncateWords(full, Math.max(4, width - fixed(figures)));
+    // A very narrow screen: cut the figures too, so the line still never wraps.
+    const room = width - lead.length - name.length - 2 - barW;
+    if (figures.length > room) figures = room > 1 ? `${figures.slice(0, room - 1)}…` : '';
+  }
   return `${paint('33', lead)}${paint('1', name)}  ${barText}${paint(jobTone(j), figures)}`.replace(/\s+$/, '');
 }
 

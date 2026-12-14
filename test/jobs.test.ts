@@ -2,7 +2,7 @@
 // process with a short sample time, and once detached through the built CLI), and what meter, the overview and
 // the navigator show. Notifications go to stub `osascript` / `notify-send` scripts on PATH, so nothing pops up.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, chmodSync, rmSync, symlinkSync, realpathSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +15,9 @@ import { buildMachine, frameFor, renderFrame, step, type NavState } from '../src
 import { activity, appendEvent, progressLog, readEvents } from '../src/core/progress.js';
 import {
   jobFigures, jobsFrom, parseMeasure, rateOf, readMeasure, runMonitor, startJob, stopJob, machineJobs, LOST_AFTER_MS, type Measure,
+  sampleMeasure, runCountCmd, parseCount, selfCommand, shownJobs, measureText, notify, ALIVE_GRACE_MS, EXPIRE_AFTER_MS, type Job,
 } from '../src/core/jobs.js';
+import { jobLine } from '../src/core/meter-render.js';
 import { jobCommand } from '../src/cli/live.js';
 import { packageRoot } from '../src/core/wire.js';
 
@@ -102,8 +104,10 @@ describe('measures', () => {
     expect(readMeasure({ kind: 'log', file: lg, regex: 'processed ([\\d,]+) rows' })).toBe(3450);
     const cmd: Measure = { kind: 'cmd', cmd: 'echo "count: 42"', cwd: tmp };
     expect(readMeasure(cmd)).toBeNull();
-    expect(readMeasure(cmd, true)).toBe(42);
-    expect(readMeasure({ kind: 'cmd', cmd: 'exit 3', cwd: tmp }, true)).toBeNull();
+    return (async () => {
+      expect(await sampleMeasure(cmd)).toBe(42);
+      expect(await sampleMeasure({ kind: 'cmd', cmd: 'exit 3', cwd: tmp })).toBeNull();
+    })();
   });
 });
 
@@ -114,9 +118,12 @@ describe('the fold', () => {
     expect(rateOf([{ t: 0, n: 0 }, { t: 20_000, n: 5 }])).toBe(15);
     const spec = { name: 'import', measure: { kind: 'lines', file: '/x' } as Measure, total: 1000, alive: null, stall_min: 15, ref: null, file: null, kind: null, item: null, root, from: root };
     const L = [log()];
-    appendEvent(L, { t: ago(10 * 60_000), ev: 'job_start', session: 's', job: 'j1', spec });
-    appendEvent(L, { t: ago(4 * 60_000), ev: 'job_sample', session: 's', job: 'j1', count: 100 });
-    appendEvent(L, { t: ago(2 * 60_000), ev: 'job_sample', session: 's', job: 'j1', count: 300 });
+    // One base time: samples exactly 2 minutes apart, however slow the machine (the rate prints as 100, not 100.1).
+    const base = Date.now();
+    const at = (ms: number) => new Date(base - ms).toISOString();
+    appendEvent(L, { t: at(10 * 60_000), ev: 'job_start', session: 's', job: 'j1', spec });
+    appendEvent(L, { t: at(4 * 60_000), ev: 'job_sample', session: 's', job: 'j1', count: 100 });
+    appendEvent(L, { t: at(2 * 60_000), ev: 'job_sample', session: 's', job: 'j1', count: 300 });
     let [j] = jobsFrom(readEvents(log()));
     expect(j.state).toBe('running');
     expect(Math.round(j.rate!)).toBe(100);
@@ -163,7 +170,8 @@ describe('the monitor (in this process, short samples)', () => {
     const f = path.join(tmp, 'short.txt');
     writeFileSync(f, 'a\n');
     const { id } = start({ measure: { kind: 'lines', file: f }, total: 10, alive: `[n]o-such-process-${process.pid}` });
-    expect(await runMonitor(id, log(), quiet)).toBe('ended');
+    // Past the grace a process never seen is gone.
+    expect(await runMonitor(id, log(), { ...quiet, now: () => Date.now() + ALIVE_GRACE_MS })).toBe('ended');
     expect(notes()[0]).toMatch(/Job ended: toy/);
 
     // Stall: alive (this test's own node process), the count never moves.
@@ -270,7 +278,13 @@ describe('job start through the built CLI: a detached monitor', () => {
     const marker = `rbjobcli${process.pid}`;
     const env = { ...process.env, REINSTALL_BRAIN_JOB_SAMPLE_MS: '200' };
     const toy = spawn('/bin/sh', ['-c', `for i in 1 2 3 4 5 6; do echo r >> "${f}"; sleep 0.25; done # ${marker}`], { stdio: 'ignore' });
-    const r = spawnSync(process.execPath, [cli, 'job', 'start', 'toy', '--for', 'plan:001', '1', '--count', `lines:${f}`, '--total', '6', '--alive', `[r]bjobcli${process.pid}`], { cwd: root, env, encoding: 'utf8' });
+    // Through a bin link with no .js, as npm and setup install it (`rb`, `reinstall-brain`).
+    const bin = path.join(tmp, 'binlink');
+    mkdirSync(bin);
+    chmodSync(cli, 0o755); // as npm leaves a bin's target
+    symlinkSync(cli, path.join(bin, 'rb'));
+    env.PATH = `${path.dirname(process.execPath)}${path.delimiter}${env.PATH}`;
+    const r = spawnSync(path.join(bin, 'rb'), ['job', 'start', 'toy', '--for', 'plan:001', '1', '--count', `lines:${f}`, '--total', '6', '--alive', `[r]bjobcli${process.pid}`], { cwd: root, env, encoding: 'utf8' });
     expect(r.status, r.stderr).toBe(0);
     const id = r.stdout.split('\n')[0];
     const monitorUp = () => spawnSync('pgrep', ['-f', `job monitor ${id}`]).status === 0;
@@ -285,5 +299,200 @@ describe('job start through the built CLI: a detached monitor', () => {
     expect(end).toEqual([expect.objectContaining({ state: 'done', count: 6 })]);
     expect(notes()).toEqual([expect.stringMatching(/Job done: toy/)]);
     expect(readFileSync(path.join(root, 'brain', '.local', 'jobs', `${id}.log`), 'utf8')).toMatch(/done: toy \(plan:001 1\): finished at 6\/6/);
+  });
+});
+
+describe('review fixes', () => {
+  const start = (o: Partial<Parameters<typeof startJob>[0]> & { measure: Measure }) =>
+    startJob({ name: 'toy', total: null, alive: null, stall_min: 15, target: null, from: root, monitor: null, ...o });
+  /** A clock the monitor reads and its sleep moves: `step(i)` is called before each sleep (i from 1) and returns the ms to move. */
+  const clock = (step: (i: number) => number | void) => {
+    let t = Date.now();
+    let i = 0;
+    return { now: () => t, sleep: async () => { i++; t += step(i) ?? 10_000; }, say: () => {}, sampleMs: 10_000 };
+  };
+  const evs = (id: string) => readEvents(log()).filter((e) => e.job === id);
+
+  it('the monitor runs through a bin link: the real script, not the link', () => {
+    const script = path.join(tmp, 'pkg', 'dist', 'cli', 'brain.js');
+    mkdirSync(path.dirname(script), { recursive: true });
+    writeFileSync(script, '');
+    const link = path.join(tmp, 'rb');
+    symlinkSync(script, link);
+    expect(selfCommand(link)).toEqual({ cmd: process.execPath, args: [realpathSync(script)] });
+  });
+
+  it('a job with no end expires 49 hours after its start and leaves meter; job stop finds any job in the list', () => {
+    const spec = { name: 'old', measure: { kind: 'lines', file: '/x' } as Measure, total: null, alive: null, stall_min: 15, ref: null, file: null, kind: null, item: null, root, from: root };
+    appendEvent([log()], { t: ago(80 * 3600_000), ev: 'job_start', session: 's', job: 'old1', spec });
+    appendEvent([log()], { t: ago(79 * 3600_000), ev: 'job_sample', session: 's', job: 'old1', count: 3 });
+    const [j] = jobsFrom(readEvents(log()));
+    expect(j.state).toBe('expired');
+    expect(Date.parse(j.ended_at!) - Date.parse(j.started)).toBe(EXPIRE_AFTER_MS);
+    expect(shownJobs(log())).toEqual([]);
+    mkdirSync(path.join(tmp, 'cfg'), { recursive: true });
+    writeFileSync(path.join(tmp, 'cfg', 'jobs.jsonl'), `${JSON.stringify({ id: 'old1', log: log(), t: ago(80 * 3600_000) })}\n`);
+    expect(stopJob('old1', 'stopped').name).toBe('old');
+    expect(evs('old1').at(-1)).toMatchObject({ ev: 'job_end', state: 'stopped' });
+    expect(() => stopJob('old1', 'stopped')).toThrow(/already ended/);
+  });
+
+  it('a measure that cannot be read is no count, never a crash; a folder or a FIFO is refused at start', () => {
+    const dir = path.join(tmp, 'adir');
+    mkdirSync(dir);
+    expect(readMeasure({ kind: 'lines', file: dir })).toBeNull();
+    expect(readMeasure({ kind: 'bytes', file: dir })).toBeNull();
+    expect(readMeasure({ kind: 'log', file: dir, regex: '(\\d+)' })).toBeNull();
+    expect(() => parseMeasure(`lines:${dir}`, tmp)).toThrow(/is a folder/);
+    expect(() => parseMeasure(`log:${dir}:(\\d+)`, tmp)).toThrow(/is a folder/);
+    expect(() => parseMeasure(`files:${path.join(dir, '..', 'notes.txt')}`, tmp)).not.toThrow();
+    writeFileSync(path.join(tmp, 'plain.txt'), 'x');
+    expect(() => parseMeasure(`files:${path.join(tmp, 'plain.txt')}`, tmp)).toThrow(/not a folder/);
+    // A job recorded with a folder as its file (an older version, or the path swapped since): meter, the overview and job list still run.
+    const spec = { name: 'bad', measure: { kind: 'lines', file: dir } as Measure, total: 10, alive: null, stall_min: 15, ref: null, file: null, kind: null, item: null, root, from: root };
+    appendEvent([log()], { ev: 'job_start', session: 's', job: 'bad1', spec });
+    const scope = openBrain(root);
+    expect(renderMeter(meter(scope, 'plan:001'), OPTS)).toMatch(/⧗ bad/);
+    expect(renderOverview(meterOverview(scope), OPTS)).toMatch(/⧗ bad/);
+    expect(() => jobCommand(['list'], {}, tmp, null)).not.toThrow();
+    // A FIFO: refused at start, and a read neither blocks nor counts (a writer holds it open, so a blocking open would return).
+    const fifo = path.join(tmp, 'pipe');
+    execFileSync('mkfifo', [fifo]);
+    expect(() => parseMeasure(`lines:${fifo}`, tmp)).toThrow(/not a regular file/);
+    const writer = spawn('/bin/sh', ['-c', `exec 3>"${fifo}"; sleep 3`], { stdio: 'ignore' });
+    try {
+      const t0 = Date.now();
+      expect(readMeasure({ kind: 'lines', file: fifo })).toBeNull();
+      expect(readMeasure({ kind: 'log', file: fifo, regex: '(\\d+)' })).toBeNull();
+      expect(Date.now() - t0).toBeLessThan(1000);
+    } finally {
+      writer.kill('SIGKILL');
+    }
+  });
+
+  it('a --count-cmd timeout kills its whole process group', async () => {
+    const pf = path.join(tmp, 'bg.pid');
+    const t0 = Date.now();
+    expect(await runCountCmd(`sleep 30 >/dev/null 2>&1 & echo $! > "${pf}"; wait`, tmp, 500)).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(5000);
+    const pid = Number(readFileSync(pf, 'utf8'));
+    await new Promise((r) => setTimeout(r, 100));
+    let alive = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      alive = false;
+    }
+    if (alive) process.kill(pid, 'SIGKILL');
+    expect(alive).toBe(false);
+  });
+
+  it('counts: the last number on the last line, and grep -c finding none is 0', async () => {
+    expect(parseCount('2026-12-14 rows 500\n', 0)).toBe(500);
+    expect(parseCount('progress 10\nprogress 1,250\n\n', 0)).toBe(1250);
+    expect(parseCount('0\n', 1)).toBe(0);
+    expect(parseCount('error\n', 1)).toBeNull();
+    expect(await sampleMeasure({ kind: 'cmd', cmd: 'echo "2026-12-14 rows 500"', cwd: tmp })).toBe(500);
+    expect(await sampleMeasure({ kind: 'cmd', cmd: 'printf "a\\n" | grep -c zzz', cwd: tmp })).toBe(0);
+  });
+
+  it('log: and files: take a path with a colon before `::`', () => {
+    const m = parseMeasure('log:/srv/a:b/run.log::done: (\\d+)', '/w');
+    expect(m).toEqual({ kind: 'log', file: '/srv/a:b/run.log', regex: 'done: (\\d+)' });
+    expect(parseMeasure(measureText(m), '/w')).toEqual(m);
+    expect(parseMeasure('log:run.log:done: (\\d+)', '/w')).toEqual({ kind: 'log', file: '/w/run.log', regex: 'done: (\\d+)' });
+    expect(parseMeasure('files:/srv/a:b::*.png', '/w')).toEqual({ kind: 'files', dir: '/srv/a:b', glob: '*.png' });
+  });
+
+  it('--alive: a bad pattern is refused at start; pgrep errors are unknown, not gone; gone only after it was seen or the grace', async () => {
+    expect(() => jobCommand(['start', 'x'], { count: 'lines:x', alive: '[' }, root, null)).toThrow(/not a pattern pgrep takes/);
+    expect(() => jobCommand(['start', 'x'], { count: 'lines:x', alive: '-x-no-such' }, root, null)).not.toThrow();
+    const f = path.join(tmp, 'a.txt');
+    writeFileSync(f, 'a\n');
+    // pgrep refuses the pattern on every sample: the watch goes on until job stop.
+    const { id } = start({ name: 'unknown', measure: { kind: 'lines', file: f }, total: 10, alive: '[' });
+    const c = clock((i) => { if (i === 5) stopJob(id, 'stopped'); });
+    expect(await runMonitor(id, log(), c)).toBe('stopped');
+    // Never seen: not gone before the grace, gone after it.
+    const { id: id2 } = start({ name: 'slow start', measure: { kind: 'lines', file: f }, total: 10, alive: `[n]o-such-${process.pid}` });
+    const c2 = clock(() => 10_000);
+    const t0 = c2.now();
+    expect(await runMonitor(id2, log(), c2)).toBe('ended');
+    expect(c2.now() - t0).toBeGreaterThanOrEqual(ALIVE_GRACE_MS - 10_000);
+  });
+
+  it('the monitor exits, writing nothing, when its brain folder is gone', async () => {
+    const f = path.join(tmp, 'g.txt');
+    writeFileSync(f, 'a\n');
+    const { id } = start({ name: 'gone', measure: { kind: 'lines', file: f }, total: 10 });
+    const c = clock((i) => { if (i === 2) rmSync(path.join(root, 'brain'), { recursive: true, force: true }); return 3600_000; });
+    expect(await runMonitor(id, log(), c)).toBe('gone');
+    expect(existsSync(path.join(root, 'brain'))).toBe(false);
+  });
+
+  it('without --alive a long stall ends the watch as ended; a sleep gap is not a stall', async () => {
+    const f = path.join(tmp, 's.txt');
+    writeFileSync(f, 'a\n');
+    const { id } = start({ name: 'still', measure: { kind: 'lines', file: f }, total: 10 });
+    const c = clock(() => 5 * 60_000);
+    const t0 = c.now();
+    // Samples 5 minutes apart would read as sleep gaps: sample every 2 minutes here.
+    expect(await runMonitor(id, log(), { ...c, sampleMs: 120_000 })).toBe('ended');
+    expect(c.now() - t0).toBeLessThan(2 * 3600_000);
+    expect(evs(id).filter((e) => e.ev === 'job_stall')).toHaveLength(1);
+    expect(notes().some((n) => /Job ended: still/.test(n))).toBe(true);
+
+    const { id: id2 } = start({ name: 'lid', measure: { kind: 'lines', file: f }, total: 10, alive: `[n]ode` });
+    const c2 = clock((i) => { if (i === 8) stopJob(id2, 'stopped'); return i === 3 ? 30 * 60_000 : 10_000; });
+    expect(await runMonitor(id2, log(), { ...c2, alive: () => 'alive' })).toBe('stopped');
+    expect(evs(id2).filter((e) => e.ev === 'job_stall')).toEqual([]);
+  });
+
+  it('refuses a second watch of the same name and measure in the same brain', () => {
+    const f = path.join(tmp, 'd.txt');
+    const { id } = start({ name: 'twice', measure: { kind: 'lines', file: f } });
+    expect(() => start({ name: 'twice', measure: { kind: 'lines', file: f } })).toThrow(new RegExp(`job ${id} already watches`));
+    expect(() => start({ name: 'twice', measure: { kind: 'bytes', file: f } })).not.toThrow();
+    stopJob(id, 'stopped');
+    expect(() => start({ name: 'twice', measure: { kind: 'lines', file: f } })).not.toThrow();
+  });
+
+  it('a job line fits the width: the age goes first, then the time, then the rate, then the name is cut', () => {
+    const now = Date.now();
+    const j = {
+      id: 'a', name: 'import of the very long customer table with a long name', measure: { kind: 'lines', file: '/x' }, total: 1234567, alive: null, stall_min: 15,
+      ref: 'plan:001', file: '/f', kind: 'plan', item: 'U1', root, from: root, session: 's', started: new Date(now - 3 * 3600e3).toISOString(), pid: 1,
+      state: 'stalled', count: 456789, count_at: new Date(now - 125e3).toISOString(), last_at: new Date(now).toISOString(), ended_at: null, rate: 1234.5, eta_min: 1500, elapsed_min: 180,
+    } as Job;
+    const plain = (_c: string, s: string) => s;
+    for (let w = 20; w <= 140; w++) expect(jobLine(j, 4, w, plain, 'plan:001 U1', now).length, `width ${w}`).toBeLessThanOrEqual(w);
+    const at = (w: number) => jobLine(j, 2, w, plain, '', now);
+    expect(at(140)).toMatch(/⧗ import of the very long customer… {2}█+░+ {2}456,789\/1,234,567 36% · 1,234\.5\/min · 25h00 left · stalled · 2m ago$/);
+    expect(at(110)).toMatch(/customer… .* 36% · 1,234\.5\/min · 25h00 left · stalled$/);
+    expect(at(100)).toMatch(/customer… .* 36% · 1,234\.5\/min · stalled$/);
+    expect(at(90)).toMatch(/customer… .* 36% · stalled$/);
+    expect(at(80)).toMatch(/⧗ import of the very long… .* 36% · stalled$/);
+    // The navigator at 80 columns: one line per job, none wider.
+    const tree = buildMachine([], [root]);
+    appendEvent([log()], { ev: 'job_start', session: 's', job: 'nav1', spec: { ...j, measure: { kind: 'lines', file: '/x' } } as never });
+    const t2 = buildMachine([], [root]);
+    let state: NavState = { path: [t2.loose[0].id], sel: {}, expanded: [], detail: false };
+    state = step(t2, state, 'bottom').state;
+    state = step(t2, state, 'open').state;
+    const frame = renderFrame(frameFor(t2, state, null), { width: 80, height: 30, color: false });
+    expect(frame.some((l) => /⧗ import of the/.test(l))).toBe(true);
+    for (const l of frame) expect(l.length, l).toBeLessThanOrEqual(80);
+    expect(tree).toBeTruthy();
+  });
+
+  it('notify-send gets -- before its arguments', () => {
+    const was = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    try {
+      notify('-title', '-message');
+    } finally {
+      Object.defineProperty(process, 'platform', { value: was });
+    }
+    expect(notes()).toEqual(['-- -title -message']);
   });
 });

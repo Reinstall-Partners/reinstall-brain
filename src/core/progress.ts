@@ -88,13 +88,17 @@ export function sessionId(env: NodeJS.ProcessEnv = process.env): string {
   );
 }
 
-/** Append one event to each log (deduplicated), one write per line. */
-export function appendEvent(logs: string[], e: Omit<ProgressEvent, 't'> & { t?: string }): ProgressEvent {
+/**
+ * Append one event to each log (deduplicated), one write per line. With `create: false` a log whose folder is
+ * gone is skipped, never made again (a job's monitor writing to a brain that was deleted or moved).
+ */
+export function appendEvent(logs: string[], e: Omit<ProgressEvent, 't'> & { t?: string }, o: { create?: boolean } = {}): ProgressEvent {
   const ev: ProgressEvent = { t: e.t ?? new Date().toISOString(), ...e } as ProgressEvent;
   const line = `${JSON.stringify(ev)}\n`;
   // One brain reached by two paths (a symlinked temp dir, a worktree) is still one log.
   const seen = new Set<string>();
   for (const log of logs) {
+    if (o.create === false && !existsSync(path.dirname(log))) continue;
     mkdirSync(path.dirname(log), { recursive: true });
     let real = log;
     try {

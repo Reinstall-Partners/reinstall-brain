@@ -334,6 +334,18 @@ over machine, hub, brain, then one epic or plan (up and down move, Enter or righ
 `d` shows detail, `q` quits); piped, it prints the overview, one line per open epic and plan. In a hub the
 overview covers every project, in the owner's order.
 
+**Jobs.** A long background job (an import, a render, a batch) can show in `meter` too:
+`reinstall-brain job start "import rows" --for plan:012 3 --count lines:out/rows.csv --total 50000 --alive '[i]mport.py'`.
+The count can be lines, bytes or files in a folder (`files:tiles:*.png`), the last number a log prints
+(`log:run.log:processed ([\d,]+) rows`), or, with `--count-cmd`, any command that prints a number (a database
+count; the last number on its last line counts). A small detached monitor reads the count every 10 seconds and
+sends one desktop notification when the job finishes, ends short of its total, or stalls (no change for `--stall`
+minutes, 15 by default). It exits when the job does, and it never kills anything; without `--alive`, a count that
+stays still for 4 times `--stall` (at least an hour) ends the watch. `meter` draws the job under its item, or in a
+Jobs block: `⧗ import rows  ████░░░░░░  21,400/50,000 42% · 1,200/min · 24m left · running · 6s ago`. Without
+`--total` there is no bar or percent, only the count, rate and elapsed time. `job list` shows this machine's
+running jobs; `job stop <id>` ends a watch.
+
 `rb` is a short name for `reinstall-brain`. Setup makes it only where the name is free, and leaves any other `rb`
 alone.
 
