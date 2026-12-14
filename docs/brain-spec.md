@@ -461,16 +461,19 @@ and slice states). A plan id as tasks carry it (`meta.plan_id`, `<scope>-NNN`) n
 number in a scoped folder matches too, and several matches are listed. With no ref, `meter` prints one line
 per open epic (status active) and open plan (header Status not closed or done, an open phase, something sized)
 of this brain, and in a hub of every spoke in project order: brain, ref, bar, percent, agent and session hours
-left (a `P` after them when some are parked), waiting, claims and agents; plans with nothing sized are only
-counted. `--json` is an array of those figures. Parked work counts like open work (parked is set aside, not
-dropped): it is in the percent done, the agent and session hours left and the critical path, and the part of
-the agent hours left that is parked is said on its own (`agent_hours_parked` in the JSON at every level;
-`34.2 agent h left (incl. 9.1 h parked)`; a parked row shows `parked` with its hours). Waiting items are in no
-figure and are listed; dropped ones leave the totals. In an epic, a slice whose Covers names plan phases (`Plan 012 Phases 1-2`) takes its figures from
+left (a `P` or `W` after them when some are parked or waiting), waiting, claims and agents; plans with nothing sized are only
+counted. `--json` is an array of those figures. Parked and waiting work count like open work (parked is set
+aside, waiting is on someone's word; neither is dropped): they are in the percent done, the agent and session
+hours left and the critical path, and the parts of the agent hours left that are parked or waiting are said on
+their own (`agent_hours_parked` and `agent_hours_waiting` in the JSON at every level;
+`44.2 agent h left (incl. 12.6 h parked, 3.1 h waiting)`; a parked row shows `parked` with its hours, a waiting
+row `wait` with its hours and `waiting on <who>` ahead of its title). Waiting items keep their own footer line
+(`waiting`, per who) and the `waiting` lists in the JSON, parked ones theirs; only dropped items leave the
+totals. In an epic, a slice whose Covers names plan phases (`Plan 012 Phases 1-2`) takes its figures from
 them; bare phases (`Phases 1-2: …`) are the phases of the one plan its track heading names (`### Track H: …
-(Plan 012)`; a heading naming several plans gives none, and a plan named in the Covers wins). A parked slice
-takes its hours from its linked phases (their done units credited, the rest read as parked) and stays parked; a
-done, dropped or waiting slice keeps its own figures. Every open or parked,
+(Plan 012)`; a heading naming several plans gives none, and a plan named in the Covers wins). A parked or
+waiting slice takes its hours from its linked phases (their done units credited, the rest read as parked or
+waiting) and keeps its state; a done or dropped slice keeps its own figures. Every open, parked or waiting,
 sized phase of a plan the epic's `## Members` section links to that no slice names (a slice that keeps its own
 State still names its phases) is counted too: one row per plan, under the track whose heading names it, else
 under "Unsliced plan work", listed as `unsliced` in the footer and the JSON. A closed member plan adds

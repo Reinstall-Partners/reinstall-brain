@@ -68,19 +68,19 @@ describe('renderMeter (plain)', () => {
   it('an epic: big bar, honest rows, running items, critical path, folded footer', () => {
     expect(renderMeter(measure('epic', epic), plain)).toMatchInlineSnapshot(`
       "Epic 001: acme widgets
-      ██████████████████████████████▓▓▓▓▓░░░░░░░░░░░░░░░  59%
-      6.5 agent h left (incl. 4 h parked) · 3 session h left (estimated)
+      ████████████████████████████▓▓▓▓░░░░░░░░░░░░░░░░░░  55%
+      7.5 agent h left (incl. 4 h parked, 1 h waiting) · 3.5 session h left (estimated)
       waiting on sam: 1
       hours are provisional: measured on 41 items; set meter.hours to override. S 1h · M 3h · L 8h per
         item, width 1, session ×1
 
         track  progress                 %   agent  session  title
-        A      ████████████████▓▓▓░   79%    2.5h     2.5h  the gadget line, built first and tested…
-          S2   █████▓▓▓▓▓             50%    1.5h     1.5h  the gadget writer for the widgets, with a…
-      ◆ B      ░░░░░░░░░░░░░░░░░░░░  parked    4h       3h  the sprocket
-        C      ░░░░░░░░░░░░░░░░░░░░  waiting on sam         sign-off
+      ◆ A      ████████████████▓▓▓░   79%    2.5h     2.5h  the gadget line, built first and tested…
+      ◆   S2   █████▓▓▓▓▓             50%    1.5h     1.5h  the gadget writer for the widgets, with a…
+        B      ░░░░░░░░░░░░░░░░░░░░  parked    4h       3h  the sprocket
+      ◆ C      ░░░░░░░░░░░░░░░░░░░░    0%      1h       1h  sign-off
 
-      ◆ critical S4 (3h) = 3h
+      ◆ critical S2 (1.5h) → S3 (1h) → S6 (1h) = 3.5h
       waiting    sam: S6
       parked     2: S4, S5
       unread     1 not counted: S7 (--detail shows their texts)
@@ -91,26 +91,26 @@ describe('renderMeter (plain)', () => {
   it('an epic with --detail: every slice under its track, unread texts in full', () => {
     expect(renderMeter(measure('epic', epic), { ...plain, detail: true })).toMatchInlineSnapshot(`
       "Epic 001: acme widgets
-      ██████████████████████████████▓▓▓▓▓░░░░░░░░░░░░░░░  59%
-      6.5 agent h left (incl. 4 h parked) · 3 session h left (estimated)
+      ████████████████████████████▓▓▓▓░░░░░░░░░░░░░░░░░░  55%
+      7.5 agent h left (incl. 4 h parked, 1 h waiting) · 3.5 session h left (estimated)
       waiting on sam: 1
       hours are provisional: measured on 41 items; set meter.hours to override. S 1h · M 3h · L 8h per
         item, width 1, session ×1
 
         track  progress                 %   agent  session  title
-        A      ████████████████▓▓▓░   79%    2.5h     2.5h  the gadget line, built first and tested…
+      ◆ A      ████████████████▓▓▓░   79%    2.5h     2.5h  the gadget line, built first and tested…
           S1   ██████████            done                   the gadget reader
-          S2   █████▓▓▓▓▓             50%    1.5h     1.5h  the gadget writer for the widgets, with a…
-          S3   ░░░░░░░░░░              0%      1h       1h  the gadget gate
-      ◆ B      ░░░░░░░░░░░░░░░░░░░░  parked    4h       3h  the sprocket
-      ◆   S4   ░░░░░░░░░░            parked    3h       3h  the sprocket
+      ◆   S2   █████▓▓▓▓▓             50%    1.5h     1.5h  the gadget writer for the widgets, with a…
+      ◆   S3   ░░░░░░░░░░              0%      1h       1h  the gadget gate
+        B      ░░░░░░░░░░░░░░░░░░░░  parked    4h       3h  the sprocket
+          S4   ░░░░░░░░░░            parked    3h       3h  the sprocket
           S5   ░░░░░░░░░░            parked    1h       1h  the sprocket test
-        C      ░░░░░░░░░░░░░░░░░░░░  waiting on sam         sign-off
-          S6   ░░░░░░░░░░            waiting on sam         the sign-off
+      ◆ C      ░░░░░░░░░░░░░░░░░░░░    0%      1h       1h  sign-off
+      ◆   S6   ░░░░░░░░░░            wait      1h       1h  waiting on sam — the sign-off
           S7   ░░░░░░░░░░            unread                 a thing in odd words
           S8   ░░░░░░░░░░            unsized                unsized thing
 
-      ◆ critical S4 (3h) = 3h
+      ◆ critical S2 (1.5h) → S3 (1h) → S6 (1h) = 3.5h
       waiting    sam: S6
       parked     2: S4, S5
       unread     1 not counted: S7
@@ -122,8 +122,8 @@ describe('renderMeter (plain)', () => {
   it('a plan: phases in sequence, critical path is the open phases in order', () => {
     expect(renderMeter(measure('plan', plan), plain)).toMatchInlineSnapshot(`
       "widgets
-      █████████████████████████▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░  50%
-      11 agent h left · 11 session h left (estimated)
+      ████████████████████████▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░  47%
+      12 agent h left (incl. 1 h waiting) · 12 session h left (estimated)
       waiting on robin: 1
       hours are provisional: measured on 41 items; set meter.hours to override. S 1h · M 3h · L 8h per
         item, width 1, session ×1; phases run in order
@@ -133,16 +133,16 @@ describe('renderMeter (plain)', () => {
       ◆ 2      ██████████▓▓▓▓▓▓▓▓▓▓   50%      4h       4h  Reader
       ◆ 3      ███████▓▓▓▓▓▓▓░░░░░░   36%      7h       7h  Migration
           U1   █████▓▓▓▓▓             50%      4h       4h  first
-        4      ░░░░░░░░░░░░░░░░░░░░  waiting on robin       Retirement
+      ◆ 4      ░░░░░░░░░░░░░░░░░░░░  wait      1h       1h  waiting on robin — Retirement
 
-      ◆ critical phase 2 (4h) → phase 3 (7h) = 11h
+      ◆ critical phase 2 (4h) → phase 3 (7h) → phase 4 (1h) = 12h
       waiting    robin: 4"
     `);
   });
 
   it('fits its width, and colour only when asked', () => {
     const r = measure('epic', epic);
-    for (const w of [80, 100, 120]) for (const l of renderMeter(r, { ...plain, width: w, detail: true }).split('\n')) expect(l.length).toBeLessThanOrEqual(w);
+    for (const w of [80, 100, 120]) for (const l of renderMeter(r, { ...plain, width: w, detail: true }).split('\n')) expect(l.length, l).toBeLessThanOrEqual(w);
     expect(renderMeter(r, plain)).not.toMatch(/\x1b/);
     expect(renderMeter(r, { ...plain, color: true })).toMatch(/\x1b\[32m/);
   });

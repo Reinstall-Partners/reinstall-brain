@@ -22,6 +22,8 @@ export interface Stat {
   agentLeft: number;
   /** The part of agentLeft in parked work. */
   parked: number;
+  /** The part of agentLeft in waiting work. */
+  waitingH: number;
   sessionLeft: number;
   waiting: number;
   claims: number;
@@ -50,7 +52,7 @@ export interface MachineTree {
   loose: NavBrain[];
 }
 
-const zero = (): Stat => ({ total: 0, done: 0, running: 0, agentLeft: 0, parked: 0, sessionLeft: 0, waiting: 0, claims: 0, agents: 0 });
+const zero = (): Stat => ({ total: 0, done: 0, running: 0, agentLeft: 0, parked: 0, waitingH: 0, sessionLeft: 0, waiting: 0, claims: 0, agents: 0 });
 
 /** Roll rows (or already rolled stats) up: hours and counts add up, session hours take the largest. */
 export function rollUp(parts: Stat[]): Stat {
@@ -61,6 +63,7 @@ export function rollUp(parts: Stat[]): Stat {
     s.running += p.running;
     s.agentLeft += p.agentLeft;
     s.parked += p.parked ?? 0;
+    s.waitingH += p.waitingH ?? 0;
     s.sessionLeft = Math.max(s.sessionLeft, p.sessionLeft);
     s.waiting += p.waiting;
     s.claims += p.claims;
@@ -76,6 +79,7 @@ export function rowStat(r: MeterRow): Stat {
     running: r.hours.running,
     agentLeft: r.agent_hours_left,
     parked: r.agent_hours_parked ?? 0,
+    waitingH: r.agent_hours_waiting ?? 0,
     sessionLeft: r.session_hours_left,
     waiting: r.waiting,
     claims: r.live.claims,
@@ -414,7 +418,7 @@ export function renderFrame(f: Frame, o: FrameOptions, stamp = ''): string[] {
       const live = s.claims ? `◆ ${s.claims} claimed${s.agents ? ` · ${plural(s.agents, 'agent')}` : ''}` : '';
       const used = 2 + labelW + 2 + barW + 2 + 4 + 2 + 7 + 2 + 9 + 2 + 4 + 2;
       const note = truncateWords(r.note, Math.max(10, o.width - used - Math.max(live.length, 4) - 2));
-      line = `${mark}${paint('1', label)}  ${bar(s.done / total, s.running / total, barW, paint)}  ${paint('1', pctText.padStart(4))}  ${parkedMark(s.agentLeft, s.parked, num).padStart(7)}  ${num(s.sessionLeft).padStart(9)}  ${(s.waiting ? String(s.waiting) : '').padStart(4)}  ${live ? paint('33', live) + '  ' : ''}${paint('2', note)}`;
+      line = `${mark}${paint('1', label)}  ${bar(s.done / total, s.running / total, barW, paint)}  ${paint('1', pctText.padStart(4))}  ${parkedMark(s.agentLeft, s.parked, num, s.waitingH).padStart(7)}  ${num(s.sessionLeft).padStart(9)}  ${(s.waiting ? String(s.waiting) : '').padStart(4)}  ${live ? paint('33', live) + '  ' : ''}${paint('2', note)}`;
     } else {
       line = `${mark}${paint('2', truncateWords(r.label, o.width - 6))}`;
       if (r.kind === 'unsized-item') line = `${mark}  ${paint('2', truncateWords(`${r.label}  ${r.note}`, Math.max(10, o.width - 8)))}`;

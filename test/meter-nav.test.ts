@@ -46,10 +46,10 @@ describe('the machine tree', () => {
   });
 
   it('rolls up: hours weighted, sums for hours left, waiting and live, the largest session', () => {
-    const a = { total: 2, done: 1, running: 0, agentLeft: 1, parked: 0, sessionLeft: 3, waiting: 1, claims: 1, agents: 2 };
-    const b = { total: 2, done: 0, running: 1, agentLeft: 2, parked: 1, sessionLeft: 5, waiting: 0, claims: 0, agents: 0 };
+    const a = { total: 2, done: 1, running: 0, agentLeft: 1, parked: 0, waitingH: 0, sessionLeft: 3, waiting: 1, claims: 1, agents: 2 };
+    const b = { total: 2, done: 0, running: 1, agentLeft: 2, parked: 1, waitingH: 1, sessionLeft: 5, waiting: 0, claims: 0, agents: 0 };
     const s = rollUp([a, b]);
-    expect(s).toEqual({ total: 4, done: 1, running: 1, agentLeft: 3, parked: 1, sessionLeft: 5, waiting: 1, claims: 1, agents: 2 });
+    expect(s).toEqual({ total: 4, done: 1, running: 1, agentLeft: 3, parked: 1, waitingH: 1, sessionLeft: 5, waiting: 1, claims: 1, agents: 2 });
     expect(statPercent(s)).toBe(25);
     expect(statPercent(rollUp([]))).toBeNull();
   });
