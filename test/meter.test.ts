@@ -195,9 +195,9 @@ Widgets on files.
     // Chains: 4.1 -> U1 -> U2 = 0 + 4 + 1 = 5; U3 -> U6 = 8 + 1.5 = 9.5.
     expect(f4.session_hours_left).toBe(9.5);
     expect(p('4').critical_path.map((k) => k.split('/').pop())).toEqual(['U3', 'U6']);
-    // Phases state no dependencies: side by side, the longest wins.
-    expect(r.figures.session_hours_left).toBe(9.5);
-    expect(r.critical_path.map((c) => c.id)).toEqual(['4']);
+    // Phases run in sequence: the open phases' session hours add up (2: 6, 4: 9.5).
+    expect(r.figures.session_hours_left).toBe(15.5);
+    expect(r.critical_path.map((c) => c.id)).toEqual(['2', '4']);
     expect(r.figures.agent_hours_total).toBe(3 + 8 + 23);
     expect(r.waiting).toEqual([{ who: 'robin', items: [expect.objectContaining({ id: '5' })] }]);
     expect(r.unsized.map((u) => u.id).sort()).toEqual(['3', 'U5']);

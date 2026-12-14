@@ -1,0 +1,196 @@
+// The terminal display of a MeterReport (`reinstall-brain meter <ref>`): a header with one big bar, a row
+// per track (epic) or phase (plan), the running items under their row, and a footer for the critical path
+// and for what is not counted. It reads the report only; the maths are in meter.ts.
+//
+// A row whose items have no countable hours left shows its real state ("parked", "waiting on sam", "done")
+// and never "100%". Colour is added only when asked for (the CLI asks on a TTY with NO_COLOR unset).
+
+import type { MeterNode, MeterReport } from './meter.js';
+
+export interface RenderOptions {
+  /** Columns to fit; clamped to 60 or more. */
+  width: number;
+  color: boolean;
+  /** Every item row under its track or phase, and the full texts of unread states. */
+  detail: boolean;
+}
+
+/** Width and colour from the process's stdout: a TTY gets its columns (80-120) and colour unless NO_COLOR is set. */
+export function renderOptions(detail: boolean): RenderOptions {
+  const tty = !!process.stdout.isTTY;
+  const cols = tty ? process.stdout.columns || 100 : 100;
+  return { width: Math.min(120, Math.max(80, cols)), color: tty && !process.env.NO_COLOR, detail };
+}
+
+const FULL = '█';
+const RUN = '▓';
+const OPEN = '░';
+const MARK = '◆';
+
+type Paint = (code: string, s: string) => string;
+
+const hrs = (x: number) => (x > 0 ? `${Math.round(x * 10) / 10}h` : '–');
+
+/** Cut on a word, with an ellipsis. */
+export function truncateWords(text: string, max: number): string {
+  const t = text.replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  if (max <= 1) return '…'.slice(0, max);
+  const cut = t.slice(0, max - 1);
+  const sp = cut.lastIndexOf(' ');
+  const base = sp >= max * 0.5 ? cut.slice(0, sp) : cut;
+  return `${base.replace(/[\s,;:.\-–—(]+$/, '')}…`;
+}
+
+/** Leaves under a node (the node itself when it has no children). */
+function leaves(n: MeterNode): MeterNode[] {
+  return n.children.length ? n.children.flatMap(leaves) : [n];
+}
+
+/** The bar: done, then the share still to do in running items, then open; `width` cells. */
+export function bar(done: number, running: number, width: number, paint: Paint): string {
+  const d = Math.min(width, Math.round(done * width));
+  const r = Math.min(width - d, Math.round(running * width));
+  return paint('32', FULL.repeat(d)) + paint('33', RUN.repeat(r)) + paint('2', OPEN.repeat(width - d - r));
+}
+
+/** 0-1 shares of the counted agent hours: done, and left in running items. */
+function shares(n: MeterNode): { done: number; running: number } {
+  const total = n.figures.agent_hours_total;
+  if (total <= 0) return { done: 0, running: 0 };
+  const run = leaves(n).filter((l) => l.state === 'running').reduce((a, l) => a + l.figures.agent_hours_left, 0);
+  return { done: n.figures.agent_hours_done / total, running: run / total };
+}
+
+/**
+ * What a row says: a percent while counted work is left; otherwise the real state (never "100%" for a row
+ * with nothing to count). `numbers` is whether the hours columns apply.
+ */
+function status(n: MeterNode): { text: string; tone: string; numbers: boolean; full: boolean } {
+  const f = n.figures;
+  const c = f.counts;
+  const who = Object.keys(f.waiting_on).join(', ') || n.waiting_on || 'someone';
+  const open = c.running + c.open + c.blocked;
+  const mk = (text: string, tone: string, full = false, numbers = false) => ({ text, tone, numbers, full });
+  if (f.agent_hours_total > 0 && open > 0) return mk(`${Math.round(f.percent_done ?? 0)}%`, '1', false, true);
+  // Nothing counted is left to do: what remains, if anything, is waiting, parked or already done.
+  if (c.waiting) return mk(`waiting on ${who}`, '33');
+  if (c.parked) return mk('parked', '2');
+  if (c.items && c.dropped === c.items) return mk('dropped', '2');
+  if (c.done) return mk('done', '32', true);
+  if (c.unsized) return mk('unsized', '31');
+  if (c.unread) return mk('unread', '31');
+  if (n.state === 'done') return mk('done', '32', true);
+  return mk(n.state, '2');
+}
+
+/** Lines wrapped on spaces to `width`, continuation lines indented by `hang`. */
+function wrap(text: string, width: number, hang: number): string[] {
+  const out: string[] = [];
+  let cur = '';
+  for (const w of text.split(' ')) {
+    if (cur && cur.length + 1 + w.length > width) { out.push(cur); cur = ' '.repeat(hang) + w; } else cur = cur ? `${cur} ${w}` : w;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+const idList = (ids: string[]) => ids.join(', ');
+
+/** The display, as lines of text joined by newlines (no trailing newline). */
+export function renderMeter(r: MeterReport, opts: RenderOptions): string {
+  const width = Math.max(60, opts.width);
+  const paint: Paint = opts.color ? (code, s) => (s ? `\x1b[${code}m${s}\x1b[0m` : s) : (_c, s) => s;
+  const f = r.figures;
+  const out: string[] = [];
+  const plan = r.kind === 'plan';
+  const unit = plan ? 'phase' : 'track';
+  const critical = new Set(r.critical_path.map((c) => c.key));
+  const onCritical = (n: MeterNode) => critical.has(n.key) || [...critical].some((k) => k.startsWith(`${n.key}/`));
+
+  // Header.
+  out.push(paint('1', truncateWords(r.title, width)));
+  const pct = f.percent_done === null ? '–' : `${Math.round(f.percent_done)}%`;
+  const bigW = Math.min(50, width - 10);
+  const sh = shares(r.root);
+  out.push(`${bar(sh.done, sh.running, bigW, paint)}  ${paint('1', pct)}${f.percent_done === null ? ' nothing countable yet' : ''}`);
+  const num = (x: number) => String(Math.round(x * 10) / 10);
+  out.push(`${num(f.agent_hours_left)} agent h left · ${num(f.session_hours_left)} session h left (estimated)`);
+  const waitN = Object.values(f.waiting_on).reduce((a, b) => a + b, 0);
+  if (waitN) out.push(paint('33', `waiting on ${Object.entries(f.waiting_on).map(([w, n]) => `${w}: ${n}`).join(' · ')}`));
+  const hp = r.hours_per_size;
+  out.push(paint('2', `hours are uncalibrated: S ${hp.S}h · M ${hp.M}h · L ${hp.L}h per item${hp.from === 'settings' ? ' (from settings)' : ''}, width ${hp.width}${plan ? '; phases run in order' : ''}`));
+  out.push('');
+
+  // Rows.
+  const rows = r.root.children;
+  const shown = (n: MeterNode) => (opts.detail ? n.children : n.children.filter((c) => c.state === 'running'));
+  const idW = Math.max(unit.length, ...rows.map((n) => n.id.length), ...rows.flatMap((n) => shown(n).map((c) => c.id.length + 2)));
+  const barW = Math.max(10, Math.min(20, width - idW - 28 - 30));
+  const smallW = Math.min(10, barW);
+  const numbers = `${'%'.padStart(4)}  ${'agent'.padStart(6)}  ${'session'.padStart(7)}`;
+  const nw = 4 + 2 + 6 + 2 + 7;
+  const fixed = 2 + idW + 2 + barW + 2 + nw + 2;
+  const titleW = Math.max(12, width - fixed);
+  out.push(paint('2', `${' '.repeat(2)}${unit.padEnd(idW)}  ${'progress'.padEnd(barW)}  ${numbers}  title`));
+
+  const row = (n: MeterNode, sub: boolean) => {
+    const st = status(n);
+    const w = sub ? smallW : barW;
+    // Only a counted row or a done one fills its bar; parked, waiting and the rest read as empty.
+    const s = st.full ? { done: 1, running: 0 } : st.numbers ? shares(n) : { done: 0, running: 0 };
+    const b = bar(s.done, s.running, w, paint) + ' '.repeat(barW - w);
+    const mark = onCritical(n) ? paint('36', MARK) : ' ';
+    const id = (sub ? `  ${n.id}` : n.id).padEnd(idW);
+    const text = st.numbers ? st.text.padStart(4) : truncateWords(st.text, nw).padEnd(nw);
+    const nums = st.numbers ? `  ${hrs(n.figures.agent_hours_left).padStart(6)}  ${hrs(n.figures.session_hours_left).padStart(7)}` : '';
+    return `${mark} ${sub ? paint('2', id) : paint('1', id)}  ${b}  ${paint(st.tone, text)}${nums}  ${truncateWords(n.title, titleW)}`.replace(/\s+$/, '');
+  };
+
+  if (!rows.length) out.push('  nothing to measure (no tracks or phases found)');
+  for (const n of rows) {
+    out.push(row(n, false));
+    for (const c of shown(n)) out.push(row(c, true));
+  }
+
+  // Footer.
+  out.push('');
+  // A labelled block, wrapped; continuation lines hang under the text.
+  const block = (head: string, text: string, tone = '0') => {
+    const pre = head.padEnd(11);
+    const lines = wrap(text, width - pre.length, 0);
+    lines.forEach((l, i) => out.push(`${i === 0 ? paint('1', pre) : ' '.repeat(pre.length)}${paint(tone, l)}`));
+  };
+  if (r.critical_path.length) {
+    const chain = r.critical_path.map((c) => `${plan ? 'phase ' : ''}${c.id} (${hrs(c.session_hours_left)})`).join(' → ');
+    block(`${MARK} critical`, `${chain} = ${num(f.session_hours_left)}h`, '36');
+  } else out.push(`${paint('1', `${MARK} critical`.padEnd(11))}nothing left to chain`);
+  for (const w of r.waiting) block('waiting', `${w.who}: ${idList(w.items.map((i) => i.id))}`, '33');
+  if (r.parked.length) {
+    const ids = r.parked.map((i) => i.id);
+    let text = `${ids.length}: ${idList(ids)}`;
+    const room = width - 11;
+    if (text.length > room) {
+      let keep = ids.length;
+      while (keep > 1 && `${ids.length}: ${idList(ids.slice(0, keep))} +${ids.length - keep} more`.length > room) keep--;
+      text = `${ids.length}: ${idList(ids.slice(0, keep))} +${ids.length - keep} more`;
+    }
+    out.push(`${paint('2', 'parked'.padEnd(11))}${paint('2', text)}`);
+  }
+  if (r.unread.length) {
+    block('unread', `${r.unread.length} not counted: ${idList(r.unread.map((i) => i.id))}${opts.detail ? '' : ' (--detail shows their texts)'}`, '31');
+    if (opts.detail) for (const u of r.unread) block('', `${u.id}: ${truncateWords(u.text ?? '', 300)}`, '2');
+  }
+  // An item that is done but never sized is no news; the rest are not counted in any figure.
+  const byKey = new Map<string, MeterNode>();
+  const index = (n: MeterNode) => { byKey.set(n.key, n); n.children.forEach(index); };
+  index(r.root);
+  const unsized = r.unsized.filter((i) => byKey.get(i.key)?.state !== 'done');
+  const doneUnsized = r.unsized.length - unsized.length;
+  if (unsized.length) block('unsized', `${unsized.length} not counted: ${idList(unsized.map((i) => i.id))}${doneUnsized ? ` (and ${doneUnsized} done without a size)` : ''}`, '31');
+  else if (doneUnsized) out.push(paint('2', `${'unsized'.padEnd(11)}${doneUnsized} done without a size (not counted)`));
+  if (r.unlinked.length) block('unlinked', `${r.unlinked.length}: ${idList(r.unlinked.map((i) => i.id))}`, '2');
+  if (r.cycles.length) block('cycles', r.cycles.map((c) => c.join(' → ')).join('; '), '31');
+  while (out[out.length - 1] === '') out.pop();
+  return out.join('\n');
+}

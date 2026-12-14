@@ -3,11 +3,11 @@
 // row, sizes (S/M/L) turned into agent hours, State cells read by their leading words, Depends parsed into ids.
 //
 // Two time figures: agent hours (all the work left, summed over agents) and estimated session hours (wall
-// clock: an item's agent hours over its parallel width; a container's is its longest chain through Depends).
+// clock: an item's agent hours over its parallel width; a container's is its longest chain through Depends; a plan's phases run in order, so its is their sum).
 // Waiting and parked items are in neither figure and are listed on their own. Nothing is guessed: a State
 // cell the words below cannot read is `unread`, an item with no size is `unsized`, and both are listed.
 //
-// The JSON (`reinstall-brain meter <ref> --json`) is MeterReport below; a renderer draws from it.
+// The JSON (`reinstall-brain meter <ref> --json`) is MeterReport below; meter-render.ts draws from it.
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -662,13 +662,13 @@ function measurePhase(ph: MeterNode, hours: MeterHours, cycles: string[][]): voi
   ph.critical_path = ch.path.map((x) => x.key);
 }
 
-/** Figures for a plan tree: units chain inside their phase; phases, which state no dependencies, run side by side. */
+/** Figures for a plan tree: units chain inside their phase through their Depends; the phases run in order (the build order), so the plan's session hours are the open phases' summed. */
 export function measurePlan(root: MeterNode, hours: MeterHours, cycles: string[][]): void {
   for (const ph of root.children) measurePhase(ph, hours, cycles);
   sumFigures(root);
-  const ch = longestChain(root.children, cycles);
-  root.figures.session_hours_left = ch.hours;
-  root.critical_path = ch.path.map((x) => x.key);
+  const open = root.children.filter((ph) => ph.figures.session_hours_left > 0);
+  root.figures.session_hours_left = open.reduce((a, ph) => a + ph.figures.session_hours_left, 0);
+  root.critical_path = open.map((ph) => ph.key);
 }
 
 function cloneTree(n: MeterNode, prefix: string): MeterNode {
@@ -945,7 +945,7 @@ export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: str
     differs,
     cycles,
     unknown_deps: unknown,
-    notes: [...ctx.notes, ...(kind === 'plan' ? ['phases state no dependencies on each other: they are taken as side by side'] : [])],
+    notes: [...ctx.notes, ...(kind === 'plan' ? ['phases run in sequence (the build order); units inside a phase follow their Depends'] : [])],
     root,
   };
 }
@@ -955,37 +955,4 @@ export function meter(scope: Brain, text: string): MeterReport {
   const t = resolveMeterRef(scope, text);
   const hours = meterHours(t.brain);
   return meterFile(t.file, t.kind, { root: t.brain.root, brain: t.brain.config.name, ref: text, hours });
-}
-
-// ---- a plain text placeholder (the renderer comes later) ----
-
-const h = (x: number) => (Math.round(x * 10) / 10).toString();
-
-export function formatMeter(r: MeterReport): string {
-  const f = r.figures;
-  const pct = f.percent_done === null ? '–' : `${Math.round(f.percent_done)}%`;
-  const waitN = Object.values(f.waiting_on).reduce((a, b) => a + b, 0);
-  const out = [
-    `${r.kind} ${r.root.id}: ${r.title}`,
-    `${pct} done · ${h(f.agent_hours_left)} agent h left · ${h(f.session_hours_left)} session h left (estimated) · ${waitN} waiting${waitN ? ` (${Object.entries(f.waiting_on).map(([w, n]) => `${w} ${n}`).join(', ')})` : ''}`,
-    `hours per size S ${r.hours_per_size.S} · M ${r.hours_per_size.M} · L ${r.hours_per_size.L}, width ${r.hours_per_size.width}: uncalibrated`,
-    '',
-  ];
-  for (const c of r.root.children) {
-    const cf = c.figures;
-    const p = cf.percent_done === null ? '  – ' : `${String(Math.round(cf.percent_done)).padStart(3)}%`;
-    const label = `${c.kind === 'track' ? 'Track' : 'Phase'} ${c.id}`;
-    out.push(`${label.padEnd(10)} ${p}  ${h(cf.agent_hours_left).padStart(5)} agent h  ${h(cf.session_hours_left).padStart(5)} session h  ${c.title.slice(0, 50)}`);
-  }
-  if (r.critical_path.length) out.push('', `critical path: ${r.critical_path.map((c) => c.id).join(' -> ')}`);
-  for (const w of r.waiting) out.push(`waiting on ${w.who}: ${w.items.map((i) => i.id).join(', ')}`);
-  if (r.parked.length) out.push(`parked: ${r.parked.map((i) => i.id).join(', ')}`);
-  if (r.unsized.length) out.push(`unsized (not counted): ${r.unsized.map((i) => i.id).join(', ')}`);
-  if (r.unread.length) {
-    out.push('', 'unread states (not counted):');
-    for (const u of r.unread) out.push(`  ${u.id}: ${(u.text ?? '').slice(0, 90)}`);
-  }
-  if (r.unlinked.length) out.push(`unlinked: ${r.unlinked.map((u) => `${u.id} (${u.text})`).join('; ')}`);
-  if (r.cycles.length) out.push(`cycles: ${r.cycles.map((c) => c.join(' -> ')).join('; ')}`);
-  return out.join('\n');
 }
