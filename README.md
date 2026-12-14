@@ -303,7 +303,9 @@ reinstall-brain next                       what to work on now, and why; in a hu
                                            (reinstall-hub next does the same from any folder, with --hub)
 reinstall-brain set <id> left_off="…"      where work stopped on a task; next shows it, done clears it
 reinstall-brain meter epic:001             how far an epic (or plan:012) has come and how long is left, in agent
-                                           hours and estimated session hours; rb is a short name for reinstall-brain
+                                           hours and estimated session hours (provisional measured hours per size;
+                                           settings meter.hours to override); rb is a short name for
+                                           reinstall-brain, added by setup only when no other rb is installed
 
 Records
 reinstall-brain new task "Ship the importer" --tag import     # also: decision, question, goal, …

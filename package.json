@@ -18,7 +18,6 @@
   "type": "module",
   "bin": {
     "reinstall-brain": "dist/cli/brain.js",
-    "rb": "dist/cli/brain.js",
     "reinstall-hub": "dist/cli/hub.js"
   },
   "files": [

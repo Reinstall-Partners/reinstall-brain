@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { wire, unwire, formatWire, packageRoot } from '../core/wire.js';
 import { hubsConnecting, openHubDb, indexHub, readPrioritiesFile } from '../core/hub.js';
 import { orderCommand, orderHelp, ORDER_COMMANDS } from './order.js';
@@ -37,7 +38,8 @@ Read
   meter <plan:REF|epic:REF> [--json] [--detail]
                                      how far a plan or epic has come: percent done by agent hours, agent hours
                                      and estimated session hours left (critical path), waiting, parked, unread
-                                     states; in a hub <spoke>/epic:REF. Hours per size: settings meter.hours
+                                     states; in a hub <spoke>/epic:REF. Hours per size (provisional, measured):
+                                     settings meter.hours, meter.width, meter.session_overhead
 
 Order (this brain's own: goals ranked and tasks pinned in brain/priorities.md, keys are bare ids;
 a hub that connects this brain uses it for the goals the hub has not ranked)
@@ -241,6 +243,19 @@ async function main(argv: string[]): Promise<number> {
       run('git', ['pull', '--ff-only']);
       run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund']);
       run('npm', ['run', 'build']);
+      // rb, where the name is free: from the fresh build, as setup.mjs does.
+      try {
+        const { linkShortName } = await import(pathToFileURL(path.join(pkg, 'dist', 'core', 'alias.js')).href) as typeof import('../core/alias.js');
+        let binDir: string | null = null;
+        try {
+          const prefix = execFileSync('npm', ['prefix', '-g'], { encoding: 'utf8', shell: process.platform === 'win32' }).trim();
+          binDir = process.platform === 'win32' ? prefix : path.join(prefix, 'bin');
+        } catch { /* npm's prefix unknown: linkShortName says rb was skipped */ }
+        const shimDir = path.join(pkg, 'shim');
+        console.log(linkShortName({ name: 'rb', target: path.join(pkg, 'dist', 'cli', 'brain.js'), binDir, pathEnv: process.env.PATH ?? '', shimDir: existsSync(shimDir) ? shimDir : undefined }).line);
+      } catch (e) {
+        console.error(`rb: not checked (${(e as Error).message})`);
+      }
       run(process.execPath, [path.join(pkg, 'dist', 'cli', 'hub.js'), 'sync', '--all']);
       return 0;
     }

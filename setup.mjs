@@ -11,7 +11,9 @@
 //   3. points ~/.reinstall-brain at this clone (a symlink; a junction on Windows). Every wired folder
 //      links its skills through that pointer, so a `git pull` here updates all of them at once.
 //   4. puts `reinstall-brain` and `reinstall-hub` on your PATH with `npm link`, and writes shims in
-//      ~/.reinstall-brain/shim/ that work from any process, PATH or not (skill preambles, hooks).
+//      ~/.reinstall-brain/shim/ that work from any process, PATH or not (skill preambles, hooks). `rb`, a
+//      short name for reinstall-brain, is added beside them only when no other `rb` is on PATH or in npm's
+//      global bin folder; otherwise setup says it skipped it.
 //   5. with --hub <folder>: creates (or adopts) a hub there and wires its skills.
 //   6. if Codex is installed (~/.codex exists): adds this brain's session hook to ~/.codex/hooks.json, so
 //      Codex sessions load the brain like Claude Code's do. Codex asks you to trust a new hook once
@@ -23,7 +25,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const IS_WIN = process.platform === 'win32';
 const HERE = fs.realpathSync(path.dirname(fileURLToPath(import.meta.url)));
@@ -115,7 +117,7 @@ if (!IS_WIN) {
   let nodeBin = process.execPath;
   try { nodeBin = fs.realpathSync(process.execPath); } catch {}
   if (!dryRun) fs.mkdirSync(shimDir, { recursive: true });
-  for (const [name, entry] of [['reinstall-brain', 'brain.js'], ['rb', 'brain.js'], ['reinstall-hub', 'hub.js']]) {
+  for (const [name, entry] of [['reinstall-brain', 'brain.js'], ['reinstall-hub', 'hub.js']]) {
     const body = `#!/bin/sh
 # Written by reinstall-brain setup.mjs: runs the CLI without depending on PATH. Re-run setup after
 # changing Node versions (it falls back to any node on PATH meanwhile).
@@ -128,7 +130,25 @@ exec "$NODE" '${path.join(HERE, 'dist', 'cli', entry).replace(/'/g, "'\\''")}' "
       fs.chmodSync(path.join(shimDir, name), 0o755);
     }
   }
-  say(`[shim] ~/.reinstall-brain/shim/reinstall-brain, rb and reinstall-hub (node: ${nodeBin})`);
+  say(`[shim] ~/.reinstall-brain/shim/reinstall-brain and reinstall-hub (node: ${nodeBin})`);
+}
+
+// 4c. rb, only where the name is free (npm link would fail outright, linking nothing, if rb were a bin
+// another package owns). `reinstall-brain update` does the same after each build.
+{
+  const mod = path.join(HERE, 'dist', 'core', 'alias.js');
+  if (!fs.existsSync(mod)) {
+    say('[note] rb: the build is not there yet (dry run); setup adds rb when the name is free');
+  } else {
+    const { linkShortName } = await import(pathToFileURL(mod).href);
+    let binDir = null;
+    try {
+      const prefix = execFileSync('npm', ['prefix', '-g'], { encoding: 'utf8', shell: IS_WIN }).trim();
+      binDir = IS_WIN ? prefix : path.join(prefix, 'bin');
+    } catch {}
+    const r = linkShortName({ name: 'rb', target: path.join(HERE, 'dist', 'cli', 'brain.js'), binDir, pathEnv: process.env.PATH ?? '', shimDir: IS_WIN ? undefined : path.join(HERE, 'shim'), dryRun });
+    say(r.line);
+  }
 }
 
 // 6. Codex: the session hook in ~/.codex/hooks.json (a JSON merge: other hooks are kept).
