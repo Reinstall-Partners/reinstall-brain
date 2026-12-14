@@ -23,6 +23,9 @@ function find(n: MeterNode, id: string): MeterNode | undefined {
   return undefined;
 }
 
+/** Round hours for readable arithmetic (not the defaults): S 1, M 3, L 8, no session overhead. */
+const H = { S: 1, M: 3, L: 8, width: 1, owner: 'owner', session_overhead: 1 };
+
 /** Write a file into a fresh folder and measure it. */
 function measure(kind: 'epic' | 'plan', text: string, extra: Record<string, string> = {}): MeterReport {
   const root = tmp();
@@ -31,7 +34,7 @@ function measure(kind: 'epic' | 'plan', text: string, extra: Record<string, stri
     mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
     writeFileSync(path.join(root, f), t);
   }
-  return meterFile(path.join(root, rel), kind, { root });
+  return meterFile(path.join(root, rel), kind, { root, hours: H });
 }
 
 const epicHead = '---\nid: ep01\ntype: epic\ntitle: "Epic 001: acme widgets"\nstatus: active\ntags: [epic, epic-001]\nmeta:\n  epic_id: "001"\n---\n\n# Epic 001: acme widgets\n\n## Tracks and slices\n\n';
@@ -201,7 +204,7 @@ Widgets on files.
     expect(r.figures.agent_hours_total).toBe(3 + 8 + 23);
     expect(r.waiting).toEqual([{ who: 'robin', items: [expect.objectContaining({ id: '5' })] }]);
     expect(r.unsized.map((u) => u.id).sort()).toEqual(['3', 'U5']);
-    expect(r.hours_per_size).toMatchObject({ S: 1, M: 3, L: 8, width: 1, calibrated: false, from: 'default' });
+    expect(r.hours_per_size).toMatchObject({ S: 1, M: 3, L: 8, width: 1, session_overhead: 1, calibrated: false, from: 'measured-default' });
   });
 });
 
@@ -341,12 +344,15 @@ describe('meter <ref>', () => {
     expect(resolveMeterRef(brain, 'plan:2').kind).toBe('plan');
     expect(() => resolveMeterRef(brain, 'plan:404')).toThrow(/no plan/);
     expect(() => resolveMeterRef(brain, 'goal:x')).toThrow(/meter takes/);
-    // The linked phase is sized L in its plan: S1 takes it.
-    expect(meter(brain, 'epic:001').figures.agent_hours_total).toBe(8);
-    appendFileSync(path.join(dir, 'brain/brain.yaml'), '\nsettings:\n  meter:\n    hours: { S: 2, M: 5, L: 12 }\n    width: 2\n');
+    // The linked phase is sized L in its plan: S1 takes it, at the measured default (1 h; session × 1.9).
+    const d = meter(brain, 'epic:001');
+    expect(d.hours_per_size).toMatchObject({ S: 0.1, M: 0.7, L: 1, width: 1, session_overhead: 1.9, from: 'measured-default', calibrated: false });
+    expect(d.figures).toMatchObject({ agent_hours_total: 1, session_hours_left: 1.9 });
+    appendFileSync(path.join(dir, 'brain/brain.yaml'), '\nsettings:\n  meter:\n    hours: { S: 2, M: 5, L: 12 }\n    width: 2\n    session_overhead: 1.5\n');
     const r = meter(openBrain(dir), 'epic:001');
-    expect(r.hours_per_size).toMatchObject({ S: 2, M: 5, L: 12, width: 2, from: 'settings', calibrated: false });
-    expect(r.figures).toMatchObject({ agent_hours_total: 12, session_hours_left: 6 });
+    expect(r.hours_per_size).toMatchObject({ S: 2, M: 5, L: 12, width: 2, session_overhead: 1.5, from: 'settings', calibrated: false });
+    // Session hours: 12 agent hours over a width of 2, times 1.5.
+    expect(r.figures).toMatchObject({ agent_hours_total: 12, session_hours_left: 9 });
   });
 
   it('reads a spoke\'s brain from a hub with <spoke>/', () => {
@@ -361,5 +367,132 @@ describe('meter <ref>', () => {
     expect(r.root.children[0].children[0].id).toBe('S1');
     expect(meter(h, 'epic:001').brain).toBe('acme'); // unprefixed: found in the one spoke that has it
     expect(() => meter(h, 'widgets/epic:001')).toThrow(/no brain named widgets/);
+  });
+});
+
+describe('review fixes', () => {
+  const plan = `# Plan: widgets
+
+## Build Order
+
+### Phase 1 — Base
+- [x] one
+- [x] two
+
+### Phase 2 — Reader
+- [ ] one
+- [ ] two
+
+### Phase 3 — Migration
+
+| Unit | Covers | Depends | Size | State |
+|---|---|---|---|---|
+| U1 | first | — | L | done |
+| U2 | second | U1 | M | done |
+`;
+  const plans = { 'brain/plans/002_2026-01-01_widgets.md': plan };
+
+  it('links a plan phase once: a later slice naming it keeps its own figures and state, listed as unlinked', () => {
+    const text = epicHead + '### Track A: widgets\n\n' + sliceHeader
+      + row('S1', 'Plan 002 Phase 1: base', 'M', 'none', 'running')
+      + row('S2', 'Plan 002 Phase 1: base, again', 'S', 'none', 'open');
+    const r = measure('epic', text, plans);
+    const s2 = find(r.root, 'S2')!;
+    expect(s2).toMatchObject({ state: 'open', children: [] });
+    expect(s2.figures).toMatchObject({ agent_hours_total: 1, agent_hours_left: 1 });
+    expect(find(r.root, 'S1')!.link).toMatchObject({ used: true });
+    expect(r.unlinked.map((u) => [u.id, u.text])).toEqual([['S2', 'Plan 002 Phase 1 already linked by S1']]);
+  });
+
+  it('a done item ends a chain: S1 open L <- S2 done <- S3 open S is 1h, not 9h', () => {
+    const text = epicHead + '### Track A: chain\n\n' + sliceHeader
+      + row('S1', 'first', 'L', 'none', 'open')
+      + row('S2', 'second', 'S', 'S1', 'done')
+      + row('S3', 'third', 'S', 'S2', 'open');
+    const r = measure('epic', text);
+    expect(r.critical_path.map((c) => c.id)).toEqual(['S1']);
+    expect(find(r.root, 'A')!.figures.session_hours_left).toBe(8);
+    // S3's own chain stops at S2 (1 h); with S1 parked it is the longest left.
+    const only = measure('epic', epicHead + '### Track A: chain\n\n' + sliceHeader
+      + row('S1', 'first', 'L', 'none', 'parked')
+      + row('S2', 'second', 'S', 'S1', 'done')
+      + row('S3', 'third', 'S', 'S2', 'open'));
+    expect(only.figures.session_hours_left).toBe(1);
+  });
+
+  it('keeps O<n> on a slice that names a plan phase: it waits on the owner and does not take the link', () => {
+    const text = epicHead + '### Track A: widgets\n\n' + sliceHeader
+      + row('S1', 'Plan 002 Phase 2: reader', 'M', 'O3', 'open');
+    const r = measure('epic', text, plans);
+    const s1 = find(r.root, 'S1')!;
+    expect(s1).toMatchObject({ state: 'waiting', waiting_on: 'owner', children: [] });
+    expect(s1.link).toMatchObject({ resolved: true, used: false });
+    expect(r.waiting.map((w) => w.who)).toEqual(['owner']);
+    expect(r.differs).toEqual([]); // its State cell (open) and Phase 2 (open) agree
+  });
+
+  it('measures a closed slice\'s linked phases before comparing: no false "unread"', () => {
+    const text = epicHead + '### Track A: widgets\n\n' + sliceHeader
+      + row('S1', 'Plan 002 Phase 3: migration', 'M', 'none', 'done');
+    expect(measure('epic', text, plans).differs).toEqual([]);
+  });
+
+  it('matches Plan 12 and Plan 012 on both sides of a Depends', () => {
+    const text = epicHead + '### Track A: widgets\n\n' + sliceHeader
+      + row('S1', 'Plan 002 Phase 2: reader', 'M', 'none', 'open')
+      + row('S2', 'after it', 'S', 'Plan 2 Phase 2 done', 'open')
+      + row('S3', 'after it too', 'S', 'Plan 0002 Phase 2', 'open');
+    const r = measure('epic', text, plans);
+    expect(find(r.root, 'S2')!.depends).toEqual(['S1']);
+    expect(find(r.root, 'S3')!.depends).toEqual(['S1']);
+    expect(r.unknown_deps).toEqual([]);
+  });
+
+  it('skips headings, tables and status lines inside code fences', () => {
+    const epic = epicHead + '### Track A: real\n\n' + sliceHeader
+      + row('S1', 'real', 'S', 'none', 'open')
+      + '\nAn example:\n\n```markdown\n### Track Z: example\n\n' + sliceHeader + row('S9', 'example', 'L', 'none', 'open') + '```\n'
+      + '\n~~~\n' + sliceHeader + row('S8', 'example', 'L', 'none', 'open') + '~~~\n';
+    const r = measure('epic', epic);
+    expect(r.root.children.map((t) => [t.id, t.children.map((s) => s.id)])).toEqual([['A', ['S1']]]);
+    const p = `# Plan: widgets
+
+## Build Order
+
+### Phase 1 — Base
+**Size:** M
+\`\`\`bash
+# not a heading
+**Status:** done
+\`\`\`
+- [ ] one
+
+\`\`\`
+### Phase 9 — an example
+| Unit | Covers | Depends | Size | State |
+|---|---|---|---|---|
+| U1 | example | — | L | open |
+\`\`\`
+
+### Phase 2 — Reader
+**Size:** S
+`;
+    const t = readPlanTree(p, 'brain/plans/001_w.md', DEFAULT_HOURS);
+    expect(t.children.map((x) => x.id)).toEqual(['1', '2']);
+    expect(t.children[0]).toMatchObject({ state: 'open', state_from: 'items', children: [] });
+  });
+
+  it('reads emoji marks and struck-through text, and tells a person from a process step', () => {
+    expect(readState('✅ done')).toEqual({ state: 'done', who: null });
+    expect(readState('🟡 running: half')).toEqual({ state: 'running', who: null });
+    expect(readState('~~open~~ done 2026-01-04')).toEqual({ state: 'done', who: null });
+    expect(readState('needs review')).toEqual({ state: 'running', who: null });
+    expect(readState('waiting on CI')).toEqual({ state: 'running', who: null });
+    expect(readState('needs Sam\'s word')).toEqual({ state: 'waiting', who: 'sam' });
+    expect(readState('needs the owner\'s word')).toEqual({ state: 'waiting', who: 'owner' });
+    expect(readState('needs robin', 'robin')).toEqual({ state: 'waiting', who: 'robin' });
+    const known = new Set(['S1', 'S2']);
+    expect(parseDepends('S1; the I/O layer', known).owner).toEqual([]);
+    expect(parseDepends('S1, O14', known).owner).toEqual(['O14']);
   });
 });

@@ -5,13 +5,13 @@
 // A row whose items have no countable hours left shows its real state ("parked", "waiting on sam", "done")
 // and never "100%". Colour is added only when asked for (the CLI asks on a TTY with NO_COLOR unset).
 
-import type { MeterNode, MeterReport } from './meter.js';
+import { DEFAULT_HOURS_ITEMS, type MeterFigures, type MeterNode, type MeterReport } from './meter.js';
 
 export interface RenderOptions {
   /** Columns to fit; clamped to 60 or more. */
   width: number;
   color: boolean;
-  /** Every item row under its track or phase, and the full texts of unread states. */
+  /** Every item row under its track or phase, and the texts behind the footer's lists (unread, differs, unlinked, unknown, notes). */
   detail: boolean;
 }
 
@@ -28,6 +28,13 @@ const OPEN = '░';
 const MARK = '◆';
 
 type Paint = (code: string, s: string) => string;
+
+/** A percent as shown: floored, and never 100 while any agent hours are left. */
+export function percentText(f: Pick<MeterFigures, 'percent_done' | 'agent_hours_left'>): string {
+  if (f.percent_done === null) return '–';
+  const p = Math.floor(f.percent_done);
+  return `${f.agent_hours_left > 0 ? Math.min(99, p) : p}%`;
+}
 
 const hrs = (x: number) => (x > 0 ? `${Math.round(x * 10) / 10}h` : '–');
 
@@ -72,7 +79,7 @@ function status(n: MeterNode): { text: string; tone: string; numbers: boolean; f
   const who = Object.keys(f.waiting_on).join(', ') || n.waiting_on || 'someone';
   const open = c.running + c.open + c.blocked;
   const mk = (text: string, tone: string, full = false, numbers = false) => ({ text, tone, numbers, full });
-  if (f.agent_hours_total > 0 && open > 0) return mk(`${Math.round(f.percent_done ?? 0)}%`, '1', false, true);
+  if (f.agent_hours_total > 0 && open > 0) return mk(percentText({ percent_done: f.percent_done ?? 0, agent_hours_left: f.agent_hours_left }), '1', false, true);
   // Nothing counted is left to do: what remains, if anything, is waiting, parked or already done.
   if (c.waiting) return mk(`waiting on ${who}`, '33');
   if (c.parked) return mk('parked', '2');
@@ -110,7 +117,7 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
 
   // Header.
   out.push(paint('1', truncateWords(r.title, width)));
-  const pct = f.percent_done === null ? '–' : `${Math.round(f.percent_done)}%`;
+  const pct = percentText(f);
   const bigW = Math.min(50, width - 10);
   const sh = shares(r.root);
   out.push(`${bar(sh.done, sh.running, bigW, paint)}  ${paint('1', pct)}${f.percent_done === null ? ' nothing countable yet' : ''}`);
@@ -119,7 +126,11 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
   const waitN = Object.values(f.waiting_on).reduce((a, b) => a + b, 0);
   if (waitN) out.push(paint('33', `waiting on ${Object.entries(f.waiting_on).map(([w, n]) => `${w}: ${n}`).join(' · ')}`));
   const hp = r.hours_per_size;
-  out.push(paint('2', `hours are uncalibrated: S ${hp.S}h · M ${hp.M}h · L ${hp.L}h per item${hp.from === 'settings' ? ' (from settings)' : ''}, width ${hp.width}${plan ? '; phases run in order' : ''}`));
+  const sizes = `S ${hp.S}h · M ${hp.M}h · L ${hp.L}h per item, width ${hp.width}, session ×${hp.session_overhead}`;
+  const hoursLine = hp.from === 'settings'
+    ? `hours from settings (meter.*): ${sizes}${plan ? '; phases run in order' : ''}`
+    : `hours are provisional: measured on ${DEFAULT_HOURS_ITEMS} items; set meter.hours to override. ${sizes}${plan ? '; phases run in order' : ''}`;
+  for (const l of wrap(hoursLine, width, 2)) out.push(paint('2', l));
   out.push('');
 
   // Rows.
@@ -189,8 +200,21 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
   const doneUnsized = r.unsized.length - unsized.length;
   if (unsized.length) block('unsized', `${unsized.length} not counted: ${idList(unsized.map((i) => i.id))}${doneUnsized ? ` (and ${doneUnsized} done without a size)` : ''}`, '31');
   else if (doneUnsized) out.push(paint('2', `${'unsized'.padEnd(11)}${doneUnsized} done without a size (not counted)`));
-  if (r.unlinked.length) block('unlinked', `${r.unlinked.length}: ${idList(r.unlinked.map((i) => i.id))}`, '2');
+  // Lists of items with a reason each: a count and the ids; the reasons under --detail.
+  const listed = (head: string, items: { id: string; text?: string }[], tone: string, what = '') => {
+    if (!items.length) return;
+    const ids = [...new Set(items.map((i) => i.id))];
+    block(head, `${items.length}${what}: ${idList(ids)}${opts.detail ? '' : ' (--detail shows why)'}`, tone);
+    if (opts.detail) for (const i of items) block('', `${i.id}: ${truncateWords(i.text ?? '', 300)}`, '2');
+  };
+  listed('differs', r.differs, '33');
+  listed('unlinked', r.unlinked, '2');
+  listed('unknown', r.unknown_deps, '2', ' dependencies name nothing');
   if (r.cycles.length) block('cycles', r.cycles.map((c) => c.join(' → ')).join('; '), '31');
+  if (r.notes.length) {
+    block('notes', `${r.notes.length}${opts.detail ? '' : ' (--detail shows them)'}`, '2');
+    if (opts.detail) for (const n of r.notes) block('', truncateWords(n, 300), '2');
+  }
   while (out[out.length - 1] === '') out.pop();
   return out.join('\n');
 }

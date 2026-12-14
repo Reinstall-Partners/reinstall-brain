@@ -228,9 +228,13 @@ instruction the skill applies), `plan.roots` and `plan.issues` (`/plan`), `swarm
 `commands.check` and `commands.test`: the project's quick check and its unit tests, each one command
 for the repository or a map from a package folder to that package's command, which every planning
 skill runs instead of inventing its own (`/plan`, **Checks**). `reinstall-brain settings [<key>]`
-prints them. `meter.hours` (`S`, `M`, `L`: agent hours per size, default 1, 3 and 8), `meter.width`
-(agents on one item at once, default 1) and `meter.owner` (who the owner's queue items `O<n>` wait on)
-are read by `reinstall-brain meter`, which says they are uncalibrated. A project set up before these skills shipped with the brain may keep the same keys
+prints them. `meter.hours` (`S`, `M`, `L`: agent hours per size, default 0.1, 0.7 and 1.0, measured on
+finished items and provisional), `meter.width` (agents on one item at once, default 1),
+`meter.session_overhead` (session hours per hour of agent work, default 1.9: the main session's own time
+while no agent runs; an item's session hours are its agent hours / width × this) and `meter.owner` (who
+the owner's queue items `O<n>` wait on, and the name `needs <owner>` reads as) are read by
+`reinstall-brain meter`, which says whether its hours are the measured defaults or the settings (JSON:
+`hours_per_size.from`, `measured-default` or `settings`). A project set up before these skills shipped with the brain may keep the same keys
 (`plan`, `swarm`, `prune`, `issues`, `rules`) in `.claude/kit.json`: they are still read, and
 `settings:` wins key by key where both set one.
 

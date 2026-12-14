@@ -54,6 +54,28 @@ export function itemName(text: string): string {
 }
 
 /**
+ * Which lines sit inside a fenced code block (``` or ~~~), the fence lines included: a heading, a table or
+ * a checklist item shown as an example in a fence is not the file's own.
+ */
+export function fenceMask(lines: string[]): boolean[] {
+  const out: boolean[] = new Array(lines.length).fill(false);
+  let open: { ch: string; len: number } | null = null;
+  lines.forEach((line, i) => {
+    const m = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open) {
+      out[i] = true;
+      if (m && m[1][0] === open.ch && m[1].length >= open.len && !m[2].trim()) open = null;
+      return;
+    }
+    if (m && !(m[1][0] === '`' && m[2].includes('`'))) {
+      open = { ch: m[1][0], len: m[1].length };
+      out[i] = true;
+    }
+  });
+  return out;
+}
+
+/**
  * Read a plan file loosely: every marker is optional, so a plan written without any kit still reads.
  * Phases are headings `## Phase N …` (`###`, `####` too); a phase is done when a line under it starts
  * `**Status:** done`; items are `- [ ]` / `- [x]` lines under a phase.
@@ -64,7 +86,9 @@ export function readPlan(text: string): PlanDoc {
   let phaseLevel = 0;
   let section = '';
   const lines = text.split(/\r?\n/);
+  const fenced = fenceMask(lines);
   lines.forEach((line, i) => {
+    if (fenced[i]) return;
     const n = i + 1;
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
     if (h) {
