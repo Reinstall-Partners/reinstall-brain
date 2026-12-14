@@ -7,7 +7,7 @@ import type { Brain } from './brain.js';
 import { parseFrontmatter } from './frontmatter.js';
 import { planFiles, planHandle } from './next.js';
 import { liveItems, progressLog } from './progress.js';
-import { brainsFor, epicFiles, meterFile, meterHours, type MeterReport } from './meter.js';
+import { brainsFor, epicFiles, meterFile, meterHours, planHeaderStatus, PLAN_CLOSED, type MeterReport } from './meter.js';
 
 export interface MeterRow {
   brain: string;
@@ -48,13 +48,8 @@ export interface MeterOverview {
   closed: number;
 }
 
-const CLOSED = /^(closed|done|complete|completed|shipped|dropped|abandoned|superseded|cancelled|canceled|finished)\b/i;
-
-/** A plan header's Status word (the first `**Status:**` before the first `## ` heading), or null. */
-export function planHeaderStatus(text: string): string | null {
-  const head = text.split(/\r?\n## /, 1)[0];
-  return /\*\*Status:?\*\*:?\s*([^\s·|*]+)/i.exec(head)?.[1] ?? null;
-}
+const CLOSED = PLAN_CLOSED;
+export { planHeaderStatus };
 
 /** `<scope>-NNN` for a plan inside brain/plans/<scope>/, else its number. */
 export function planRefId(rel: string): string {

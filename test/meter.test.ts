@@ -11,6 +11,7 @@ import {
   readState, readSize, parseDepends, splitRow, itemColumns, findLink, readPlanTree, meterFile, meter,
   resolveMeterRef, DEFAULT_HOURS, type MeterNode, type MeterReport,
 } from '../src/core/meter.js';
+import { renderMeter } from '../src/core/meter-render.js';
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'rb-meter-'));
 
@@ -505,5 +506,113 @@ describe('review fixes', () => {
     const known = new Set(['S1', 'S2']);
     expect(parseDepends('S1; the I/O layer', known).owner).toEqual([]);
     expect(parseDepends('S1, O14', known).owner).toEqual(['O14']);
+  });
+});
+
+describe('track plan context and member plans', () => {
+  // Phases 1-3 open and sized (M = 3 h each), Phase 4 done.
+  const widgets = `# Plan: widgets
+
+## Build Order
+
+### Phase 1 — Base
+**Size:** M
+
+### Phase 2 — Reader
+**Size:** M
+
+### Phase 3 — Migration
+**Size:** M
+
+### Phase 4 — Retirement
+**Size:** M
+**Status:** done
+`;
+  const gadgets = `# Plan: gadgets
+
+**Created:** 2026-01-01 · **Status:** open
+
+## Build Order
+
+### Phase 1 — Gadget base
+**Size:** S
+
+### Phase 2 — Gadget reader
+**Size:** L
+`;
+  const closed = `# Plan: sprockets
+
+**Created:** 2026-01-01 · **Status:** closed 2026-01-05
+
+## Build Order
+
+### Phase 1 — Sprocket
+**Size:** L
+`;
+  const files = {
+    'brain/plans/002_2026-01-01_widgets.md': widgets,
+    'brain/plans/003_2026-01-01_gadgets.md': gadgets,
+    'brain/plans/004_2026-01-01_sprockets.md': closed,
+  };
+  const members = '## Members\n\n- [Plan 002](../plans/002_2026-01-01_widgets.md) · the widgets\n'
+    + '- Plans [003](../plans/003_2026-01-01_gadgets.md) and [004](../plans/004_2026-01-01_sprockets.md) · gadgets, sprockets ([a note](../records/notes/x.md))\n\n';
+
+  it('reads bare phases in a Covers as the phases of the one plan its track heading names', () => {
+    const text = epicHead + '### Track A: widgets (Plan 002) — added 2026-01-01\n\n' + sliceHeader
+      + row('S1', 'Phases 1-2: base and reader', 'S', 'none', 'open')
+      + row('S2', 'Plan 003 Phase 1: an explicit plan wins', 'S', 'none', 'open')
+      + row('S3', 'Plan 003 work: Phase 2', 'S', 'none', 'open')
+      + row('S4', 'Phase 3, unit U1: part of a phase', 'S', 'none', 'open')
+      + '\n### Track B: several (Plans 002, 003)\n\n' + sliceHeader
+      + row('S5', 'Phase 3: which plan?', 'S', 'none', 'open');
+    const r = measure('epic', text, files);
+    const s1 = find(r.root, 'S1')!;
+    expect(s1.link).toMatchObject({ plan: '002', phases: ['1', '2'], plan_from: 'track', resolved: true, used: true });
+    expect(s1.figures).toMatchObject({ agent_hours_total: 6, agent_hours_left: 6 });
+    expect(find(r.root, 'S2')!.link).toMatchObject({ plan: '003', phases: ['1'], plan_from: 'covers' });
+    // A Covers that names one plan takes it over the track's.
+    expect(find(r.root, 'S3')!.link).toMatchObject({ plan: '003', phases: ['2'], plan_from: 'covers', used: true });
+    expect(r.unlinked.map((u) => [u.id, u.text])).toEqual([['S4', 'names part of a phase: Phase 3, unit U1']]);
+    // A heading that names several plans gives no context.
+    expect(find(r.root, 'S5')!.link).toBeNull();
+    expect(r.unsliced).toEqual([]);
+  });
+
+  it('adds member plans\' open phases no slice names, under the track naming the plan, and counts them', () => {
+    const text = epicHead + members + '### Track A: widgets (Plan 002)\n\n' + sliceHeader
+      + row('S1', 'Phase 1: base', 'S', 'none', 'open')
+      // The epic says done while the plan's Phase 2 is open: it keeps its own state and still covers Phase 2.
+      + row('S2', 'Plan 002 Phase 2: reader', 'S', 'none', 'done 2026-01-04')
+      + row('S3', 'after the migration', 'S', 'Plan 002 Phase 3', 'open');
+    const r = measure('epic', text, files);
+    const a = r.root.children.find((t) => t.id === 'A')!;
+    const p002 = a.children.find((c) => c.id === 'P002')!;
+    expect(p002).toMatchObject({ kind: 'plan', title: 'Plan 002: 1 open phase in no slice' });
+    expect(p002.children.map((c) => [c.id, c.kind, c.figures.agent_hours_left])).toEqual([['3', 'phase', 3]]);
+    // Plan 003 is named by no track: it goes under the pseudo-track at the end; the closed Plan 004 adds nothing.
+    const extra = r.root.children[r.root.children.length - 1];
+    expect(extra).toMatchObject({ id: '+', title: 'Unsliced plan work' });
+    expect(extra.children.map((c) => [c.id, c.title])).toEqual([['P003', 'Plan 003: 2 open phases in no slice']]);
+    // Plan order: the plan's phases add up in session hours (1 + 8), in parallel with Track A.
+    expect(extra.children[0].figures).toMatchObject({ agent_hours_left: 9, session_hours_left: 9 });
+    expect(r.unsliced.map((u) => [u.text, u.id])).toEqual([['Plan 002', '3'], ['Plan 003', '1'], ['Plan 003', '2']]);
+    // S1 (Phase 1, 3 h) + Phase 3 (3 h) + S3 (1 h) + Plan 003 (9 h); S2 is done.
+    expect(r.figures.agent_hours_left).toBe(16);
+    // A Depends naming an unsliced phase waits on its row.
+    expect(find(r.root, 'S3')!.depends).toEqual(['P002']);
+    expect(r.figures.session_hours_left).toBe(9);
+    const out = renderMeter(r, { color: false, width: 100, detail: false });
+    expect(out).toContain('unsliced   3 phases in 2 plans: Plan 002 (1), Plan 003 (2) (--detail lists them)');
+    expect(renderMeter(r, { color: false, width: 100, detail: true })).toContain('Plan 003 Phase 2: Gadget reader');
+  });
+
+  it('a member plan with every phase in a slice, or fully done, adds nothing', () => {
+    const text = epicHead + members + '### Track A: widgets (Plan 002)\n\n' + sliceHeader
+      + row('S1', 'Phases 1-3: everything', 'S', 'none', 'parked')
+      + '\n### Track G: gadgets (Plan 003)\n\n' + sliceHeader
+      + row('S2', 'Phases 1-2: all of it', 'S', 'none', 'open');
+    const r = measure('epic', text, files);
+    expect(r.unsliced).toEqual([]);
+    expect(r.root.children.map((t) => t.id)).toEqual(['A', 'G']);
   });
 });

@@ -73,6 +73,11 @@ export interface MeterLink {
   used: boolean;
   /** Other plan phases the Covers text names after the first (taken as other names for the same work). */
   aliases: string[];
+  /**
+   * Where the plan number came from: the Covers text (`Plan 012 Phase 3`), or, when the Covers names bare
+   * phases (`Phases 1-2`) and no plan, the one plan its track's heading names (`### Track H: … (Plan 012)`).
+   */
+  plan_from: 'covers' | 'track';
 }
 
 export interface MeterNode {
@@ -165,6 +170,11 @@ export interface MeterReport {
   unsized: MeterItemRef[];
   /** Slices that name a plan phase the meter could not link (with why). */
   unlinked: MeterItemRef[];
+  /**
+   * An epic's member plans' open phases that no slice names (the epic's `## Members` section): counted in the
+   * figures, under a row per plan. One entry per phase; `text` is the plan (`Plan 084`).
+   */
+  unsliced: MeterItemRef[];
   /** Linked slices whose own State and their plan phases disagree (with both). */
   differs: MeterItemRef[];
   /** Claimed items (progress.jsonl), in tree order. */
@@ -419,15 +429,41 @@ export function parseDepends(text: string | null | undefined, known: Set<string>
 
 // ---- links (D2) ----
 
-/** The first `Plan NNN Phase N` a Covers text names, with any later ones as aliases. Part of a phase (`Phase 8 item 0`, `Phase 10.2`) is not a link. */
-export function findLink(text: string): { plan: string; phases: string[]; text: string; part: boolean; aliases: string[] } | null {
+const BARE_PHASE = /\bPhases?\s+(\d+[a-z]?\b(?:\s*(?:[-–]|to|and|,|&)\s*\d+[a-z]?\b)*)/i;
+const PLANS_NAMED = /\bPlans?\s+(\d{1,4}[a-z]?\b(?:\s*(?:,|and|&)\s*\d{1,4}[a-z]?\b)*)/gi;
+
+/** Every plan number a text names (`Plan 083`, `Plans 058, 067 and 070`), normalised, each once. */
+export function plansNamed(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(PLANS_NAMED)) for (const n of m[1].split(/\s*(?:,|and|&)\s*/)) if (n.trim() && !out.includes(normPlan(n))) out.push(normPlan(n));
+  return out;
+}
+
+/**
+ * The first `Plan NNN Phase N` a Covers text names, with any later ones as aliases. Part of a phase (`Phase 8
+ * item 0`, `Phase 10.2`) is not a link. With no `Plan NNN Phase N` in it, bare phases (`Phases 1-2: …`) name
+ * phases of `context`, the plan the slice's track heading names, unless the text names a plan itself: one plan
+ * named takes the place of the track's, several leave the bare phases unlinked.
+ */
+export function findLink(text: string, context: string | null = null): { plan: string; phases: string[]; text: string; part: boolean; aliases: string[]; from: 'covers' | 'track' } | null {
   const ms = [...text.matchAll(PLAN_PHASE)];
-  if (!ms.length) return null;
-  const m = ms[0];
-  const after = text.slice(m.index! + m[0].length);
-  const sub = /^\.\d[\w.]*(?:\s*[-–]\s*[\d.]+\w*)?/.exec(after)?.[0];
-  const item = /^\s+(?:items?|units?|steps?)\s+[\w.]+/i.exec(after)?.[0];
-  return { plan: m[1], phases: phaseList(m[2]), text: m[0] + (sub ?? item ?? ''), part: !!(sub || item), aliases: ms.slice(1).map((x) => x[0]) };
+  const tail = (m: RegExpExecArray | RegExpMatchArray) => {
+    const after = text.slice(m.index! + m[0].length);
+    const sub = /^\.\d[\w.]*(?:\s*[-–]\s*[\d.]+\w*)?/.exec(after)?.[0];
+    // `Phase 8 item 0`, `Phase 6, unit U9`, `Phase 4 fixes, units U1 and U2`: part of the phase.
+    const item = /^(?:\s+[a-z]+)?,?\s+(?:items?|units?|steps?)\s+[\w.]+/i.exec(after)?.[0];
+    return { text: m[0] + (sub ?? item ?? ''), part: !!(sub || item) };
+  };
+  if (ms.length) {
+    const m = ms[0];
+    return { plan: m[1], phases: phaseList(m[2]), ...tail(m), aliases: ms.slice(1).map((x) => x[0]), from: 'covers' };
+  }
+  const named = plansNamed(text);
+  const plan = named.length === 1 ? named[0] : named.length ? null : context;
+  if (!plan) return null;
+  const b = BARE_PHASE.exec(text);
+  if (!b) return null;
+  return { plan, phases: phaseList(b[1]), ...tail(b), aliases: [], from: named.length ? 'covers' : 'track' };
 }
 
 // ---- reading files into a tree ----
@@ -619,8 +655,41 @@ export function readPlanTree(text: string, file: string, hours: MeterHours, keyP
   return root;
 }
 
+/** What an epic file says beside its slices: the plans each track's heading names, and its member plans. */
+export interface EpicPlans {
+  /** Per track node, the plan numbers its heading names (normalised). */
+  tracks: Map<MeterNode, string[]>;
+  /** Plan files the `## Members` section links to, from the repository root, in file order, with their line. */
+  members: { file: string; line: number }[];
+}
+
+/**
+ * The plan files a `## Members` section's bullets link to (`- [Plan 084](../plans/084_….md) · …`, `Plans
+ * [058](…), [067](…)`), resolved from the epic's folder. Links to anything other than a plan file are skipped.
+ */
+export function epicMembers(lines: string[], file: string, fenced = fenceMask(lines)): { file: string; line: number }[] {
+  const out: { file: string; line: number }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (fenced[i]) continue;
+    const h = /^(#{2,4})\s+Members\b/i.exec(lines[i]);
+    if (!h) continue;
+    const end = sectionEnd(lines, i, h[1].length, fenced);
+    for (let j = i + 1; j < end; j++) {
+      if (fenced[j] || !/^\s*[-*+]\s/.test(lines[j])) continue;
+      for (const m of lines[j].matchAll(/\[[^\]]*\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)/g)) {
+        const href = decodeURI(m[1].split('#')[0]);
+        if (!href.endsWith('.md') || /^[a-z]+:/i.test(href)) continue;
+        const rel = path.posix.normalize(path.posix.join(path.posix.dirname(file), href));
+        if (!/(^|\/)plans\//.test(rel) || out.some((x) => x.file === rel)) continue;
+        out.push({ file: rel, line: j + 1 });
+      }
+    }
+  }
+  return out;
+}
+
 /** An epic file as a tree: tracks (`### Track X: …` headings), each with its slice table. */
-export function readEpicTree(text: string, file: string, hours: MeterHours): { root: MeterNode; deps: Map<MeterNode, string> } {
+export function readEpicTree(text: string, file: string, hours: MeterHours): { root: MeterNode; deps: Map<MeterNode, string>; plans: EpicPlans } {
   const { data, body } = parseFrontmatter(text);
   const offset = text.split(/\r?\n/).length - body.split(/\r?\n/).length;
   const lines = text.split(/\r?\n/);
@@ -648,7 +717,8 @@ export function readEpicTree(text: string, file: string, hours: MeterHours): { r
   root.children = tracks.map((t) => t.n);
   if (loose.children.length) root.children.push(loose);
   if (!tracks.length) root.notes.push('no `### Track X` headings');
-  return { root, deps };
+  const plans: EpicPlans = { tracks: new Map(tracks.map((t) => [t.n, plansNamed(t.n.title)])), members: epicMembers(lines, file, fenced) };
+  return { root, deps, plans };
 }
 
 // ---- figures ----
@@ -793,13 +863,18 @@ const KEEP_OWN: MeterState[] = ['done', 'dropped', 'parked', 'waiting'];
 /**
  * Link each slice that names a plan phase; the slice's figures then come from that phase (D2). Slices are
  * taken in file order and a phase is linked once: a later slice naming a phase already linked keeps its own
- * figures and state, and is listed as unlinked. Returns the linking slice per `NNN#phase`.
+ * figures and state, and is listed as unlinked. Bare phases (`Phases 1-2`) are the phases of the one plan the
+ * slice's track heading names (`context`). Returns the linking slice per `NNN#phase`, and every `NNN#phase`
+ * any slice names (linked or not, aliases and parts of a phase included).
  */
-function linkSlices(slices: MeterNode[], ctx: Ctx, cycles: string[][], unlinked: MeterItemRef[], differs: MeterItemRef[]): Map<string, MeterNode> {
+function linkSlices(slices: MeterNode[], ctx: Ctx, cycles: string[][], unlinked: MeterItemRef[], differs: MeterItemRef[], context: Map<MeterNode, string | null> = new Map()): { byPhase: Map<string, MeterNode>; named: Set<string> } {
   const byPhase = new Map<string, MeterNode>();
+  const named = new Set<string>();
   for (const s of [...slices].sort((a, b) => a.line - b.line)) {
-    const l = findLink(s.title);
+    const l = findLink(s.title, context.get(s) ?? null);
     if (!l) continue;
+    for (const p of l.phases) named.add(`${normPlan(l.plan)}#${p.toLowerCase()}`);
+    for (const a of l.aliases) for (const m of a.matchAll(PLAN_PHASE)) for (const p of phaseList(m[2])) named.add(`${normPlan(m[1])}#${p.toLowerCase()}`);
     const ref = (text: string): MeterItemRef => ({ key: s.key, id: s.id, title: s.title, file: s.file, line: s.line, text });
     if (l.part) {
       s.notes.push(`names part of a plan phase ("${l.text}"): keeps its own figures`);
@@ -807,8 +882,9 @@ function linkSlices(slices: MeterNode[], ctx: Ctx, cycles: string[][], unlinked:
       continue;
     }
     const plan = planByNumber(ctx, l.plan);
-    const link: MeterLink = { text: l.text, plan: l.plan, phases: l.phases, file: plan?.file ?? null, resolved: false, used: false, aliases: l.aliases };
+    const link: MeterLink = { text: l.text, plan: l.plan, phases: l.phases, file: plan?.file ?? null, resolved: false, used: false, aliases: l.aliases, plan_from: l.from };
     s.link = link;
+    if (l.from === 'track') s.notes.push(`names bare phases (${l.text}): read as Plan ${l.plan}'s, the plan its track names`);
     if (!plan) {
       s.notes.push(`no Plan ${l.plan} in this brain: keeps its own figures`);
       unlinked.push(ref(`no Plan ${l.plan} in this brain`));
@@ -850,7 +926,7 @@ function linkSlices(slices: MeterNode[], ctx: Ctx, cycles: string[][], unlinked:
       s.children = linked;
     }
   }
-  return byPhase;
+  return { byPhase, named };
 }
 
 /** A linked slice's figures: its phases measured, an unsized leaf phase lent the slice's own hours. */
@@ -874,19 +950,97 @@ function measureLinked(s: MeterNode, hours: MeterHours, cycles: string[][], diff
   if (own.state !== s.state) s.notes.push(`its own State reads ${own.state}; its linked phase(s) read ${s.state}`);
 }
 
-/** Figures for an epic tree: slices (linked ones through their phases), tracks by their own chains, the epic by one chain across every track. */
-export function measureEpic(root: MeterNode, deps: Map<MeterNode, string>, ctx: Ctx, cycles: string[][], unlinked: MeterItemRef[], differs: MeterItemRef[]): void {
+/** A plan header's Status word (the first `**Status:**` before the first `## ` heading), or null. */
+export function planHeaderStatus(text: string): string | null {
+  const head = text.split(/\r?\n## /, 1)[0];
+  return /\*\*Status:?\*\*:?\s*([^\s·|*]+)/i.exec(head)?.[1] ?? null;
+}
+
+/** A plan header Status that closes the plan. */
+export const PLAN_CLOSED = /^(closed|done|complete|completed|shipped|dropped|abandoned|superseded|cancelled|canceled|finished)\b/i;
+
+/** Phase states that are work left: the ones a member plan's unsliced phases are taken in. */
+const OPEN_WORK: MeterState[] = ['open', 'running', 'blocked'];
+
+/**
+ * The epic's member plans' open phases that no slice names: one row per plan (kind `plan`, its phases as
+ * children), under the track whose heading names that plan when exactly one does, else under an "Unsliced
+ * plan work" track at the end. A closed plan, or one with no open sized phase left unnamed, adds nothing.
+ * Returns the rows, with each phase's row per `NNN#phase` (for Depends that name those phases).
+ */
+function unslicedRows(root: MeterNode, plans: EpicPlans, named: Set<string>, ctx: Ctx, cycles: string[][], unsliced: MeterItemRef[]): { rows: MeterNode[]; byPhase: Map<string, MeterNode> } {
+  const rows: MeterNode[] = [];
+  const byPhase = new Map<string, MeterNode>();
+  let extra: MeterNode | null = null;
+  const seen = new Set<string>();
+  for (const m of plans.members) {
+    const num = normPlan(planHandle(m.file, null));
+    if (seen.has(num)) continue;
+    seen.add(num);
+    if (!existsSync(path.join(ctx.root, m.file))) {
+      ctx.notes.push(`Members links ${m.file} (line ${m.line}), which is not in this brain`);
+      continue;
+    }
+    const status = planHeaderStatus(readFileSync(path.join(ctx.root, m.file), 'utf8'));
+    if (status && PLAN_CLOSED.test(status)) continue;
+    const plan = planByNumber(ctx, num);
+    if (!plan) continue;
+    const naming = root.children.filter((t) => (plans.tracks.get(t) ?? []).includes(num));
+    let track = naming.length === 1 ? naming[0] : null;
+    if (!track) {
+      extra ??= node({ key: 'track:+', id: '+', kind: 'track', title: 'Unsliced plan work', file: root.file, line: 1, state_from: 'children' });
+      track = extra;
+    }
+    const key = `${track.key}/unsliced:${num}`;
+    const phases = plan.tree.children
+      .filter((ph) => !named.has(`${num}#${ph.id.toLowerCase()}`))
+      .map((ph) => cloneTree(ph, `${key}/plan:${num}/`));
+    for (const ph of phases) measurePhase(ph, ctx.hours, cycles);
+    const open = phases.filter((ph) => OPEN_WORK.includes(ph.state) && ph.figures.agent_hours_left > 0);
+    if (!open.length) continue;
+    const row = node({
+      key, id: `P${num}`, kind: 'plan', title: `Plan ${num}: ${open.length} open phase${open.length === 1 ? '' : 's'} in no slice`,
+      file: plan.file, line: 1, state_from: 'children', children: open,
+      notes: [`a member plan (line ${m.line}): its open phases no slice names, in plan order`],
+    });
+    track.children.push(row);
+    rows.push(row);
+    for (const ph of open) {
+      byPhase.set(`${num}#${ph.id.toLowerCase()}`, row);
+      unsliced.push({ key: ph.key, id: ph.id, title: ph.title, file: ph.file, line: ph.line, text: `Plan ${num}` });
+    }
+  }
+  if (extra) root.children.push(extra);
+  return { rows, byPhase };
+}
+
+/** Figures for an epic tree: slices (linked ones through their phases), member plans' unsliced phases, tracks by their own chains, the epic by one chain across every track. */
+export function measureEpic(root: MeterNode, deps: Map<MeterNode, string>, ctx: Ctx, cycles: string[][], unlinked: MeterItemRef[], differs: MeterItemRef[], plans: EpicPlans = { tracks: new Map(), members: [] }, unsliced: MeterItemRef[] = []): void {
   const slices = root.children.flatMap((t) => t.children);
   const ids = new Map<string, number>();
   for (const s of slices) ids.set(s.id, (ids.get(s.id) ?? 0) + 1);
   for (const [id, n] of ids) if (n > 1) ctx.notes.push(`slice id ${id} appears ${n} times; dependencies go to the first`);
+  // Bare phases in a Covers are the phases of the one plan the track's heading names.
+  const context = new Map<MeterNode, string | null>();
+  for (const t of root.children) {
+    const named = plans.tracks.get(t) ?? [];
+    for (const s of t.children) context.set(s, named.length === 1 ? named[0] : null);
+  }
   // Depends first: a slice the owner's queue makes waiting keeps its own figures, not its link's.
   const planDeps = resolveDepends(deps, slices, ctx.hours);
-  const byPhase = linkSlices(slices, ctx, cycles, unlinked, differs);
-  resolvePlanDepends(planDeps, byPhase);
+  const { byPhase, named } = linkSlices(slices, ctx, cycles, unlinked, differs, context);
+  const extra = unslicedRows(root, plans, named, ctx, cycles, unsliced);
+  resolvePlanDepends(planDeps, new Map([...byPhase, ...extra.byPhase]));
   for (const s of slices) {
     if (s.link?.used) measureLinked(s, ctx.hours, cycles, differs);
     else leafFigures(s, ctx.hours);
+  }
+  for (const r of extra.rows) {
+    // Measured already; a plan's phases run in order, as measurePlan has them.
+    sumFigures(r);
+    const open = r.children.filter((c) => c.figures.session_hours_left > 0);
+    r.figures.session_hours_left = open.reduce((a, c) => a + c.figures.session_hours_left, 0);
+    r.critical_path = open.map((c) => c.key);
   }
   for (const t of root.children) {
     sumFigures(t);
@@ -895,7 +1049,7 @@ export function measureEpic(root: MeterNode, deps: Map<MeterNode, string>, ctx: 
     t.critical_path = ch.path.map((x) => x.key);
   }
   sumFigures(root);
-  const ch = longestChain(slices, cycles);
+  const ch = longestChain([...slices, ...extra.rows], cycles);
   root.figures.session_hours_left = ch.hours;
   root.critical_path = ch.path.map((x) => x.key);
 }
@@ -1026,6 +1180,7 @@ export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: str
   const cycles: string[][] = [];
   const unlinked: MeterItemRef[] = [];
   const differs: MeterItemRef[] = [];
+  const unsliced: MeterItemRef[] = [];
   let root: MeterNode;
   if (kind === 'plan') {
     root = readPlanTree(text, rel, hours);
@@ -1035,7 +1190,7 @@ export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: str
     const r = readEpicTree(text, rel, hours);
     root = r.root;
     applyLive(root, 'epic', path.resolve(file), ctx.live);
-    measureEpic(root, r.deps, ctx, cycles, unlinked, differs);
+    measureEpic(root, r.deps, ctx, cycles, unlinked, differs, r.plans, unsliced);
   }
   roundTree(root);
 
@@ -1080,6 +1235,7 @@ export function meterFile(file: string, kind: 'epic' | 'plan', opts: { root: str
     unread,
     unsized,
     unlinked,
+    unsliced,
     differs,
     live,
     cycles,

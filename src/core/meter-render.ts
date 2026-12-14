@@ -19,7 +19,7 @@ export interface RenderOptions {
   /** Columns to fit; clamped to 60 or more. */
   width: number;
   color: boolean;
-  /** Every item row under its track or phase, and the texts behind the footer's lists (unread, differs, unlinked, unknown, notes). */
+  /** Every item row under its track or phase, and the texts behind the footer's lists (unread, unsliced, differs, unlinked, unknown, notes). */
   detail: boolean;
 }
 
@@ -224,6 +224,14 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
     block(head, `${items.length}${what}: ${idList(ids)}${opts.detail ? '' : ' (--detail shows why)'}`, tone);
     if (opts.detail) for (const i of items) block('', `${i.id}: ${truncateWords(i.text ?? '', 300)}`, '2');
   };
+  // Member plans' open phases no slice names: counted, one row per plan; the count per plan here.
+  if (r.unsliced.length) {
+    const per = new Map<string, typeof r.unsliced>();
+    for (const u of r.unsliced) per.set(u.text ?? '', [...(per.get(u.text ?? '') ?? []), u]);
+    const plans = [...per].map(([p, items]) => `${p} (${items.length})`).join(', ');
+    block('unsliced', `${r.unsliced.length} phase${r.unsliced.length === 1 ? '' : 's'} in ${per.size} plan${per.size === 1 ? '' : 's'}: ${plans}${opts.detail ? '' : ' (--detail lists them)'}`, '33');
+    if (opts.detail) for (const u of r.unsliced) block('', `${u.text} Phase ${u.id}: ${truncateWords(u.title, 300)}`, '2');
+  }
   listed('differs', r.differs, '33');
   listed('unlinked', r.unlinked, '2');
   listed('unknown', r.unknown_deps, '2', ' dependencies name nothing');
