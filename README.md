@@ -308,8 +308,9 @@ reinstall-brain meter epic:001             how far an epic (or plan:012) has com
                                            reinstall-brain, added by setup only when no other rb is installed.
 reinstall-brain meter                      no ref: one line per open epic and plan (a hub: its own brain and every
                                            spoke, in project order), with bar, percent, hours left, waiting, live
-                                           On a terminal it stays live and redraws as the files change, until
-                                           Ctrl-C; piped, with --json or --once it prints once. Setting
+                                           On a terminal it is an arrow-key navigator (every hub on this machine,
+                                           its brains, their open plans and epics, then one item's live view; Enter
+                                           or → opens, ← or Esc goes up, q quits), live as the files change; piped, with --json or --once it prints once. Setting
                                            meter.stop_ask: off stops the hook's state-word asks
 reinstall-brain claim epic:001 S12         this session works on slice S12 (or plan:012 8, a phase; U4, a unit):
                                            meter shows it running, with its agents and time in. Alone: this

@@ -22,6 +22,7 @@ import {
 } from '../core/ops.js';
 import { parseArgs, preflight } from './args.js';
 import { claimCommand, meterLive } from './live.js';
+import { meterNavigate } from './nav.js';
 
 const HELP = `reinstall-brain ${VERSION}: context and project management for agents, as plain markdown in git.
 
@@ -43,7 +44,10 @@ Read
                                      states, claimed items (running · agents · time in); in a hub
                                      <spoke>/epic:REF. On a terminal it stays live, redrawing as the files and
                                      brain/.local/progress.jsonl change, until Ctrl-C; it prints once when
-                                     stdout is not a terminal, with --json, or with --once. Hours per size
+                                     stdout is not a terminal, with --json, or with --once. With no ref on a
+                                     terminal it is an arrow-key navigator: every hub on this machine, its brains,
+                                     their open epics and plans, then one item's live view (Enter/→ open, ←/Esc up,
+                                     q quit). Hours per size
                                      (provisional, measured): settings meter.hours, meter.width, meter.session_overhead;
                                      meter.stop_ask: off turns off the Stop hook's state-word asks
 
@@ -302,7 +306,11 @@ async function main(argv: string[]): Promise<number> {
         return 2;
       }
       if (a.flag('watch') && json) throw new Error('--json prints once; it does not go with --watch');
-      if (!json && !a.flag('once') && process.stdout.isTTY) return meterLive(requireBrain(), pos[0] ?? null, a.flag('detail'));
+      if (!json && !a.flag('once') && process.stdout.isTTY) {
+        // No ref: the navigator (machine, hub, brain, one item); a ref: that item's live view.
+        if (!pos[0] && process.stdin.isTTY && !a.flag('watch')) return meterNavigate(process.cwd());
+        return meterLive(requireBrain(), pos[0] ?? null, a.flag('detail'));
+      }
       if (!pos[0]) {
         // No ref: every open epic and plan (a hub: its own brain and every spoke).
         const o = meterOverview(requireBrain());

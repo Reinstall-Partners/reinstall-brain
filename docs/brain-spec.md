@@ -504,7 +504,10 @@ figures. What sessions are doing right now comes from claims and hooks, kept as 
   when it is not running): N is the subagents running in the sessions that claim it. An open item that is
   claimed counts as running; a claimed item with nothing inside it (no checklist, no units) is done by
   the time since its claim over its hours, at most 95%. Done and total still come from the files; an item
-  its file calls done shows no claim. On a terminal `meter` stays live on the terminal's alternate screen
+  its file calls done shows no claim. With no ref on a terminal, `meter` is an arrow-key navigator over Machine > Hub > Brain > one epic or plan: hubs come
+from the hub registry (`reinstall-hub list`), brains that no hub lists from the dev folder (one level), the start
+level from the folder you run it in; a list row rolls its items up (bar and percent weighted by agent hours, agent
+hours and waiting summed, session hours the largest); a brain's unsized items sit under one row that opens. On a terminal `meter <ref>` stays live on the terminal's alternate screen
   (so the frames leave nothing in the scrollback): it redraws when the plan or epic, a plan it links, or
   `progress.jsonl` changes, and every 5 seconds for the times, until Ctrl-C. When stdout is not a terminal
   (an agent's shell), with `--json`, or with `--once`, it prints once. The old `--watch` flag still names
