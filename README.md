@@ -293,6 +293,88 @@ for a piece of work. A worker on a ChatGPT account takes the matching rung of a 
 profile and last-seen email, the machine default, the ladder and folder pins. No credentials. The folders
 on disk are the accounts; one the file doesn't list yet is picked up when found.
 
+## Progress: meter
+
+`reinstall-brain meter` (short name `rb`, see below) answers "how far along is this, and how long is left?" for a
+plan or an epic, from the files alone: ticked checklist items, unit and slice states, and a size on each item.
+It never edits anything. The precise rules are in [the brain format](docs/brain-spec.md#live-progress).
+
+### What it shows
+
+- **Percent done**, weighted by size: an item's size (`S`, `M`, `L`) stands for agent hours, so one done `L` moves
+  the bar further than one done `S`. A running item counts as half, or by its ticked checklist.
+- **Agent hours left**, the work summed over every agent, and **estimated session hours left**, the wall clock.
+  They differ when work runs side by side: two tracks of 2 agent hours each, run in parallel, are
+  `4 agent h left` but about `2 session h left` (times a small overhead for the main session's own time).
+- **The critical path** (marked `◆`): the longest chain of slices or phases through their `Depends`, the one that
+  decides when it is all done.
+- **Waiting and parked work.** Work waiting on someone (`waiting on sam`) or parked is still work left, so it
+  counts, and its share is said apart: `44.2 agent h left (incl. 12.6 h parked, 3.1 h waiting)`. A footer line
+  lists who each waiting item waits on. Only dropped items leave the totals; items with no size or a State that
+  cannot be read are listed, not guessed.
+- **Provisional hours.** The hours per size are measured on finished items in this project's own history, and
+  `meter` says so. Set `meter.hours` (`S`, `M`, `L`), `meter.width` (agents on one item at once),
+  `meter.session_overhead` and `meter.owner` under `settings:` in `brain/brain.yaml` to use your own.
+
+### Using it
+
+```
+reinstall-brain meter plan:012          one plan: its phases and units
+reinstall-brain meter epic:003          one epic: its tracks and slices
+reinstall-brain meter widgets-012       a scoped plan id as tasks carry it (<scope>-NNN)
+reinstall-brain meter acme/epic:003     in a hub: <spoke>/ names the project
+reinstall-brain meter                   no ref: the navigator on a terminal, the overview when piped
+reinstall-brain meter epic:003 --detail every slice and unit, not only the running ones
+reinstall-brain meter epic:003 --once   print once, no live view (also: --json, or piping the output)
+```
+
+On a terminal `meter <ref>` is live: it redraws when the plan, the epic or the progress log changes. With `--once`,
+`--json`, or when piped (an agent's shell), it prints once. Bare `meter` on a terminal is an arrow-key navigator
+over machine, hub, brain, then one epic or plan (up and down move, Enter or right opens, left or Esc goes back,
+`d` shows detail, `q` quits); piped, it prints the overview, one line per open epic and plan. In a hub the
+overview covers every project, in the owner's order.
+
+`rb` is a short name for `reinstall-brain`. Setup makes it only where the name is free, and leaves any other `rb`
+alone.
+
+### Live progress
+
+Files say what is done; sessions say what is happening now. An agent tells the brain it is working on an item:
+
+```
+reinstall-brain claim epic:003 S12      this session works on slice S12 (plan:012 8 is a phase, U4 a unit)
+reinstall-brain claim epic:003 S12 --state blocked    one state word: done, running, blocked, waiting:<who>, parked
+reinstall-brain claim --clear           end this session's claims
+```
+
+`meter` then shows the item as running, with its subagents and the time in (`running · 2 agents · 1h20 in`). A claim
+never edits the plan or epic; the agent keeps writing State cells and ticks as usual. Hooks keep it honest, and act
+only for a session that holds a claim:
+
+- `SubagentStart` and `SubagentStop` record each subagent and how long it ran.
+- `Stop` checks the claimed items' lines. If they changed since last time, nothing happens. If they did not, it
+  asks the agent once for one state word, after 5 minutes on a fresh claim, after the longer of 45 minutes or the
+  item's expected session time once it said `running`, and not again after `blocked`, `waiting` or `parked`
+  until the item moves in its file. It never asks while it is itself in a stop hook, so it cannot loop.
+- `SessionEnd` clears the session's claims, so a closed session no longer reads as running.
+
+Everything goes to `brain/.local/progress.jsonl`, one event per line (git-ignored, local to the machine). To stop the
+asks and keep the rest, set `meter.stop_ask: off` under `settings:` in `brain/brain.yaml`.
+
+### What plans and epics need
+
+`meter` reads the files as they are; nothing needs converting, but three things make it useful:
+
+- **Size lines.** Each open phase in a plan has a `**Size:** S`, `M` or `L` line; each unit (a row in a phase's
+  table) and each epic slice has a Size cell. An item with no size is listed as unsized, not counted.
+- **State cells that start with a state word.** In an epic's slice table or a plan's unit table, begin the State
+  cell with `done`, `running`, `open`, `blocked`, `parked`, `dropped` or `waiting on <name>` (or
+  `needs <name>`); anything after it is a free note (`parked (after the launch)`). A State it cannot read is listed
+  as unread.
+- **Members.** An epic's `## Members` section links the plans it gathers. A slice whose Covers names plan phases
+  (`Plan 012 Phases 1-2`) takes its hours from them, and the open phases of a member plan that no slice names are
+  counted as one row, so nothing in the epic is missed.
+
 ## Commands
 
 An agent runs these; they are listed so a human can see what it does and do it by hand.
@@ -302,23 +384,10 @@ What now
 reinstall-brain next                       what to work on now, and why; in a hub it answers across repos
                                            (reinstall-hub next does the same from any folder, with --hub)
 reinstall-brain set <id> left_off="…"      where work stopped on a task; next shows it, done clears it
-reinstall-brain meter epic:001             how far an epic (or plan:012) has come and how long is left, in agent
-                                           hours and estimated session hours (provisional measured hours per size;
-                                           settings meter.hours to override); parked work counts, its share of
-                                           the hours left said apart; rb is a short name for
-                                           reinstall-brain, added by setup only when no other rb is installed.
-reinstall-brain meter                      no ref: one line per open epic and plan (a hub: its own brain and every
-                                           spoke, in project order), with bar, percent, hours left, waiting, live
-                                           On a terminal it is an arrow-key navigator (every hub on this machine,
-                                           its brains, their open plans and epics, then one item's live view; Enter
-                                           or → opens, ← or Esc goes up, q quits), live as the files change; piped, with --json or --once it prints once. Setting
-                                           meter.stop_ask: off stops the hook's state-word asks
+reinstall-brain meter epic:001             how far an epic (or plan:012) has come and how long is left; bare
+                                           `meter` is the overview, or on a terminal a navigator (see Progress: meter)
 reinstall-brain claim epic:001 S12         this session works on slice S12 (or plan:012 8, a phase; U4, a unit):
-                                           meter shows it running, with its agents and time in. Alone: this
-                                           session's claims; --state done|running|blocked|waiting:WHO|parked
-                                           records one word for a claimed item (done ends the claim; blocked,
-                                           waiting and parked quiet the ask until the item moves); --clear
-                                           [<id>] ends them; a session that ends clears its own
+                                           meter shows it running, with its agents and time in (see Progress: meter)
 
 Records
 reinstall-brain new task "Ship the importer" --tag import     # also: decision, question, goal, …
