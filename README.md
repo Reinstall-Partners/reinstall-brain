@@ -439,7 +439,7 @@ rb refresh plan:012 --select task:abcd:close        # preview one finding from t
 rb refresh plan:012 --select task:abcd:close --yes  # recheck and apply
 ```
 
-Repeat `--select` for multiple findings. Confirm an age-only claim with its owner before
+Use the finding IDs from your own report. Repeat `--select` for multiple findings. Confirm an age-only claim with its owner before
 adding `--owner-confirmed`. Worktrees are inventoried across the repository even when reviewing
 one plan. Removal keeps the branch and skips trees with ignored files, unresolved claims and unknown
 process activity. Add full-path globs to the `refresh.hostManaged` settings array to protect
@@ -655,6 +655,7 @@ rb context --plan 012                     focus startup context (also --goal ID,
 rb working --json                         inspect claims and jobs before assigning work
 rb meter --overview                       see progress, blockers and review evidence (o in the navigator)
 rb health                                 report drift without editing records
+rb refresh [plan:012|epic:001]            preview discrepancies in a plan, an epic and its plans, or the whole repo
 
 Plans and checks
 rb plan new Import --phase Read --phase Map     create a plan skeleton with linked tasks
@@ -722,6 +723,7 @@ refreshes the index from the files first, so hand edits are always picked up.
 - [The `/ci` skill](skills/ci/SKILL.md) for continuous improvement in a repo or across a hub.
 - [The `/next` skill](skills/next/SKILL.md): exactly what the agent says and does, and the loop.
 - [The `/epic` skill](skills/epic/SKILL.md): one order across many plans, and how `/next` follows it.
+- [The `/refresh` skill](skills/refresh/SKILL.md) explains how to reconcile plans and epics with completed work and review stale assignments.
 - [The `/plan` skill](skills/plan/SKILL.md): write a plan, resume it, hand it off, or run it as a team's pull-request slices.
 - [The `/orchestrate` skill](skills/orchestrate/SKILL.md) and [the `/swarm` skill](skills/swarm/SKILL.md): [delegation, effort and review](#delegation-and-review) in T3 Code and standalone sessions.
 - [The `/sub-switcher` skill](skills/sub-switcher/SKILL.md): what an agent does with several subscriptions (above: [how sub-switcher works](#several-subscriptions-on-one-machine-sub-switcher)).
