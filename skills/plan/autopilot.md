@@ -40,7 +40,7 @@ one line with its plan line and what it waits on, if anything.
 
 A long job (a load, a deploy, a CI run, a batch of agents) is never a reason to end the session idle.
 
-1. **Hand over its watcher** (`/pbar`) as usual.
+1. **Register it in the meter** (`reinstall-brain job start`, **Long jobs** in the session guide) as usual.
 2. **Take the top runnable item from Work ahead** that does not touch what the job is using (its
    files, its database rows, its machines, its deploy target). Start it in the same turn.
 3. **Fan out within the session's size guideline.** Independent items may run as background agents

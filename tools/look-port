@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+// look-port — the port of this project's shared browser (/look), or nothing when none is running.
+//
+//   look-port [--profile <name>] [dir]
+//
+// The profile is the name of the repository root of [dir] (default: the current folder), or the folder's
+// own name outside a repository; --profile names another. The answer comes from browsers.json in the
+// brain's config folder ($REINSTALL_BRAIN_CONFIG_DIR, else ~/.config/reinstall-brain), which
+// tools/look-server.cjs keeps. Read the port through this, never by reading that file: where it lives
+// and what it holds can change. Only an entry whose process is alive counts. Exit 0 either way; an
+// empty line means start the server.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const args = process.argv.slice(2);
+let profile = null;
+let dir = process.cwd();
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--profile' && args[i + 1]) profile = args[++i];
+  else if (args[i] === '-h' || args[i] === '--help') {
+    console.log('usage: look-port [--profile <name>] [dir]');
+    process.exit(0);
+  } else dir = path.resolve(args[i]);
+}
+
+if (!profile) {
+  let root = dir;
+  try {
+    root = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || dir;
+  } catch {
+    /* not a repository: the folder itself */
+  }
+  profile = path.basename(root);
+}
+
+const configDir = process.env.REINSTALL_BRAIN_CONFIG_DIR || path.join(os.homedir(), '.config', 'reinstall-brain');
+const files = [path.join(configDir, 'browsers.json'), path.join(os.homedir(), '.claude-chrome-registry.json')];
+let port = '';
+for (const file of files) {
+  let entries;
+  try {
+    entries = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    continue;
+  }
+  const entry = Array.isArray(entries) ? entries.find((e) => e && e.profile === profile) : null;
+  if (entry) {
+    try {
+      process.kill(entry.pid, 0);
+      port = String(entry.port);
+    } catch {
+      /* gone */
+    }
+  }
+  break; // the first file that exists is the registry; the old one only counts before the carry-over
+}
+console.log(port);

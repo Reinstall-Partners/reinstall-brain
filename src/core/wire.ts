@@ -87,7 +87,7 @@ export function sourceRoot(): { abs: string; shown: string; viaPointer: boolean 
 }
 
 /** The skills every brain gets: the brain itself, what to do next, and the planning skills built on it. */
-const BRAIN_SKILLS = ['brain', 'next', 'epic', 'plan', 'refresh', 'orchestrate', 'swarm', 'cross-model', 'sub-switcher', 'ci'];
+const BRAIN_SKILLS = ['brain', 'next', 'epic', 'plan', 'refresh', 'orchestrate', 'swarm', 'cross-model', 'sub-switcher', 'ci', 'look', 'disk', 'commit', 'brainstorm'];
 
 export function skillsFor(role: Role): string[] {
   return role === 'hub' ? [...BRAIN_SKILLS, 'hub'] : [...BRAIN_SKILLS];

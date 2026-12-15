@@ -1,0 +1,76 @@
+#!/usr/bin/env -S python3 -I
+"""worktree-config — hand this machine's worktree placement, set by /disk, to the worktree tools.
+
+  worktree-config            print what reinstall-brain should use, as JSON
+  worktree-config --dir      print only the worktree folder ("" when worktrees stay in each repo)
+  worktree-config --keep     print only the keep patterns, as a JSON list
+  worktree-config --write    write it to ~/.config/reinstall-brain/worktrees.json when it differs
+
+reinstall-brain's worktree tools (tools/wt-path, tools/worktree-sweep, which /plan and /swarm call)
+read ~/.config/reinstall-brain/worktrees.json; /disk keeps its own settings in disk.json. This is
+the one place that turns the second into the first: worktreeDir (or worktrees/ on the first
+always-attached warm drive), worktreeKeep, and the project roots (`dev --roots`). The brain's
+session-start hook runs --write, so the worktree tools follow /disk without reading disk.json.
+"""
+import json
+import os
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+DISK = os.environ.get("REINSTALL_BRAIN_DISK_CONFIG") or os.path.join(HOME, ".config", "reinstall-brain", "disk.json")
+OUT = os.environ.get("REINSTALL_WORKTREE_CONFIG") or os.path.join(HOME, ".config", "reinstall-brain", "worktrees.json")
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            v = json.load(f)
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def worktree_dir(cfg):
+    base = cfg.get("worktreeDir") or ""
+    if not base:
+        for d in cfg.get("drives") or []:
+            if d.get("role") == "warm" and d.get("alwaysAttached") is True and d.get("lastMount"):
+                base = d["lastMount"] + "/worktrees"
+                break
+    return base
+
+
+def config(with_roots=True):
+    cfg = load(DISK)
+    out = {"worktreeDir": worktree_dir(cfg), "worktreeKeep": cfg.get("worktreeKeep", ["slot-*", "pool-*"])}
+    if with_roots:
+        r = subprocess.run([os.path.join(HERE, "dev"), "--roots"], capture_output=True, text=True)
+        out["roots"] = [x for x in r.stdout.splitlines() if x]
+    return out
+
+
+def main(argv):
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+    elif "--dir" in argv:
+        print(worktree_dir(load(DISK)))
+    elif "--keep" in argv:
+        print(json.dumps(config(with_roots=False)["worktreeKeep"]))
+    elif "--write" in argv:
+        want = config()
+        if load(OUT) != want:
+            os.makedirs(os.path.dirname(OUT), exist_ok=True)
+            tmp = OUT + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(want, indent=2) + "\n")
+            os.replace(tmp, OUT)
+            print(f"wrote {OUT}")
+    else:
+        print(json.dumps(config(), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

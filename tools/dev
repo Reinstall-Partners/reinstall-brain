@@ -1,0 +1,81 @@
+#!/usr/bin/env -S python3 -I
+"""dev — this machine's dev folder: the one folder you keep your project repos in.
+
+  dev            print the dev folder (absolute path)
+  dev --roots    every folder that holds projects, one per line: the dev folder first, then the
+                 extra roots /disk knows (projectRoots in disk.json, e.g. a folder on an external
+                 drive), then this project's clearCache.projectRoots setting (`reinstall-brain settings`).
+                 Deduplicated.
+
+The dev folder is a machine setting owned by reinstall-brain: `reinstall-hub dev` prints it,
+`reinstall-hub dev <folder>` (or `setup.mjs --dev <folder>`) saves it, REINSTALL_DEV overrides it.
+Default ~/dev. Skills and tools read it here, never by assuming ~/dev.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+DISK_CONFIG = os.environ.get("REINSTALL_BRAIN_DISK_CONFIG") or os.path.join(HOME, ".config", "reinstall-brain", "disk.json")
+
+
+def load(path):
+    try:
+        with open(path) as f:
+            return json.load(f) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def expand(p):
+    return os.path.normpath(os.path.expanduser(str(p)))
+
+
+def dev_folder():
+    if os.environ.get("REINSTALL_DEV"):
+        return expand(os.environ["REINSTALL_DEV"])
+    hub = shutil.which("reinstall-hub") or os.path.join(HOME, ".reinstall-brain", "shim", "reinstall-hub")
+    try:
+        out = subprocess.run([hub, "dev", "--json"], capture_output=True, text=True, timeout=20).stdout
+        return expand(json.loads(out)["path"])
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return expand("~/dev")
+
+
+def project_roots_setting():
+    """This project's clearCache.projectRoots, from the brain's settings; nothing outside a brain."""
+    brain = shutil.which("reinstall-brain") or os.path.join(HOME, ".reinstall-brain", "shim", "reinstall-brain")
+    try:
+        out = subprocess.run([brain, "settings", "clearCache.projectRoots", "--json"], capture_output=True, text=True, timeout=20).stdout
+        v = json.loads(out) if out.strip() else []
+        return v if isinstance(v, list) else []
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+
+def roots():
+    extra = list(load(DISK_CONFIG).get("projectRoots") or [])
+    extra += list(project_roots_setting())
+    seen, out = set(), []
+    for r in [dev_folder(), *map(expand, extra)]:
+        real = os.path.realpath(r)
+        if real not in seen:
+            seen.add(real)
+            out.append(r)
+    return out
+
+
+def main(argv):
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+    elif "--roots" in argv:
+        print("\n".join(roots()))
+    else:
+        print(dev_folder())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

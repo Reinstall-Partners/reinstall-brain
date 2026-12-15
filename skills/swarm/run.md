@@ -32,7 +32,7 @@ The orchestrator session. It dispatches, reviews, merges, and reports. It writes
    If commits landed since setup, do a fast delta check. If they invalidate unit briefs, stop and tell the user to re-run setup; don't guess.
 3. Select the lead’s integration checkout and record its actual path. For a standalone local integration branch, create the integration branch in its own worktree, from the merge target's tip, never from the primary checkout's HEAD: `git worktree add -b swarm/<plan_id> "$(~/.reinstall-brain/tools/wt-path swarm-<plan_id>)" <merge-target>` (the path is `.claude/worktrees/swarm-<plan_id>` unless `/disk` moved worktrees; record the absolute path in SWARM.md). Never check it out in the primary checkout. Record `base_commit`, `integration_branch`, `started_at` and `orchestrator` (this session's name, from `ListAgents`), and note the worktree path in SWARM.md's run config. Set status `running`.
 4. Announce the dispatch order in one short message (this is what `/rc` monitoring sees first).
-5. **Hand the owner a progress display with live time estimates** (`/pbar`), unprompted, as the last
+5. **Hand the owner a progress display with live time estimates** (`rb meter plan:<ref>`), unprompted, as the last
    thing in that message. It shows units merged out of the total, what is in flight, anything parked,
    and open PRs. It also carries the estimate block from `eta.py` in this skill's folder:
 
@@ -49,7 +49,7 @@ The orchestrator session. It dispatches, reviews, merges, and reports. It writes
    the observed median as units finish, with this run's own samples weighted double. So **the estimate
    gets more accurate as the run goes**, and it says how many samples it rests on. Parked units, and
    everything waiting on them, get no estimate: the display names what they wait on. The script is
-   read-only: it reads the swarm state through `reinstall-brain kitdb`, from the primary checkout or any worktree. Re-print the display's command whenever you give a status update (`/pbar` §4b).
+   read-only: it reads the swarm state through `reinstall-brain kitdb`, from the primary checkout or any worktree. Re-print the display's command whenever you give a status update, so the owner can reopen it.
 
 ### Step R2 — Dispatch loop
 

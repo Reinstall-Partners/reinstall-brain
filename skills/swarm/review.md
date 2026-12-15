@@ -79,7 +79,7 @@ a checkout, and use the answer for the whole session.
 ### V6 — Hand over the browser
 
 - **Launch the shared browser** (`/look`) on the first group's first URL, and a status display
-  (`/pbar`). For each served app, the display shows whether it is up, which checkout serves it, and
+  (a job in the meter, `reinstall-brain job start`). For each served app, the display shows whether it is up, which checkout serves it, and
   whether its page answers.
 - **Give the owner:**
   - the click-through order by group, each with its plan line range;

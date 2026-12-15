@@ -17,6 +17,7 @@ import { environmentContext } from './environment.mjs';
 import fs from 'node:fs';
 import { ensureMemory, codexMemoryContext } from './memory.mjs';
 import path from 'node:path';
+import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -117,7 +118,7 @@ guard('wiring', () => {
     const link = path.join(root, dir, 'skills', 'brain');
     return fs.existsSync(link) && fs.realpathSync(link) !== fs.realpathSync(path.join(PKG, 'skills', 'brain'));
   })) return;
-  const want = ['brain', 'ci', 'cross-model', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'sub-switcher', ...(isHub ? ['hub'] : [])];
+  const want = ['brain', 'ci', 'cross-model', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'sub-switcher', 'look', 'disk', 'commit', 'brainstorm', ...(isHub ? ['hub'] : [])];
   const agents = (() => { try { return fs.readdirSync(path.join(PKG, 'agents')).filter((n) => n.endsWith('.md')); } catch { return []; } })();
   // The plan-usage reminder and progress hooks, in a folder whose own settings.json carries our session hook (a
   // folder wired before they existed); a session hook wired some other way is left as it is.
@@ -166,6 +167,13 @@ guard('wiring', () => {
   };
   if (fixed.missing.length || fixed.lost.length || fixed.hooks.length) notice(`🔌 reinstall-brain linked ${names(fixed)} into this ${isHub ? 'hub' : 'repo'} (new since it was last wired).`);
   if (after.missing.length || after.lost.length || after.hooks.length) notice(`🔌 This ${isHub ? 'hub' : 'repo'} is missing ${names(after)}${failed ? ` and linking failed (${failed})` : ''}. Fix it with \`reinstall-brain wire\` (offer to run it).`);
+});
+
+// Worktree placement (machine-wide): /disk's choice, handed to tools/wt-path and tools/worktree-sweep. Only on a
+// machine where /disk setup has written its config: elsewhere there is nothing to hand over.
+const DISK_CONFIG = process.env.REINSTALL_BRAIN_DISK_CONFIG || path.join(os.homedir(), '.config', 'reinstall-brain', 'disk.json');
+if (!TEXT && fs.existsSync(DISK_CONFIG)) guard('worktree config', () => {
+  execFileSync(path.join(PKG, 'tools', 'worktree-config'), ['--write'], { stdio: 'ignore', timeout: 20000 });
 });
 
 // Use the same project and policy for both agents, even without a companion installer.

@@ -12,7 +12,7 @@ import { parse } from 'yaml';
 import type { Brain } from './brain.js';
 
 /** The top-level keys the brain's skills read. Anything else in the legacy file belongs to its own tool. */
-export const SETTING_KEYS = ['plan', 'swarm', 'prune', 'issues', 'rules'] as const;
+export const SETTING_KEYS = ['plan', 'swarm', 'prune', 'issues', 'rules', 'clearCache', 'commit', 'subtrees'] as const;
 
 /** The older per-project settings file these keys were read from, relative to the repository root. */
 export const LEGACY_SETTINGS = '.claude/kit.json';

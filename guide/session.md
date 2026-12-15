@@ -31,6 +31,13 @@ All project knowledge lives in `brain/`: one markdown file per record, committed
   with available workers in T3 or standalone sessions. Their project settings: `reinstall-brain settings`.
 - **`/epic`** puts work piled up across many plans into one order (`brain/epics/`), written as pins in
   `brain/priorities.md`; `reinstall-brain list --type epic` lists them.
+- **Long jobs.** Right after starting anything you expect to run 5 minutes or more (a background
+  command, a script looping over an API, a batch), in the same turn and unasked, register it:
+  `reinstall-brain job start "<name>" [--for plan:<ref> <item>] --count <measure> [--total N]
+  [--alive '<[p]attern>']`. The measure is a quantity that grows (`lines:<file>`, `bytes:<file>`,
+  `files:<dir>`, `log:<file>:<regex>`, or `--count-cmd "<command>"`); never invent a total. Check
+  the first sample with `reinstall-brain meter --once`, then tell the user in one line that it is
+  in `rb meter`. Status questions are answered from `reinstall-brain job list` and the meter.
 - **Long documents** (plans, research, specs) live in their own files; a record points at one with
   `--set docs=<path relative to brain/>`.
 

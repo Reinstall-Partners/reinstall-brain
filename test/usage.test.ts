@@ -277,7 +277,7 @@ describe('plan usage: what the agent hears', () => {
     expect(run(['--text'], { REINSTALL_BRAIN_USAGE_DIR: path.join(base, 'nothing') })).not.toMatch(/Plan usage/);
     const json = JSON.parse(run([]));
     expect(json.hookSpecificOutput.additionalContext).toMatch(/Plan usage \(account default\)/);
-  });
+  }, 20000); // four session-hook runs: slow when the whole suite runs at once
 });
 
 describe('shared worker subscription inventory', () => {
