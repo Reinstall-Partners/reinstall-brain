@@ -27,6 +27,7 @@ import {
   unlinkSync, writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HUB_TEMPLATES, TEMPLATES } from './templates.gen.js';
@@ -385,7 +386,16 @@ export function wire(root: string, role: Role, opts: { dryRun?: boolean } = {}):
     out.push({ kind, what: rel, note: kind === 'occupied' ? 'a real file is there; remove it to let the shared agent in' : undefined });
     if (kind !== 'occupied') links.push(rel);
   }
-  if (links.length) out.push(gitignoreBlock(root, links, dryRun));
+  out.push(gitignoreBlock(root, [...links, '.claude/settings.local.json'], dryRun));
+  const memoryModule = path.join(packageRoot(), 'hooks/memory.mjs');
+  if (existsSync(memoryModule)) {
+    const { ensureMemory } = createRequire(import.meta.url)(memoryModule);
+    const memory = ensureMemory(root, { dryRun, install: true });
+    if (memory.status !== 'ok') out.push({
+      kind: memory.status === 'brain' ? 'write' : 'skip',
+      what: 'brain/memory', note: memory.lines.join(' ') || memory.status,
+    });
+  }
 
   // Session hook, and the plan-usage reminder before a subagent spawn.
   out.push(...settingsHooks(root, src, dryRun));

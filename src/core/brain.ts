@@ -142,6 +142,11 @@ export function openBrain(root: string): Brain {
   for (const [name, folder] of Object.entries(CORE_TYPES)) typeDirs.set(name, path.join(dir, 'records', folder));
   for (const [name, folder] of Object.entries(BUILTIN_PATH_TYPES)) typeDirs.set(name, path.join(dir, folder));
   const looseTypes = new Set<string>();
+  // Older projects may explicitly register memory, including a different schema.
+  if (!config.types.some(t => t.name === 'memory') && existsSync(path.join(dir, 'memory'))) {
+    typeDirs.set('memory', path.join(dir, 'memory'));
+    looseTypes.add('memory');
+  }
   for (const t of config.types) {
     typeDirs.set(t.name, t.path ? path.join(dir, t.path) : path.join(dir, 'records', t.folder));
     if (t.schema === 'loose') looseTypes.add(t.name);

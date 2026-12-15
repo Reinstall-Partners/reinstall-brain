@@ -14,6 +14,7 @@
 //
 // Node standard library only. It never fails the session: any error becomes a one-line notice.
 import fs from 'node:fs';
+import { ensureMemory, codexMemoryContext } from './memory.mjs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -158,6 +159,15 @@ guard('wiring', () => {
   };
   if (fixed.missing.length || fixed.lost.length || fixed.hooks.length) notice(`🔌 reinstall-brain linked ${names(fixed)} into this ${isHub ? 'hub' : 'repo'} (new since it was last wired).`);
   if (after.missing.length || after.lost.length || after.hooks.length) notice(`🔌 This ${isHub ? 'hub' : 'repo'} is missing ${names(after)}${failed ? ` and linking failed (${failed})` : ''}. Fix it with \`reinstall-brain wire\` (offer to run it).`);
+});
+
+// Use the same project and policy for both agents, even without a companion installer.
+guard('project memory', () => {
+  const result = ensureMemory(root, { dryRun: TEXT });
+  if (result.status === 'blocked') notice(result.lines.join(' '));
+  if (!['brain', 'ok'].includes(result.status)) return;
+  if (AGENT === 'codex') sections.push(codexMemoryContext(root));
+  if (AGENT === 'claude') sections.push('Keep project memory in brain/memory/. Commit your own memory changes and MEMORY.md index entries together before finishing.');
 });
 
 // ---- plan usage: one line (hooks/usage.mjs); nothing when there is no figure ----
