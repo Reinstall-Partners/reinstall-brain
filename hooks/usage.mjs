@@ -29,6 +29,9 @@
 // into each session's rollout (`rate_limits`: primary is the 5-hour window, secondary the weekly one). So a
 // ChatGPT account's figure is as fresh as its last run, and carries that age.
 //
+// Antigravity (Gemini) exposes quota via `agy usage --json` (5-hour and weekly remaining fractions per model
+// group). Cached for a minute at <config>/usage/antigravity.json; fails silent when `agy` is absent or signed out.
+//
 // The threshold: $REINSTALL_BRAIN_USAGE_THRESHOLD, else "threshold" in <config>/usage.json, else 90 (percent).
 // $REINSTALL_BRAIN_USAGE_OFFLINE=1 reads the cache only: no sign-in, no network (the tests set it).
 //
@@ -339,6 +342,88 @@ export function codexFigures(account, opts = {}) {
   return null;
 }
 
+// ---- Antigravity (Gemini) via `agy usage --json` ----
+
+function agyWindow(bucket) {
+  if (!bucket || typeof bucket !== 'object') return null;
+  const rem = bucket.remaining_fraction;
+  if (typeof rem !== 'number' || !Number.isFinite(rem)) return null;
+  const used = pct((1 - rem) * 100);
+  return used === null ? null : { used, resets_at: iso(bucket.reset_time) };
+}
+
+function agyGroupPlan(name) {
+  if (/^gemini\b/i.test(name)) return 'Gemini';
+  if (/claude.*gpt|gpt.*claude/i.test(name)) return 'Claude/GPT';
+  return name;
+}
+
+/** Parse `agy usage --json` stdout into `{ groups, five_hour, weekly }` or null. */
+export function parseAntigravity(body) {
+  if (!body || typeof body !== 'object') return null;
+  const rawGroups = body.command?.data?.groups;
+  if (!Array.isArray(rawGroups) || !rawGroups.length) return null;
+  const groups = [];
+  for (const g of rawGroups) {
+    if (!g || typeof g.name !== 'string' || !Array.isArray(g.buckets)) continue;
+    const five_hour = agyWindow(g.buckets.find((b) => b?.window === '5h'));
+    const weekly = agyWindow(g.buckets.find((b) => b?.window === 'weekly'));
+    if (!five_hour && !weekly) continue;
+    groups.push({ name: g.name, plan: agyGroupPlan(g.name), five_hour, weekly });
+  }
+  if (!groups.length) return null;
+  const primary = groups.find((g) => g.plan === 'Gemini') || groups[0];
+  return { groups, five_hour: primary.five_hour, weekly: primary.weekly };
+}
+
+function agyCacheFile(env = process.env) {
+  return path.join(cacheDir(env), 'antigravity.json');
+}
+
+function writeAgyCache(data, env) {
+  try {
+    const p = agyCacheFile(env);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const tmp = `${p}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ account: 'antigravity', ...data }) + '\n', { mode: 0o600 });
+    fs.renameSync(tmp, p);
+  } catch {}
+}
+
+/**
+ * Antigravity (Gemini) quota figures from `agy usage --json`:
+ * `{ account: 'antigravity', at, groups, five_hour, weekly }` or null.
+ */
+export async function antigravityFigures(opts = {}) {
+  const env = opts.env || process.env;
+  const now = opts.now ?? Date.now();
+  const cached = (() => {
+    const c = readJson(agyCacheFile(env));
+    return c && typeof c.at === 'number' ? c : null;
+  })();
+  if (cached && !opts.fresh && now - cached.at < FRESH_MS && now >= cached.at) return cached.none ? null : cached;
+  const stale = () => (cached && !cached.none && now - cached.at < (opts.staleMs ?? 0) ? cached : null);
+  if (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1') return stale();
+  const budget = opts.budgetMs ?? 5000;
+  const exec = opts.deps?.exec || run;
+  const bin = env.AGY_BIN || 'agy';
+  const out = await exec(bin, ['usage', '--json'], budget);
+  if (!out) {
+    return stale();
+  }
+  let parsed = null;
+  try {
+    parsed = parseAntigravity(JSON.parse(out));
+  } catch {}
+  if (parsed) {
+    const data = { at: now, ...parsed };
+    writeAgyCache(data, env);
+    return { account: 'antigravity', ...data };
+  }
+  writeAgyCache({ at: now, none: true }, env);
+  return null;
+}
+
 // Only display fields cross into the meter. Never pass through identity or credentials.
 export async function meterSubscriptions(opts = {}) {
   const env = opts.env || process.env;
@@ -349,23 +434,38 @@ export async function meterSubscriptions(opts = {}) {
   if (env.CODEX_HOME && !accounts.some(a => a.brand === 'chatgpt' && same(a.dir, env.CODEX_HOME))) {
     accounts.push({ brand: 'chatgpt', name: 'default', dir: env.CODEX_HOME });
   }
-  const rows = await Promise.allSettled(accounts.map(async a => {
-    const codex = a.brand === 'chatgpt';
-    const tokens = codex && readJson(path.join(a.dir, 'auth.json'))?.tokens;
-    const offline = env.REINSTALL_BRAIN_USAGE_OFFLINE === '1';
-    const status = offline || tokens ? null : await subs.signedIn(a, env, { timeoutMs: 2000, subscriptionOnly: true });
-    if (codex && !tokens && !status?.signedIn) return null;
-    const f = await accountFigures(a, { staleMs: 300000, budgetMs: 2000, ...opts });
-    if (!f && !status?.signedIn && !tokens) return null;
-    return {
-      provider: codex ? 'Codex' : 'Claude',
-      nickname: a.label || (a.name === 'default' ? '' : a.name),
-      plan: f?.plan || status?.plan || (tokens && subs.jwtIdentity(tokens.id_token).plan) || '',
-      five: f?.five_hour?.used ?? null,
-      week: f?.weekly?.used ?? null,
-    };
-  }));
-  return rows.flatMap(r => r.status === 'fulfilled' && r.value ? [r.value] : []);
+  const [subRows, agy] = await Promise.all([
+    Promise.allSettled(accounts.map(async a => {
+      const codex = a.brand === 'chatgpt';
+      const tokens = codex && readJson(path.join(a.dir, 'auth.json'))?.tokens;
+      const offline = env.REINSTALL_BRAIN_USAGE_OFFLINE === '1';
+      const status = offline || tokens ? null : await subs.signedIn(a, env, { timeoutMs: 2000, subscriptionOnly: true });
+      if (codex && !tokens && !status?.signedIn) return null;
+      const f = await accountFigures(a, { staleMs: 300000, budgetMs: 2000, ...opts });
+      if (!f && !status?.signedIn && !tokens) return null;
+      return {
+        provider: codex ? 'Codex' : 'Claude',
+        nickname: a.label || (a.name === 'default' ? '' : a.name),
+        plan: f?.plan || status?.plan || (tokens && subs.jwtIdentity(tokens.id_token).plan) || '',
+        five: f?.five_hour?.used ?? null,
+        week: f?.weekly?.used ?? null,
+      };
+    })),
+    antigravityFigures({ staleMs: 300000, budgetMs: 4000, ...opts }).catch(() => null),
+  ]);
+  const out = subRows.flatMap(r => r.status === 'fulfilled' && r.value ? [r.value] : []);
+  if (agy?.groups?.length) {
+    for (const g of agy.groups) {
+      out.push({
+        provider: 'Antigravity',
+        nickname: '',
+        plan: g.plan || g.name,
+        five: g.five_hour?.used ?? null,
+        week: g.weekly?.used ?? null,
+      });
+    }
+  }
+  return out;
 }
 
 /** Figures for a sub-switcher account of either brand ({ brand, name, dir }). */
@@ -508,6 +608,12 @@ if (isMain) {
         const mark = subs.activeName(a.brand) === a.name ? '* ' : '  ';
         const who = a.brand === 'claude' ? a.name : `chatgpt ${a.name}`;
         if (f) process.stdout.write(`${mark}${who}: ${figureWords(f)}${f.age ? ` (as of ${f.age})` : ''}${over(f, threshold) ? ` (past ${threshold}%)` : ''}\n`);
+      }
+      const agy = await antigravityFigures({ fresh: args.includes('--fresh'), budgetMs: 5000 });
+      if (agy?.groups?.length) {
+        for (const g of agy.groups) {
+          process.stdout.write(`  antigravity ${g.plan}: ${figureWords(g)}${over(g, threshold) ? ` (past ${threshold}%)` : ''}\n`);
+        }
       }
     } else {
       const { figures: f, threshold, room } = await look({ fresh: args.includes('--fresh'), budgetMs: 5000 });

@@ -48,12 +48,13 @@ const AGENT = (() => {
   const i = argv.indexOf('--agent');
   return i >= 0 && argv[i + 1] ? argv[i + 1] : 'claude';
 })();
+const IS_ANTIGRAVITY = AGENT === 'antigravity' || AGENT === 'gemini';
 
 let input = {};
 try {
   if (!TEXT && !process.stdin.isTTY) input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
 } catch {}
-const cwd = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
+const cwd = process.env.CLAUDE_PROJECT_DIR || input.cwd || (Array.isArray(input.workspacePaths) && input.workspacePaths[0]) || process.cwd();
 
 if (!TEXT) {
   try {
@@ -166,16 +167,20 @@ guard('project memory', () => {
   const result = ensureMemory(root, { dryRun: TEXT });
   if (result.status === 'blocked') notice(result.lines.join(' '));
   if (!['brain', 'ok'].includes(result.status)) return;
-  if (AGENT === 'codex') sections.push(codexMemoryContext(root));
+  if (AGENT === 'codex' || IS_ANTIGRAVITY) sections.push(codexMemoryContext(root));
   if (AGENT === 'claude') sections.push('Keep project memory in brain/memory/. Commit your own memory changes and MEMORY.md index entries together before finishing.');
 });
 
 // ---- plan usage: one line (hooks/usage.mjs); nothing when there is no figure ----
 // A minute-old cache answers at once; else a live read gets a second, then a figure up to half an hour old
-// does and a background refresh fills the cache for the next read. Claude accounts only: not for Codex.
-const usageLine = AGENT !== 'claude' ? '' : await (async () => {
+// does and a background refresh fills the cache for the next read. Claude and Antigravity/Gemini accounts.
+const usageLine = AGENT !== 'claude' && !IS_ANTIGRAVITY ? '' : await (async () => {
   try {
     const u = await import(new URL('./usage.mjs', import.meta.url));
+    if (IS_ANTIGRAVITY) {
+      const figures = await u.antigravityFigures({ budgetMs: 1500, staleMs: 30 * 60_000 });
+      return u.sessionLine(figures, u.settings().threshold, null);
+    }
     const { figures, threshold, room } = await u.look({ budgetMs: 1000, staleMs: 30 * 60_000, background: true });
     return u.sessionLine(figures, threshold, room);
   } catch {
@@ -302,5 +307,6 @@ emit([notices.join('\n\n'), usageLine, ...sections].filter(Boolean).join('\n\n')
 
 function emit(ctx) {
   if (TEXT) process.stdout.write(ctx ? `${ctx}\n` : '');
+  else if (IS_ANTIGRAVITY) process.stdout.write(JSON.stringify(ctx ? { injectSteps: [{ systemMessage: { systemMessage: ctx } }] } : {}) + '\n');
   else process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: ctx } }) + '\n');
 }

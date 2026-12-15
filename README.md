@@ -218,18 +218,18 @@ Everything outside `brain/` is in clearly marked blocks, and lines it did not wr
 `sync` wires it again; `unwire` says when one still connects it.
 
 `setup.mjs` itself adds three things outside any repo: the `~/.reinstall-brain` pointer to the clone,
-the two commands on the PATH (`npm link`), and, when Codex is installed, a session hook in
-`~/.codex/hooks.json`.
+the two commands on the PATH (`npm link`), and session hooks for Codex (`~/.codex/hooks.json`) and
+Antigravity/Gemini (`~/.gemini/config/hooks.json`) when installed.
 
 ## Agents
 
-| | Claude Code | Codex | Cursor, Copilot, Gemini and others |
-|---|---|---|---|
-| Reads the guide block | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` |
-| `/brain`, `/next`, `/epic`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$next`, `$plan`…; `/orchestrate` and `/swarm` use a sequential fallback without native dispatch) | `.agents/skills/` |
-| Brain loaded at session start | hook in `.claude/settings.json` | hook in `~/.codex/hooks.json`, added by `setup.mjs` (trust it once: `/hooks`) | `reinstall-brain context`, which the guide block tells the agent to run |
+| | Claude Code | Codex | Antigravity / Gemini | Cursor, Copilot and others |
+|---|---|---|---|---|
+| Reads the guide block | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
+| `/brain`, `/next`, `/epic`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$next`, `$plan`…; `/orchestrate` and `/swarm` use a sequential fallback without native dispatch) | `.agents/skills/` | `.agents/skills/` |
+| Brain loaded at session start | hook in `.claude/settings.json` | hook in `~/.codex/hooks.json`, added by `setup.mjs` (trust it once: `/hooks`) | hook in `~/.gemini/config/hooks.json`, added by `setup.mjs` (also loads Antigravity plan usage) | `reinstall-brain context`, which the guide block tells the agent to run |
 
-Codex is tested; the others read the same files by their docs. Whatever the agent, the brain is plain
+Codex and Antigravity are tested; the others read the same files by their docs. Whatever the agent, the brain is plain
 files and `brain/README.md` says how to work it by hand. Two agents from different vendors can work the
 same repo and read each other's records.
 
@@ -369,10 +369,11 @@ over machine, hub, brain, then one epic or plan (up and down move, Enter or righ
 `d` shows detail, `q` quits); piped, it prints the overview, one line per open epic and plan. In a hub the
 overview covers every project, in the owner's order.
 
-**Subs.** Each text view shows the percentage used for each connected Claude or Codex subscription.
-The label includes the provider's plan and your sub-switcher label or named profile. Live views refresh
-every minute. Claude reads its usage service. Codex reads the latest local session, so usage from another
-machine may take a session here to appear. Missing readings show as unavailable. JSON stays unchanged.
+**Subs.** Each text view shows the percentage used for each connected Claude, Codex or Antigravity/Gemini
+subscription. The label includes the provider's plan and your sub-switcher label or named profile. Live
+views refresh every minute. Claude reads its usage service. Codex reads the latest local session, so usage
+from another machine may take a session here to appear. Antigravity reads `agy usage --json` (Gemini and
+Claude/GPT quota groups). Missing readings show as unavailable. JSON stays unchanged.
 
 **Jobs.** A long background job (an import, a render, a batch) can show in `meter` too:
 `reinstall-brain job start "import rows" --for plan:012 3 --count lines:out/rows.csv --total 50000 --alive '[i]mport.py'`.
@@ -578,11 +579,11 @@ Developed and maintained by Tyler Berggren, [Reinstall Partners](https://reinsta
 
 MIT
 
-### Shared memory for Claude Code and Codex
+### Shared memory for Claude Code, Codex and Antigravity
 
 `reinstall-brain init` and `wire` set up `brain/memory/`. The session hook repairs the local setup.
-Claude Code uses its local `autoMemoryDirectory` setting. Codex receives the same `MEMORY.md` index
-and instructions to maintain Claude-format notes and commit its own changes with the index.
+Claude Code uses its local `autoMemoryDirectory` setting. Codex and Antigravity receive the same `MEMORY.md` index
+and instructions to maintain Claude-format notes and commit their own changes with the index.
 `reinstall-brain search` indexes these notes without requiring Brain record fields.
 
 Set `memory: {inRepo: false}` in `brain/brain.yaml` to disable setup. Existing notes and links stay

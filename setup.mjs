@@ -181,6 +181,40 @@ if (!args.includes('--no-codex') && fs.existsSync(CODEX)) {
   }
 }
 
+// 7. Antigravity / Gemini: the session hook in ~/.gemini/config/hooks.json (a JSON merge: other hooks are kept).
+const GEMINI = path.join(os.homedir(), '.gemini');
+if (!args.includes('--no-antigravity') && !args.includes('--no-gemini') && fs.existsSync(GEMINI)) {
+  const dir = path.join(GEMINI, 'config');
+  const file = path.join(dir, 'hooks.json');
+  let cfg = {};
+  try {
+    cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    if (fs.existsSync(file)) {
+      say('[skip] ~/.gemini/config/hooks.json is not valid JSON; add the reinstall-brain hook by hand (see README, Agents)');
+      cfg = null;
+    }
+  }
+  if (cfg) {
+    const command = 'node ~/.reinstall-brain/hooks/session-start.mjs --agent antigravity';
+    const entry = cfg['reinstall-brain'];
+    const handlers = Array.isArray(entry?.SessionStart) ? entry.SessionStart : [];
+    const ours = handlers.find((h) => typeof h?.command === 'string' && /reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/.test(h.command));
+    if (ours && ours.command === command) {
+      say('[ok] Antigravity loads the brain at session start (~/.gemini/config/hooks.json)');
+    } else {
+      if (ours) Object.assign(ours, { type: 'command', command, timeout: 20 });
+      else handlers.push({ type: 'command', command, timeout: 20 });
+      cfg['reinstall-brain'] = { ...(entry && typeof entry === 'object' ? entry : {}), SessionStart: handlers };
+      if (!dryRun) {
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(file, `${JSON.stringify(cfg, null, 2)}\n`);
+      }
+      say("[antigravity] added the brain's session hook to ~/.gemini/config/hooks.json.");
+    }
+  }
+}
+
 // 5. A hub.
 if (hubAt) {
   say(`\n[hub] ${hubAt}`);

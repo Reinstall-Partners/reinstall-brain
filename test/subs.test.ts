@@ -42,6 +42,7 @@ beforeEach(() => {
   env = {
     HOME: home, PATH: process.env.PATH!, REINSTALL_BRAIN_CONFIG_DIR: path.join(base, 'config'), VSCODE_USER_DIR: path.join(base, 'vscode'),
     SUB_SWITCHER_CHROME_DIR: path.join(base, 'chrome'), CLAUDE_BIN: path.join(bin, 'claude'), CODEX_BIN: path.join(bin, 'codex'),
+    AGY_BIN: path.join(bin, 'agy-missing'),
     REINSTALL_BRAIN_USAGE_OFFLINE: '1',
   };
 });
@@ -366,5 +367,91 @@ describe('meter subscriptions', () => {
     expect(lines[2]).toMatch(/Codex Pro Lite Work +week .*42%/);
     expect(lines[3]).toMatch(/Claude Max +5h .*0% +week .*100%/);
     expect(renderSubs([])).toEqual([]);
+  });
+});
+
+describe('antigravity / gemini', () => {
+  const sampleAgyJson = JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.875, reset_time: '2026-12-16T19:34:47Z' },
+              { id: 'gemini-5h', window: '5h', remaining_fraction: 0.97, reset_time: '2026-12-15T15:45:34Z' },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.6 },
+              { id: '3p-5h', window: '5h', remaining_fraction: 0.9 },
+            ],
+          },
+        ],
+      },
+    },
+  });
+
+  it('parses agy usage --json into used percentages per group', () => {
+    const parsed = usage.parseAntigravity(JSON.parse(sampleAgyJson));
+    expect(parsed).toEqual({
+      groups: [
+        {
+          name: 'Gemini Models',
+          plan: 'Gemini',
+          five_hour: { used: 3, resets_at: '2026-12-15T15:45:34.000Z' },
+          weekly: { used: 13, resets_at: '2026-12-16T19:34:47.000Z' },
+        },
+        {
+          name: 'Claude and GPT models',
+          plan: 'Claude/GPT',
+          five_hour: { used: 10, resets_at: null },
+          weekly: { used: 40, resets_at: null },
+        },
+      ],
+      five_hour: { used: 3, resets_at: '2026-12-15T15:45:34.000Z' },
+      weekly: { used: 13, resets_at: '2026-12-16T19:34:47.000Z' },
+    });
+    expect(usage.parseAntigravity({})).toBeNull();
+  });
+
+  it('reads Antigravity usage from agy, caches it, and includes it in meterSubscriptions', async () => {
+    const agyBin = path.join(base, 'bin', 'agy');
+    writeFileSync(agyBin, `#!/bin/sh\necho '${sampleAgyJson}'\n`);
+    chmodSync(agyBin, 0o755);
+    const liveEnv = { ...env, AGY_BIN: agyBin, REINSTALL_BRAIN_USAGE_OFFLINE: '0' };
+    const f = await usage.antigravityFigures({ env: liveEnv });
+    expect(f).toMatchObject({ account: 'antigravity', five_hour: { used: 3 }, weekly: { used: 13 } });
+
+    // Cached read works even in offline mode.
+    const cached = await usage.antigravityFigures({ env: { ...env, AGY_BIN: agyBin, REINSTALL_BRAIN_USAGE_OFFLINE: '1' } });
+    expect(cached).toMatchObject({ account: 'antigravity', five_hour: { used: 3 }, weekly: { used: 13 } });
+
+    const rows = await usage.meterSubscriptions({ env: liveEnv, deps: { platform: 'linux' } });
+    expect(rows).toContainEqual({ provider: 'Antigravity', nickname: '', plan: 'Gemini', five: 3, week: 13 });
+    expect(rows).toContainEqual({ provider: 'Antigravity', nickname: '', plan: 'Claude/GPT', five: 10, week: 40 });
+  });
+
+  it('session-start --agent antigravity emits injectSteps JSON using workspacePaths', () => {
+    const agyBin = path.join(base, 'bin', 'agy');
+    writeFileSync(agyBin, `#!/bin/sh\necho '${sampleAgyJson}'\n`);
+    chmodSync(agyBin, 0o755);
+    const repo = path.join(base, 'proj');
+    mkdirSync(path.join(repo, 'brain'), { recursive: true });
+    writeFileSync(path.join(repo, 'brain', 'brain.yaml'), 'format: 1\nname: proj\ntitle: Proj\n');
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'hooks/session-start.mjs'), '--agent', 'antigravity'], {
+      env: { ...env, AGY_BIN: agyBin, REINSTALL_BRAIN_USAGE_OFFLINE: '0' },
+      input: JSON.stringify({ workspacePaths: [repo] }),
+      encoding: 'utf8',
+    });
+    expect(r.status).toBe(0);
+    const out = JSON.parse(r.stdout);
+    const msg = out.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    expect(msg).toContain('Plan usage (account antigravity): 5-hour 3%');
+    expect(msg).toContain('weekly 13%');
   });
 });
