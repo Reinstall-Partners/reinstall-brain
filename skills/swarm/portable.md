@@ -1,0 +1,82 @@
+# Running workers in different hosts
+
+Use this protocol for orchestration and swarm, including reviewers, fixes, PR mode,
+recovery and cleanup. Host instructions take precedence. References elsewhere to Agent,
+ListAgents, TaskStop, a background timer, Claude aliases, worktree locations or transcript
+paths describe standalone Claude facilities only. Skip a facility when the host lacks it.
+
+## Choose the route
+
+1. Reconcile `reinstall-brain working --json`, the handoff, actual branches and review holds.
+   For plans, `reinstall-brain plan resume REF --json` gives dependency-ready phase numbers.
+   Remove units held by others, owner decisions and collisions before forming a wave.
+   Keep one lead responsible for dispatch, integration and project records.
+2. Discover the live catalog. Use the host's provider inventory in T3 and local authenticated
+   providers outside it. Claude, Codex and Antigravity/Gemini may each lead or work. A CLI on
+   PATH alone proves neither a model nor an account is usable. Do not infer T3 from installation.
+3. To consider prior execution outcomes use
+   `reinstall-brain ci stats --json | node <swarm>/route.mjs '<JSON>' --ci`.
+   Otherwise run `node <swarm>/route.mjs '<JSON>'` with host (t3 or standalone), lead, provider if
+   requested, catalog entries (provider, model, efforts, availability and account alias),
+   allowed adapters, native availability, background, isolated, userSettings, work class,
+   risk and any pins. Use the returned adapter, model, effort and review policy. Keep account
+   secrets out of prompts, logs and JSON. A blocked request remains blocked. Explain the exact
+   limitation and keep unrelated work moving. Never substitute another provider for a pin.
+4. Save a brief with assignment version, base revision, scope, dependencies, checks, restrictions
+   and expected proof. A worker owns only that assignment. Record the returned handle, actual
+   checkout, revision and served pair (unknown when unobservable). Include changed paths, proof
+   and remaining decisions in the portable handoff. Use local state for private handles.
+
+## Dispatch and stop
+
+- **T3.** Read orchestrator_capabilities once per thread before the first delegate, then follow
+  host refresh rules. Include instanceId and the exact effortOption key from the returned
+  catalog for every T3 model. Use native foreground helpers for eligible same-provider work. Use
+  delegate_task for background work, isolation, cross-provider work or requested settings.
+  Put provider/model and supported options in target. For independent writes request
+  isolation=worktree. The host creates the child checkout. Never create it in a shell or tell
+  the child to create or switch branches. Supply acceptance criteria and expected base. If
+  the base is unsuitable, withhold integration and replan from the correct committed parent.
+  Follow the returned next instruction without polling or watchdogs. Cancel with task_cancel
+  and retain the task ID. Reviews and rechecks are fresh delegates. Never use a CLI as a
+  fallback for a T3 rejection. Use host PR tools and let the lead handle watches.
+- **Standalone.** Use approved native facilities where available. For a CLI route use the
+  sibling cross-model skill's scripts/peer.mjs with its documented provider, effort, model,
+  prompt file, absolute working directory, fresh output directory and label. Prepare an isolated
+  worktree at the integration revision for a CLI builder. Verify the working directory and
+  revision before assigning edits. Use only supported controls, wait for the actual result,
+  and stop only an owned worker via its handle. A synchronous executor must explain that
+  steering waits until the current call returns. Never promise background execution on it.
+- **Inline.** Do the permitted work directly. Do not represent this as a live provider route
+  or independent review. If an independent check is required and unavailable, leave that
+  item pending and continue unrelated work.
+
+## Swarm leases and recovery
+
+From the owning Brain run `python3 <swarm>/swarm_db.py init` before the first write or upgrade.
+The lead alone manages local attempts. Store unit dependencies and resource tags as comma-separated
+keys. Assign an exclusive resource tag to each overlapping file territory at setup.
+
+1. `python3 <swarm>/attempt.py inspect RUN` shows units, current leases and unmet dependencies.
+   Use --stacked for a PR run only where shipped dependency branches are valid bases.
+   Select disjoint ready units. Before each dispatch use
+   `python3 <swarm>/attempt.py reserve RUN UNIT HOST LEAD BASE` with that same option.
+   Reservation atomically moves a pending unit to working. If refused, recompute the ready set.
+2. Keep the returned token private to the lead. Immediately save
+   `python3 <swarm>/attempt.py checkpoint TOKEN dispatched --worker HANDLE --checkout ABS_PATH`.
+   Omit unavailable fields and add them as soon as known. Repeat with step built, reviewed or
+   integrated and --evidence containing the revision and a proof reference. Before accepting any
+   result check its handle and assignment version against the active lease. Reject stale results.
+   If a dispatch failed, record why and move the unit to pending or parked only after confirming
+   it did not start. Leaving working/review closes the lease. Terminal run states close all leases.
+3. On interruption, inspect before dispatch. Match active handles to host evidence, compare
+   recorded paths with git worktree list --porcelain and verify commits against the integration
+   tip. A missing host handle or lost session alone does not prove a worker stopped. Preserve
+   unresolved ownership and worktrees. If contact is impossible, park dependent dispatches
+   and reconcile independent units. For an already integrated commit record its proof and mark
+   merged without merging again. Recover committed work through the remaining review path.
+   Preserve dirty work. Only a confirmed stopped worker without usable output can return to
+   pending. A pre-upgrade working row without a token requires this same reconciliation.
+4. Release only resources you own. The host owns its own worktrees and lifecycle. Do not
+   unlock or delete host-managed checkouts. On abort stop owned workers first, retain all
+   branches and evidence, close the run and record any workers whose stop is unconfirmed.

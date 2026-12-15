@@ -2,8 +2,8 @@
 
 Visual design work on a page, a product screen or a set of illustrations: reviewing what exists
 (layout, type, colour, spacing, motion, illustration), proposing what to change, and making the
-images. Claude is strongest at design judgement and front-end code; OpenAI's image model is the
-one that draws (Claude has none). Both can review.
+images. Claude, Codex and Antigravity/Gemini can review when the selected model can inspect the inputs.
+Verify image generation separately. Use the shared routing procedure for each role and keep identity metadata out of judging inputs.
 
 ## Inputs (capture them once, share them with every participant)
 

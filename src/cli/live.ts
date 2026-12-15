@@ -40,7 +40,8 @@ function claimTarget(scope: Brain, ref: string) {
 
 function location() {
   const host = process.env.CLAUDE_CODE_SESSION_ID || process.env.CLAUDE_SESSION_ID ? 'claude'
-    : process.env.CODEX_THREAD_ID || process.env.CODEX_SESSION_ID ? 'codex' : 'terminal';
+    : process.env.CODEX_THREAD_ID || process.env.CODEX_SESSION_ID ? 'codex'
+    : process.env.ANTIGRAVITY_SESSION_ID || process.env.GEMINI_SESSION_ID ? 'antigravity' : 'terminal';
   try {
     const [worktree, revision] = execFileSync('git', ['rev-parse', '--show-toplevel', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n');
     return { host, worktree, revision };
@@ -106,7 +107,8 @@ export function claimCommand(scope: Brain, pos: string[], opts: ClaimOptions, no
     if (found.node.kind === 'unit') phase = report.root.children.find((p) => p.children.includes(found.node))?.id;
   }
   const logs = [progressLog(t.brain.dir), own];
-  const base = { session, ref, file: t.file, kind: t.kind, root: t.brain.root, item, mark, phase, ...location() };
+  const base = { session, ref, thread: process.env.T3CODE_THREAD_ID || undefined,
+    worker: process.env.REINSTALL_BRAIN_WORKER_ID || undefined, file: t.file, kind: t.kind, root: t.brain.root, item, mark, phase, ...location() };
 
   // Serialize check and append against the file's owning brain, even for a hub dispatch.
   return withBrainLock(t.brain.dir, () => {

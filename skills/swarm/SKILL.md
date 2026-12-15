@@ -7,11 +7,10 @@ argument-hint: "[plan ref | scope NNN | status | abort | report | land [plan ref
 Check `reinstall-brain working --json` before assigning work and after interruption. Skip
 claimed items, reconcile stale sessions with the branch and resume from verified evidence.
 
-> **Host support.** Claude Code uses the background swarm runner. Codex or another host without
-> those tools reads **Model tiers** below, then uses the installed plan skill and CLI on the same
-> plan. Use available workers where supported or work sequentially. Keep the same evidence,
-> review and owner boundaries. If an independent review is needed and unavailable, leave the
-> affected item pending and continue unrelated work. No Claude-only hooks are required for this path.
+**Host support.** Read [portable.md](portable.md) before any run, review, resume or abort. It governs dispatch,
+isolation and recovery across Claude, Codex and Antigravity/Gemini. Standalone Claude examples
+below apply only when that adapter is selected. Keep the registered swarm and its evidence
+even when available capacity permits only one unit at a time.
 
 ## Swarm State
 !`reinstall-brain kitdb swarm "SELECT id, plan_id, status, substr(created_at,1,10) AS created FROM swarm_runs ORDER BY id DESC LIMIT 8" 2>/dev/null | grep . || echo "No swarm runs on this machine yet"`
@@ -52,7 +51,7 @@ The intended workflow: `/plan` generates the plan → `/swarm <ref>` (setup) →
 
 **The primary checkout belongs to the owner.** That is the repository root the owner's IDE has open. No swarm session or agent ever runs `git checkout`, `git switch`, `git reset`, `git stash` or a rebase there, and none writes the owner's branch. A run can take hours, and the owner keeps working in that checkout the whole time.
 
-- **Every swarm branch is checked out in its own worktree under `.claude/worktrees/`:**
+- **Use separate worktrees. For standalone Claude the default layout is:**
   - the integration branch `swarm/<plan_id>` at `.claude/worktrees/swarm-<plan_id>`;
   - each unit's branch in the worktree the Agent tool's `isolation: "worktree"` creates there;
   - a branch the review serves that has no worktree yet at `.claude/worktrees/review-<slug>`.
@@ -247,7 +246,7 @@ meta.swarm.merged=<n> --log "<agent> (for <owner>): landing done, <n> merged, <n
 
 The one home for which model and reasoning effort a subagent gets. `/swarm` uses it for every
 builder, fixer and reviewer it dispatches, and `/orchestrate` (or any session handing work to
-agents) uses the same ladder. The routing rules apply to both hosts. Recording and checks follow.
+agents) uses the same ladder. Use the portable protocol for all hosts and providers. Recording and checks follow.
 
 **Claude dispatch.** A tier is a (model, effort) pair. The Agent tool takes `model` and
 `effort` on each call. **This skill explicitly asks for a per-call `effort` on every dispatch**, and
@@ -331,7 +330,7 @@ fix cycle. Stop after two unsuccessful fixes, isolate the affected dependents an
 
 ### How a swarm dispatches a tier
 
-Every swarm agent goes out as the **`swarm-agent`** type (`.claude/agents/swarm-agent.md`) with
+Every standalone Claude native swarm agent goes out as the **`swarm-agent`** type (`.claude/agents/swarm-agent.md`) with
 the pair passed on the call: `subagent_type: "swarm-agent"`, `model: "<haiku|sonnet|opus>"`,
 `effort: "<low|medium|high>"`. The type holds what every swarm agent shares and the call cannot
 pass: the `disallowedTools` line, the Bash guard hook (`bash-guard.py`) and the protocol preamble.

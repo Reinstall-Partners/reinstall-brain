@@ -5,10 +5,11 @@ not the truth: **probe** a model before a real run.
 
 ## Reasoning levels
 
-Both CLIs take the same five: `low`, `medium`, `high`, `xhigh`, `max`.
+Use only levels supported by the selected model and host. The shared route accepts: `low`, `medium`, `high`, `xhigh`, `max`.
 
 | Provider | CLI | Model flag | Reasoning flag |
 |---|---|---|---|
+| Antigravity | `agy --input-format stream-json --output-format stream-json` | `--model <id>` | `--effort <level>` |
 | Anthropic | `claude -p` | `--model <id>` | `--effort <level>` |
 | OpenAI | `codex exec` | `-m <id>` | `-c model_reasoning_effort=<level>` |
 
@@ -34,7 +35,7 @@ prompt) uses the plan's image model (gpt-image-2 in late 2026). Claude has no im
 
 ## Probe
 
-Before a real run, run each participant once at `low` with a one-line prompt:
+In T3 inspect the host catalog. Never launch a CLI probe there. Standalone, list Gemini options with `agy models`. The peer uses the [headless stream protocol](https://antigravity.google/docs/cli/headless/) and checks the terminal result. Probe the selected effort when needed, using a fresh scratch directory per attempt:
 
 ```bash
 node scripts/peer.mjs --provider openai --model gpt-6.2-astra --effort low \

@@ -39,6 +39,18 @@ function repo(name: string): string {
 }
 
 describe('wiring', () => {
+  it('does not repair another installation during a context preview', () => {
+    const r = repo('preview');
+    initBrain(r, 'preview');
+    wire(r, 'brain');
+    const skills = path.join(r, '.agents', 'skills');
+    unlinkSync(path.join(skills, 'brain'));
+    symlinkSync(path.join(packageRoot(), 'skills', 'plan'), path.join(skills, 'brain'), 'junction');
+    unlinkSync(path.join(skills, 'ci'));
+    execFileSync(process.execPath, [path.join(packageRoot(), 'hooks', 'session-start.mjs'), '--text'],
+      { cwd: r, env: { ...process.env, CLAUDE_PROJECT_DIR: r } });
+    expect(existsSync(path.join(skills, 'ci'))).toBe(false);
+  });
   it('the session hook links a skill and an agent the folder lacks, and says so once', () => {
     const r = repo('widgets');
     initBrain(r, 'widgets');
@@ -72,7 +84,7 @@ describe('wiring', () => {
     expect(existsSync(path.join(r, '.claude', 'skills', 'next', 'SKILL.md'))).toBe(true);
     expect(existsSync(path.join(r, '.agents', 'skills', 'next', 'SKILL.md'))).toBe(true);
     expect(existsSync(path.join(r, '.claude', 'skills', 'hub'))).toBe(false);
-    for (const skill of ['epic', 'plan', 'orchestrate', 'swarm']) {
+    for (const skill of ['epic', 'plan', 'orchestrate', 'swarm', 'ci']) {
       expect(existsSync(path.join(r, '.claude', 'skills', skill, 'SKILL.md')), skill).toBe(true);
       expect(existsSync(path.join(r, '.agents', 'skills', skill, 'SKILL.md')), skill).toBe(true);
     }

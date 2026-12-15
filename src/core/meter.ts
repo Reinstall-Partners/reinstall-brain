@@ -142,6 +142,7 @@ export interface MeterLive {
   agents: number;
   sessions: number;
   /** Subagents running now, per claiming session. */
+  threads?: string[];
   agents_by_session: Record<string, number>;
   /** The latest state word a claiming session gave (`claim --state`), else running. */
   word: string;
@@ -1324,7 +1325,7 @@ function applyLive(root: MeterNode, kind: 'epic' | 'plan', fileAbs: string, live
     const n = r.node;
     // The file says it is finished: an open claim on it is left over, not work in flight.
     if (n.state === 'done' || n.state === 'dropped') continue;
-    n.live = { since: l.since, minutes: l.minutes, agents: l.agents, sessions: l.sessions, agents_by_session: { ...l.agents_by_session }, word: l.word };
+    n.live = { ...(l.threads ? { threads: l.threads } : {}), since: l.since, minutes: l.minutes, agents: l.agents, sessions: l.sessions, agents_by_session: { ...l.agents_by_session }, word: l.word };
     if (n.state === 'open' && l.word === 'running') {
       n.state = 'running';
       n.notes.push(`claimed ${l.minutes} min ago: read as running`);

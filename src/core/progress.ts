@@ -35,6 +35,8 @@ export interface ProgressEvent {
   file?: string;
   kind?: 'epic' | 'plan' | 'task';
   host?: string;
+  thread?: string;
+  worker?: string;
   worktree?: string;
   revision?: string;
   /** Parent phase for a unit, also when its item name is a bare U-number. */
@@ -94,7 +96,7 @@ export function progressLog(brainDir: string): string {
  */
 export function sessionId(env: NodeJS.ProcessEnv = process.env): string {
   return (
-    env.REINSTALL_BRAIN_SESSION || env.CLAUDE_CODE_SESSION_ID || env.CLAUDE_SESSION_ID || env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || 'terminal'
+    env.REINSTALL_BRAIN_SESSION || env.CLAUDE_CODE_SESSION_ID || env.CLAUDE_SESSION_ID || env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.ANTIGRAVITY_SESSION_ID || env.GEMINI_SESSION_ID || env.T3CODE_THREAD_ID || 'terminal'
   );
 }
 
@@ -151,6 +153,8 @@ export interface Claim {
   file: string;
   kind: 'epic' | 'plan' | 'task';
   host?: string;
+  thread?: string;
+  worker?: string;
   worktree?: string;
   revision?: string;
   /** Parent phase for a unit, also when its item name is a bare U-number. */
@@ -198,7 +202,7 @@ export function activity(events: ProgressEvent[], now = Date.now()): SessionActi
       if (claims.has(k)) continue;
       claims.set(k, {
         session: e.session, ref: e.ref ?? '', file: e.file, kind: e.kind ?? 'epic', root: e.root ?? '', item: e.item,
-        host: e.host, worktree: e.worktree, revision: e.revision, phase: e.phase,
+        thread: e.thread, worker: e.worker, host: e.host, worktree: e.worktree, revision: e.revision, phase: e.phase,
         since: e.t, mark: e.mark ?? '', mark_at: e.t, word: null, word_at: null,
       });
     } else if (e.ev === 'clear') {
@@ -245,6 +249,7 @@ export function askDue(c: Claim, now: number, expectedHours = 0): boolean {
 
 /** One item's live figures for `meter`: every open claim on it, across sessions. */
 export interface LiveItem {
+  threads?: string[];
   file: string;
   item: string;
   /** The earliest claim. */
@@ -269,6 +274,7 @@ export function liveItems(log: string, now = Date.now()): LiveItem[] {
       x = { file: c.file, item: c.item, since: c.since, minutes: 0, agents: 0, sessions: 0, agents_by_session: {}, word: 'running', _sessions: new Set(), _word_at: '' };
       by.set(k, x);
     }
+    if (c.thread && !x.threads?.includes(c.thread)) (x.threads ??= []).push(c.thread);
     if (c.since < x.since) x.since = c.since;
     if (!x._sessions.has(c.session)) {
       x._sessions.add(c.session);

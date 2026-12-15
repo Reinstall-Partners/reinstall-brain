@@ -82,3 +82,42 @@ CREATE TABLE IF NOT EXISTS swarm_activity (
   findings INTEGER,
   at TEXT NOT NULL DEFAULT (replace(datetime('now'), ' ', 'T') || 'Z')
 );
+
+-- The current attempt is fenced by a unique token. Closed attempts retain their evidence.
+CREATE TABLE IF NOT EXISTS swarm_attempts (
+  token TEXT PRIMARY KEY,
+  unit_id INTEGER NOT NULL REFERENCES swarm_units(id),
+  host TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  base TEXT NOT NULL,
+  worker TEXT,
+  checkout TEXT,
+  checkpoint TEXT NOT NULL DEFAULT 'reserved',
+  evidence TEXT,
+  at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  closed_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS swarm_one_active_attempt ON swarm_attempts(unit_id) WHERE closed_at IS NULL;
+CREATE TRIGGER IF NOT EXISTS swarm_close_attempt AFTER UPDATE OF status ON swarm_units
+  WHEN NEW.status NOT IN ('working','review')
+  BEGIN UPDATE swarm_attempts SET closed_at = CURRENT_TIMESTAMP
+        WHERE unit_id = NEW.id AND closed_at IS NULL; END;
+CREATE TRIGGER IF NOT EXISTS swarm_close_run_attempts AFTER UPDATE OF status ON swarm_runs
+  WHEN NEW.status IN ('aborted','done')
+  BEGIN UPDATE swarm_attempts SET closed_at = CURRENT_TIMESTAMP
+        WHERE unit_id IN (SELECT id FROM swarm_units WHERE run_id = NEW.id) AND closed_at IS NULL; END;
+
+-- Compare a compact graph revision within the reservation transaction, even for large runs.
+CREATE TABLE IF NOT EXISTS swarm_revisions (
+  run_id INTEGER PRIMARY KEY,
+  revision INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS swarm_graph_insert AFTER INSERT ON swarm_units
+  BEGIN INSERT INTO swarm_revisions VALUES(NEW.run_id,1)
+    ON CONFLICT(run_id) DO UPDATE SET revision=revision+1; END;
+CREATE TRIGGER IF NOT EXISTS swarm_graph_change AFTER UPDATE ON swarm_units
+  BEGIN INSERT INTO swarm_revisions VALUES(NEW.run_id,1)
+    ON CONFLICT(run_id) DO UPDATE SET revision=revision+1; END;
+CREATE TRIGGER IF NOT EXISTS swarm_graph_delete AFTER DELETE ON swarm_units
+  BEGIN INSERT INTO swarm_revisions VALUES(OLD.run_id,1)
+    ON CONFLICT(run_id) DO UPDATE SET revision=revision+1; END;

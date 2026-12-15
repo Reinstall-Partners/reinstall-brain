@@ -12,7 +12,7 @@
 //      a plan's open questions and review items weighing least (D17).
 
 import { existsSync, realpathSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { readPlan, planFiles, planRefId, phaseId, planRoots, parseScopeRef, epicTagFor, readState, planHeaderStatus, PLAN_CLOSED, type PlanItem } from './plans.js';
+import { readPlan, dependenciesMet, readyPhases, planFiles, planRefId, phaseId, planRoots, parseScopeRef, epicTagFor, readState, planHeaderStatus, PLAN_CLOSED, type PlanItem } from './plans.js';
 import { activity as sessionActivity, readEvents, progressLog, sessionId } from './progress.js';
 import { resolveMeterRef } from './meter.js';
 export * from './plans.js';
@@ -109,6 +109,8 @@ export interface PlanInfo {
 }
 
 export interface Candidate {
+  /** Local hint only. Resolve through the host before surfacing a link. */
+  thread?: string;
   kind: 'plan' | 'task';
   /** A task's key (`<brain>/<id>`), or a plan's (`<brain>/plan:<path>`). */
   key: string;
@@ -243,7 +245,9 @@ export function candidates(scope: Brain, db: Db, opts: { activity?: Activity[] }
 
     const openPhases = doc.phases.filter((ph) => !ph.done && readState(ph.status).state !== 'dropped');
     // The plan's own banner wins: an open phase it sits in is where the work resumes, even past an earlier open one.
-    const first = openPhases.find((ph) => doc.banner && ph.num === doc.banner.phase) ?? openPhases[0] ?? null;
+    const first = doc.phases.some(ph => ph.dependsOn)
+      ? readyPhases(doc)[0] ?? openPhases.find(ph => ph.warning || !ph.dependsOn?.length) ?? openPhases[0] ?? null
+      : openPhases.find((ph) => doc.banner && ph.num === doc.banner.phase) ?? openPhases[0] ?? null;
     const anyTask = p.tasks[0] ?? null;
     const t = first ? phaseTask(first.num) ?? null : null;
     const last = Math.max(lastFor(p.brain, 'plan', p.path) ?? 0, ...p.tasks.map((x) => lastFor(String(x.brain), 'record', String(x.id)) ?? 0));
@@ -289,6 +293,10 @@ export function candidates(scope: Brain, db: Db, opts: { activity?: Activity[] }
     let hold: Candidate['hold'];
     if (state === 'waiting' || state === 'parked') hold = { state: 'waiting', reason: first!.status! };
     if (state === 'blocked') hold = { state: 'blocked', reason: first!.status! };
+    if (first && !dependenciesMet(doc, first)) {
+      hold = { state: 'blocked', reason: first.dependencyError ?? 'unmet phase dependencies: ' + first.dependsOn?.join(', ') };
+      item = null;
+    }
     if (first?.warning) {
       group = 'cleanup';
       why = 'reconcile phase status: ' + first.warning;
@@ -462,7 +470,8 @@ export function next(scope: Brain, db: Db, opts: { words?: string[]; alternative
   }
   const all = candidates(scope, db, { activity }).filter(fits);
   const current = opts.session ?? sessionId();
-  const claims = [...roots.values()].flatMap(root => sessionActivity(readEvents(progressLog(path.join(root, 'brain')))).claims)
+  const logs = [...roots.values()].map(root => readEvents(progressLog(path.join(root, 'brain'))));
+  const claims = logs.flatMap(events => sessionActivity(events).claims)
     .map(claim => ({ ...claim, file: existsSync(claim.file) ? realpathSync.native(claim.file) : claim.file }))
     .sort((a, b) => b.since.localeCompare(a.since));
   const taskFiles = new Map(db.prepare("SELECT key, file FROM items WHERE type = 'task'").all().map(r => [String(r.key), String(r.file)]));
@@ -514,6 +523,13 @@ export function next(scope: Brain, db: Db, opts: { words?: string[]; alternative
       if (!pick) held = ranked[0];
       if (pick) reason = 'order';
     }
+  }
+  if (pick && process.env.T3CODE_THREAD_ID) {
+    const selected = pick;
+    const last = logs.flatMap(events => events.filter(e => e.ev === 'claim' && e.file === selected.file &&
+      (!selected.plan?.phase || (e.phase ?? e.item?.split('/')[0]) === selected.plan.phase)))
+      .sort((a,b) => b.t.localeCompare(a.t))[0];
+    if (last?.thread && last.thread !== process.env.T3CODE_THREAD_ID) pick = { ...pick, thread: last.thread };
   }
   const prio = readPrioritiesFile(scope);
   const spokeOrder = Number(db.prepare('SELECT count(*) AS n FROM spoke_order').get()?.n ?? 0);

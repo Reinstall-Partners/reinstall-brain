@@ -1,6 +1,6 @@
 ---
 name: cross-model
-description: Put models from different providers (Claude and OpenAI today) to work on one job: as a team where each takes a specialized role, in competition where each does the same work and the takes are compared blind, or simply sent to one other model ("have ChatGPT draw this", "get the other model to do that"). Works from Claude Code (driving Codex) or from Codex (driving Claude). Every run names each participant's model and reasoning level. `/cross-model <profile> <team|compete|send> <task>`; profiles add the domain specifics (first: `design`).
+description: Assign one job to Claude, Codex or Antigravity/Gemini, coordinate specialized roles or compare independent attempts blind. Supports T3 and standalone sessions with explicit models and reasoning levels.
 argument-hint: "<profile> <team|compete|send> [--with <model>:<effort> ...] <task>"
 ---
 
@@ -18,9 +18,7 @@ Models from **more than one provider** work on one job:
   image model, a second opinion on one point). No second participant, no judge, no comparison.
 
 The session that runs this skill is the **lead**: it writes the brief, runs the participants, keeps
-the run's record and writes the comparison. Participants always run as separate headless CLI
-processes (`scripts/peer.mjs`), even one from the lead's own provider, so each works alone, at the
-reasoning level chosen for it, and both directions behave the same.
+the run's record and writes the comparison. Use the shared [delegation policy](../../docs/delegation.md) for every participant, including judges. In T3 use the host’s delegation tools. Standalone sessions use the peer CLI. Respect account pins, model choices and host restrictions.
 
 ## Arguments
 
@@ -33,7 +31,7 @@ reasoning level chosen for it, and both directions behave the same.
   ("use /cross-model to have ChatGPT generate…"), it is `send`: do not ask for a second participant.
 - **`--with <model>:<effort>`**, once per participant: e.g. `--with fable:high --with
   gpt-6.2-astra:high`. Claude models are always the aliases `fable`, `opus`, `sonnet`, `haiku` (never a dated id), so a run uses the latest public version; `run.json` records the exact id that ran (`resolved_model`). Model names and the reasoning levels each CLI takes are in `models.md`. The
-  provider follows from the model (`fable`, `opus`, `sonnet`, `haiku` and `claude-*` are Anthropic; `gpt-*`, `o*`, `codex-*` are OpenAI).
+  provider follows from the model (`fable`, `opus`, `sonnet`, `haiku` and `claude-*` are Anthropic; `gpt-*`, `o*`, `codex-*` are OpenAI, Gemini models use Antigravity).
 - **Accounts**: a participant may name one of the machine's subscription accounts (`/sub-switcher`):
   `--with work/opus:high`, `--with chatgpt-2/gpt-6.2-astra:high`. Left out, it runs on its CLI's default
   account. Two participants of one brand on two accounts split the load across both plans.
@@ -53,8 +51,10 @@ run's choice unless the owner says to.
   reasoning level in one question, and nothing else.
 - In `team` mode, also ask which participant takes each of the profile's roles when the owner
   hasn't said, with your recommendation first.
-- Check each model is reachable before the real run: `models.md`, **Probe**. A model the account
+- Check each model is reachable before the real run using the host catalog. Standalone probes: `models.md`, **Probe**. A model the account
   can't use fails fast there instead of an hour into a run.
+
+Resolve all participants with `participants({mode, members, host, lead, catalog, ...})` from `scripts/participants.mjs`. Each member names provider, model, effort, optional account and a role for team. For high effort include the reasoning problem. Keep the private result in lead-only scratch space. Dispatch only when ready. Report blocked participants without changing the roster. In T3 use each request’s args plus the self-contained task. Supply fresh contexts and separate inputs for competitors. If host visibility makes a truly blind comparison impossible, explain the limitation before starting.
 
 ## Step 2: the run folder and the brief
 
@@ -85,12 +85,12 @@ run's choice unless the owner says to.
    read their working folder, and a mapping there gives the game away. Use the labels, never model
    names, in everything a participant or the owner sees until the reveal; copy the mapping into
    `run.json` only then.
-2. **Run them in parallel**, one `peer.mjs` each, same brief, same inputs, same schema (the
-   profile's), output to `<run>/<label>/`. Give each its own `--cd`: a folder holding only the brief
+2. **Run them in parallel**, one independent assignment each, same brief, same inputs, same schema (the
+   profile's), output to `<run>/<label>/`. Give each its own working folder: a folder holding only the brief
    and `inputs/` (symlinks are fine), so no participant browses another's output. Name nothing in
-   the run folder after a model until the reveal (logs and status files included). Run them in the background (Claude Code: Bash
-   `run_in_background`; Codex: start each and wait), and check each `run.json` for `exit` and
-   `auth` when it ends. Rerun a participant that failed for a reason outside the work (auth, a
+   the run folder after a model until the reveal (logs and status files included). Keep all raw peer folders (including run.json, paths, usage and logs) outside the shared run folder.
+   Copy only scrubbed answers to the label folders. Use fresh attempts and follow the host’s wait instructions.
+   Check returned evidence and status before scoring. Rerun a participant that failed for a reason outside the work (auth, a
    timeout); say so in `compare.md`.
 3. **Blind cross-review** (optional, on by default): each participant scores the others' outputs
    with `schemas/cross-review.schema.json`. Before sending, strip anything that names a model or
@@ -118,7 +118,7 @@ run's choice unless the owner says to.
 
 1. Write one brief (`brief.md`); it stands alone like any other. Add the profile's inputs only when
    the job needs them: a single image from a written description needs none.
-2. Run one `peer.mjs`, output to `<run>/out/`, in the background. For an image, follow the
+2. Run one assignment, output to `<run>/out/`, in the background. For an image, follow the
    profile's **Making images**. Skip the probe for a job of a few minutes: a model the account
    can't use fails just as fast in the real run.
 3. The lead checks the output against the brief itself: for an image, open it and look. Send it
@@ -127,10 +127,10 @@ run's choice unless the owner says to.
 4. Record model, effort, time and exit in `run.json`, and tell the owner which model made it. No
    labels, no cross-review, no `compare.md`.
 
-## Running a participant
+## Running a standalone participant
 
 ```bash
-node <this skill>/scripts/peer.mjs --provider anthropic|openai --model <id> --effort <level> \
+node <this skill>/scripts/peer.mjs --provider anthropic|openai|antigravity --model <id> --effort <level> \
   --prompt-file <run>/brief.md --image <run>/inputs/a.png [--image …] \
   [--schema <this skill>/schemas/<x>.schema.json] [--sandbox read|write] [--allow-bash] \
   --cd <working dir> [--add-dir <dir>] [--collect-images <dir>] [--timeout 1800] \
@@ -157,24 +157,15 @@ node <this skill>/scripts/peer.mjs --provider anthropic|openai --model <id> --ef
 - Runs take minutes. Claude Code's foreground Bash stops at 2 minutes by default: run peers in the
   background.
 
-## Which direction
+## Host and accounts
 
-- **Claude Code leading** (this skill in `.claude/skills`): runs Codex participants through `codex
-  exec` and Claude participants through `claude -p`. Needs the current Codex CLI (`npm i -g
-  @openai/codex`) signed in with `codex login`. The copy inside the ChatGPT desktop app is a
-  fallback only: it lags the npm release, and an older client can't see the newest models.
-- **Codex leading** (the same skill in `.agents/skills`): runs Claude participants through `claude
-  -p` and OpenAI ones through a fresh `codex exec`. Codex's sandbox blocks the network a child CLI
-  needs, so run `peer.mjs` with escalated permissions (approve the escalation, or start Codex with
-  `--sandbox danger-full-access` for this job). Needs Claude Code signed in (`claude`, then
-  `/login`).
-- Other tools the steps name: the question tool is AskUserQuestion in Claude Code and `request_user_input` in Codex; background runs are Bash `run_in_background` in Claude Code.
+Use the host's question and wait tools. Do not launch CLI workers from T3. For standalone sessions any of the three leads can run a CLI peer. Use a fresh output directory per attempt. Antigravity takes its current default account only. Its read mode uses plan mode, so use isolated scratch copies for reviews. Check tool access before relying on local image inspection.
 
 ## Failures
 
 - **`run.json` has `auth`**: that account's sign-in has expired. Tell the owner the exact command it
   names (`reinstall-brain sub login <name> --brand <brand>`, theirs to run in a terminal), and continue
-  other work meanwhile, on another account if one has room.
+  independent work meanwhile. Preserve any named account.
 - **OpenAI `model_not_in_accessible_catalog`**: the CLI can't see that model. Check in this order:
   the CLI is current (`codex --version` against the npm release; an old client sees only older
   models), the sign-in is fresh (`codex login`), the plan includes the model. Then probe again;

@@ -14,6 +14,7 @@ export const CORE_TYPES: Record<string, string> = {
   goal: 'goals',
 };
 
+export const CI_STATUSES = ['observing', 'proposed', 'accepted', 'implemented', 'dismissed'] as const;
 export const STATUSES = ['active', 'blocked', 'done', 'dropped', 'superseded'] as const;
 
 /** Frontmatter order. status, assignee and updated are kept apart so concurrent edits merge. */
@@ -162,8 +163,17 @@ export function lintFields(fields: Fields, fileName: string | undefined, knownTy
   if (fields.type !== undefined && !knownTypes.has(String(fields.type))) {
     problems.push(`unknown type "${fields.type}" (register it under types: in brain.yaml)`);
   }
-  if (fields.status !== undefined && !(STATUSES as readonly string[]).includes(String(fields.status))) {
-    problems.push(`status "${fields.status}" is not one of ${STATUSES.join(', ')}`);
+  const allowed: readonly string[] = fields.type === 'ci' ? CI_STATUSES : STATUSES;
+  if (fields.status !== undefined && !allowed.includes(String(fields.status))) {
+    problems.push(`status "${fields.status}" is not one of ${allowed.join(', ')}`);
+  }
+  if (fields.type === 'ci') {
+    const meta = fields.meta as Fields | undefined;
+    if (typeof meta?.key !== 'string' || !/^[a-z0-9][a-z0-9._-]*$/.test(meta.key)) problems.push('missing or invalid CI topic key');
+    if (fields.status !== 'observing' && (typeof meta?.reason !== 'string' || !meta.reason.trim())) problems.push('CI status needs a reason');
+    if (!Array.isArray(meta?.observations) || !meta.observations.length || meta.observations.some(o =>
+      ['id', 'author', 'date', 'kind', 'evidence'].some(k => typeof o?.[k] !== 'string' || !o[k].trim())))
+      problems.push('CI needs observations with id, author, date, kind and evidence');
   }
   for (const f of ['created', 'updated', 'completed']) {
     if (fields[f] !== undefined && Number.isNaN(Date.parse(String(fields[f])))) problems.push(`${f} "${fields[f]}" is not a date`);

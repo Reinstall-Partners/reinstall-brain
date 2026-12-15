@@ -1,6 +1,7 @@
 ## Run rules (the agent protocol)
 
-Copied into SWARM.md at setup. Builders create their branch at the assigned SHA. A returning
+Copied into SWARM.md at setup. Builders verify the assigned base in their provided checkout. With host-managed isolation,
+use the assigned branch as supplied and report a base mismatch before editing. A returning
 worker or replacement uses the existing branch and checks the saved handoff before changing it.
 Reviewers are read-only, never create or commit a branch, and return the focused verdict from
 **Evidence and review**. Branch creation, edits, commits and the five-part report below apply
@@ -22,7 +23,7 @@ only to builders and fixers. All roles observe resource, proof and owner boundar
   - when it would outlast the rest of your work, finish and report it under `Done` as **still running**, with its process id, its log's path, and the lines that mark success and failure. The orchestrator follows it from there.
 
   Never poll it with `sleep`, `tail`, `wc` or `ps` turn after turn: each poll re-reads your whole context (swarm 060's unit W spent 94 of its 321 turns polling, at about 365k tokens each).
-- **Work only in your own worktree.** Your first step is creating your assigned branch there from the integration sha in your prompt (`git switch -c <branch> <sha>`). Never `cd` into, check out in, or write to the primary checkout (the owner's IDE) or another unit's worktree. The primary checkout's path in your prompt is for reading `swarm_holds`, nothing else.
+- **Work only in your own worktree.** Create a branch only for a standalone Claude native worker explicitly assigned that responsibility. Never `cd` into, check out in, or write to the primary checkout (the owner's IDE) or another unit's worktree. The primary checkout's path in your prompt is for reading `swarm_holds`, nothing else.
 - **Commit your work** on your assigned branch, in coherent chunks with real messages. Never stage `brain/` paths.
 - **Checks are named, narrow and run once** (`/plan`, **Checks**). Use the checks SWARM.md names, for the packages you touched only; never a check you invent, never the whole repository. Never re-run a check that passed while nothing it covers has changed since. A check expected to run over two minutes needs a reason, given in your report, and runs detached (**Never wait on a long job**). Add no test tooling or harness. A script you write only to prove this plan's work is listed in your report under `Done`, so the plan can delete or promote it when it closes; never run another plan's proof scripts for your unit.
 - **Verify before reporting done.** Use your brief's acceptance criteria and project checks. Reuse valid evidence for identical inputs, including dependencies and environment. Run missing checks once on the finished change. Report honestly: what passed, what you couldn't verify, what you decided, what a human should look at. The structured final report is your only channel out, and it has five sections:

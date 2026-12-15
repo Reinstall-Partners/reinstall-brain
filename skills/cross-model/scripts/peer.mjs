@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // peer.mjs: run one cross-model participant headless, through its provider's CLI.
 //
-//   node peer.mjs --provider openai|anthropic --model <id> --effort <level> \
+//   node peer.mjs --provider openai|anthropic|antigravity --model <id> --effort <level> \
 //     --prompt-file brief.md [--image a.png --image b.png] [--schema s.json] \
 //     [--sandbox read|write] [--cd <dir>] [--add-dir <dir>] [--allow-bash] \
 //     [--collect-images <dir>] [--timeout 1800] [--account <name>|auto] --out <dir> [--dry-run]
@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { receipt, providerName } from '../../../tools/delegate.mjs';
 import * as subs from '../../../tools/sub-switcher/core.mjs';
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -45,10 +46,11 @@ export function parseArgs(argv) {
   const missing = ['provider', 'model', 'effort', 'out'].filter((k) => !a[k]);
   if (!a.promptFile && !a.prompt) missing.push('prompt-file');
   if (missing.length) throw new Error(`missing: ${missing.map((m) => '--' + m).join(', ')} (model and effort are always required)`);
-  if (!['openai', 'anthropic'].includes(a.provider)) throw new Error(`--provider must be openai or anthropic, not ${a.provider}`);
+  a.provider = {claude:'anthropic', codex:'openai', antigravity:'antigravity'}[providerName(a.provider)];
   if (!EFFORTS.includes(a.effort)) throw new Error(`--effort must be one of ${EFFORTS.join(', ')}, not ${a.effort}`);
   if (!['read', 'write'].includes(a.sandbox)) throw new Error(`--sandbox must be read or write`);
   a.timeout = Number(a.timeout);
+  if (!Number.isFinite(a.timeout) || a.timeout <= 0 || a.timeout > 2147483) throw Error('invalid --timeout');
   a.cd = path.resolve(a.cd || process.cwd());
   a.out = path.resolve(a.out);
   a.image = a.image.map((p) => path.resolve(p));
@@ -57,13 +59,17 @@ export function parseArgs(argv) {
   return a;
 }
 
-export const brandOf = (provider) => (provider === 'openai' ? 'chatgpt' : 'claude');
+export const brandOf = (provider) => (provider === 'openai' ? 'chatgpt' : provider === 'antigravity' ? 'antigravity' : 'claude');
 
 /**
  * The account a run goes to and the environment it runs with: { account, env }. account is null when
  * --account was left out (the CLI's own default, the environment unchanged).
  */
 export async function resolveAccount(a, env = process.env) {
+  if (a.provider === 'antigravity') {
+    if (a.account && a.account !== 'default') throw Error('Antigravity only supports the current default account');
+    return {account: 'default', env: {...env}};
+  }
   if (a.account === undefined) return { account: null, env: { ...env } };
   const brand = brandOf(a.provider);
   let name = a.account;
@@ -93,6 +99,8 @@ export function codexBin(env = process.env) {
 // The prompt each CLI receives on stdin.
 export function buildPrompt(a, base) {
   let p = base;
+  if (a.provider === 'antigravity' && a.image.length)
+    p += '\nInspect these local images before answering. Report if unavailable.\n' + a.image.join('\n');
   if (a.provider === 'anthropic' && a.image.length) {
     p += '\n\n## Images\nBefore you answer, open every one of these with the Read tool and look at it. ' +
       'Do not answer from the file names.\n' + a.image.map((f) => `- ${f}`).join('\n');
@@ -102,6 +110,14 @@ export function buildPrompt(a, base) {
 
 // The command line for one run. Pure, so tests can check it.
 export function buildCommand(a, env = process.env) {
+  if (a.provider === 'antigravity') {
+    const args = ['--input-format', 'stream-json', '--output-format', 'stream-json',
+      '--model', a.model, '--effort', a.effort, '--mode', a.sandbox === 'write' ? 'accept-edits' : 'plan',
+      '--disable-slash-commands'];
+    for (const d of new Set([...a.addDir, ...a.image.map(f => path.dirname(f))])) args.push('--add-dir', d);
+    if (a.schema) args.push('--json-schema', a.schema);
+    return {bin: env.AGY_BIN || 'agy', args};
+  }
   if (a.provider === 'openai') {
     const args = ['exec', '-m', a.model, '-c', `model_reasoning_effort=${a.effort}`,
       '-s', a.sandbox === 'write' ? 'workspace-write' : 'read-only', '-C', a.cd,
@@ -122,6 +138,16 @@ export function buildCommand(a, env = process.env) {
   return { bin: env.CLAUDE_BIN || 'claude', args };
 }
 
+export function agyResult(stdout) {
+  const events = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const results = events.filter(e => e.event === 'result');
+  if (results.length !== 1) throw Error('missing or ambiguous result');
+  const d = results[0].result;
+  return {result: d.response, structured_output: d.structured_output,
+    is_error: d.status !== 'SUCCESS', num_turns: d.num_turns, usage: d.usage,
+    model: d.model ?? events.find(e => e.event === 'init')?.init?.model};
+}
+
 function listImages(dir) {
   const out = new Map();
   const walk = (d) => {
@@ -139,6 +165,7 @@ function listImages(dir) {
 async function main() {
   let a;
   try { a = parseArgs(process.argv.slice(2)); } catch (e) { console.error(`peer: ${e.message}`); process.exit(2); }
+  if (process.env.T3CODE_THREAD_ID && !a.dryRun) throw Error('Use T3 delegation for this participant');
   const base = a.prompt ?? fs.readFileSync(a.promptFile, 'utf8');
   const prompt = buildPrompt(a, base);
   let acct;
@@ -146,34 +173,53 @@ async function main() {
   const { bin, args } = buildCommand(a, acct.env);
   if (a.dryRun) { console.log(JSON.stringify({ bin, args, prompt, account: acct.account }, null, 2)); return; }
 
-  fs.mkdirSync(a.out, { recursive: true });
+  fs.mkdirSync(a.out, {recursive: true, mode: 0o700});
+  if (['output.md','output.json','run.json','log.txt'].some(f => fs.existsSync(path.join(a.out, f))))
+    throw Error('Use a fresh --out directory per attempt');
   const genDir = path.join(acct.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'generated_images');
   const before = a.collectImages ? listImages(genDir) : null;
   const started = new Date();
-  const log = fs.openSync(path.join(a.out, 'log.txt'), 'w');
+  const log = fs.openSync(path.join(a.out, 'log.txt'), 'wx', 0o600);
   const child = spawn(bin, args, { cwd: a.cd, env: acct.env, stdio: ['pipe', 'pipe', log] });
   let stdout = '';
   child.stdout.on('data', (b) => { stdout += b; fs.writeSync(log, b); });
-  child.stdin.end(prompt);
-  const timer = setTimeout(() => { child.kill('SIGTERM'); }, a.timeout * 1000);
-  const code = await new Promise((r) => child.on('close', (c, sig) => r(c ?? (sig ? 124 : 1))));
+  let failure, force;
+  function stop(reason) {
+    if (failure) return;
+    failure = reason;
+    child.kill('SIGTERM');
+    force = setTimeout(() => child.kill('SIGKILL'), 3000);
+  }
+  const cancel = () => stop('cancelled');
+  process.once('SIGTERM', cancel);
+  process.once('SIGINT', cancel);
+  child.on('error', e => { failure ??= e.code === 'ENOENT' ? 'CLI or working directory missing' : 'spawn failed'; });
+  child.stdin.on('error', e => { if (e.code !== 'EPIPE') stop('input failed'); });
+  child.stdin.end(a.provider === 'antigravity'
+    ? JSON.stringify({event:'user', message:{content:prompt}}) + '\n' : prompt);
+  const timer = setTimeout(() => stop('timeout'), a.timeout * 1000);
+  const code = await new Promise(r => child.on('close', c => r(failure ? (failure === 'timeout' ? 124 : 1) : c ?? 1)));
   clearTimeout(timer);
+  clearTimeout(force);
+  process.off('SIGTERM', cancel);
+  process.off('SIGINT', cancel);
+  fs.closeSync(log);
 
   const run = { label: a.label || `${a.provider}:${a.model}`, provider: a.provider, account: acct.account || 'default', model: a.model, effort: a.effort,
     sandbox: a.sandbox, images: a.image, started: started.toISOString(), ended: new Date().toISOString(),
     seconds: Math.round((Date.now() - started) / 1000), exit: code };
 
-  if (a.provider === 'anthropic') {
+  if (a.provider !== 'openai') {
     try {
-      const d = JSON.parse(stdout);
+      const d = a.provider === 'antigravity' ? agyResult(stdout) : JSON.parse(stdout);
       fs.writeFileSync(path.join(a.out, 'output.md'), d.result ?? '');
       if (d.structured_output) fs.writeFileSync(path.join(a.out, 'output.json'), JSON.stringify(d.structured_output, null, 2));
       // An alias hides the version; the run record keeps the id that really ran.
-      run.resolved_model = Object.keys(d.modelUsage || {}).join(',') || undefined;
+      run.resolved_model = d.model || Object.keys(d.modelUsage || {}).join(',') || undefined;
       Object.assign(run, { is_error: d.is_error, turns: d.num_turns, usage: d.usage, cost_usd_reported: d.total_cost_usd,
         permission_denials: d.permission_denials });
       if (d.is_error && code === 0) run.exit = 1;
-    } catch { run.parse_error = 'claude did not return JSON; see log.txt'; if (code === 0) run.exit = 1; }
+    } catch { run.parse_error = 'invalid provider response; see log.txt'; if (code === 0) run.exit = 1; }
   } else if (a.schema && fs.existsSync(path.join(a.out, 'output.md'))) {
     const txt = fs.readFileSync(path.join(a.out, 'output.md'), 'utf8');
     try { fs.writeFileSync(path.join(a.out, 'output.json'), JSON.stringify(JSON.parse(txt), null, 2)); }
@@ -199,9 +245,19 @@ async function main() {
 
   if (/token_expired|401 Unauthorized|Not logged in|Please run .*login/i.test(fs.readFileSync(path.join(a.out, 'log.txt'), 'utf8'))) {
     const who = acct.account || 'default';
-    run.auth = `sign in again (a person, in a terminal): reinstall-brain sub login ${who} --brand ${brandOf(a.provider)}`;
+    run.auth = a.provider === 'antigravity' ? 'agy login' : `sign in again (a person, in a terminal): reinstall-brain sub login ${who} --brand ${brandOf(a.provider)}`;
   }
-  fs.writeFileSync(path.join(a.out, 'run.json'), JSON.stringify(run, null, 2));
+  const output = path.join(a.out, a.schema ? 'output.json' : 'output.md');
+  if (!run.exit && (!fs.existsSync(output) || !fs.readFileSync(output, 'utf8').trim())) {
+    run.exit = 1;
+    failure = 'missing or empty output';
+  }
+  run.receipt = receipt({host:'standalone', adapter:'cli', provider:providerName(a.provider),
+    model:a.model, effort:a.effort, account:a.account ?? null}, {
+    model:run.resolved_model, account:acct.account, checkout:a.cd, owner:a.label,
+    evidence:run.exit === 0 ? output : null, failure:failure ?? (run.auth ? 'sign-in required' :
+      run.exit ? run.parse_error || 'worker failed' : null)});
+  fs.writeFileSync(path.join(a.out, 'run.json'), JSON.stringify(run, null, 2), {mode:0o600});
   console.log(JSON.stringify({ label: run.label, account: run.account, exit: run.exit, seconds: run.seconds, out: a.out, auth: run.auth, collected: run.collected }));
   process.exit(run.exit);
 }
@@ -209,4 +265,4 @@ async function main() {
 // Run main only when executed, not imported (tests import it). Compare real paths: the kit installs
 // this file through a symlink (.claude/skills, .agents/skills), so argv[1] is often the link.
 const isMain = (() => { try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
-if (isMain) main();
+if (isMain) main().catch(e => { console.error('peer:', e.message); process.exitCode = 2; });

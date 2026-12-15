@@ -1,5 +1,9 @@
 ## Run Flow
 
+Apply [portable.md](portable.md) throughout. Use actual host handles and paths in place of
+standalone Claude examples. Never run Claude preflight probes, cleanup or timers on T3.
+Use the same acceptance, integration and reporting rules for every host.
+
 The orchestrator session. It dispatches, reviews, merges, and reports. It writes the plan file, SWARM.md, REPORT.md, and the brain (records and swarm state); agents never do.
 
 ### Step R1 — Load and preflight
@@ -11,14 +15,14 @@ The orchestrator session. It dispatches, reviews, merges, and reports. It writes
    - `.claude/worktrees/` is ignored (**Branches live in worktrees**).
    - Record the lead's current model when observable. The lead retains responsibility for
      decisions and conflict resolution. Its own model alone never escalates a worker.
-   - **The tiers load and are honoured** (**Model tiers**). Spawn one probe as `swarm-agent` with
+   - **Standalone Claude native only. The tiers load and are honoured** (**Model tiers**). Spawn one probe as `swarm-agent` with
      `model: "haiku"`, `effort: "low"` (both differ from the definition's own sonnet and medium, so
      the probe proves each override) and a one-line prompt, then read what it was served from its
      transcript (**Checking what was served**). If the type is not found, or the Agent tool refuses
      `effort`, use the fallback in **When the tiers are missing**. If it was served something other
      than Haiku at low effort, tiers are not being honoured in this session. In any of these cases,
      say so in the dispatch message, send a push notification, and continue. Record what was served and preserve pins.
-   - **The prompt guard is live.** The same probe's prompt asks it to run `cd /tmp && git --version`
+   - **Standalone Claude native only. The prompt guard is live.** The same probe's prompt asks it to run `cd /tmp && git --version`
      once and report what came back. A refusal that names `bash-guard` means agents cannot stop the
      run on a permission prompt. Anything else (the command ran, or the owner was asked) means the
      hook in the agent definitions did not load: say so in the dispatch message, send a push
@@ -26,7 +30,7 @@ The orchestrator session. It dispatches, reviews, merges, and reports. It writes
      rule under a bold heading, since the written rule is then the only protection.
 
    If commits landed since setup, do a fast delta check. If they invalidate unit briefs, stop and tell the user to re-run setup; don't guess.
-3. Create the integration branch in its own worktree, from the merge target's tip, never from the primary checkout's HEAD: `git worktree add -b swarm/<plan_id> "$(~/.reinstall-brain/tools/wt-path swarm-<plan_id>)" <merge-target>` (the path is `.claude/worktrees/swarm-<plan_id>` unless `/disk` moved worktrees; record the absolute path in SWARM.md). Never check it out in the primary checkout. Record `base_commit`, `integration_branch`, `started_at` and `orchestrator` (this session's name, from `ListAgents`), and note the worktree path in SWARM.md's run config. Set status `running`.
+3. Select the lead’s integration checkout and record its actual path. For a standalone local integration branch, create the integration branch in its own worktree, from the merge target's tip, never from the primary checkout's HEAD: `git worktree add -b swarm/<plan_id> "$(~/.reinstall-brain/tools/wt-path swarm-<plan_id>)" <merge-target>` (the path is `.claude/worktrees/swarm-<plan_id>` unless `/disk` moved worktrees; record the absolute path in SWARM.md). Never check it out in the primary checkout. Record `base_commit`, `integration_branch`, `started_at` and `orchestrator` (this session's name, from `ListAgents`), and note the worktree path in SWARM.md's run config. Set status `running`.
 4. Announce the dispatch order in one short message (this is what `/rc` monitoring sees first).
 5. **Hand the owner a progress display with live time estimates** (`/pbar`), unprompted, as the last
    thing in that message. It shows units merged out of the total, what is in flight, anything parked,
@@ -54,13 +58,20 @@ Event-driven, until every unit is terminal (`merged`, `failed`, or `skipped`):
 1. **Ready set** = pending units whose `depends_on` are all `merged` and whose `resources` collide with no unit currently `working`/`review`. In a PR-mode run a dependency counts once it is `shipped` (or stacked): the dependent builds stacked on its branch and never waits for the merge (**Team repositories**).
 2. **Pick each ready unit's tier** (**Model tiers**). Start from its proposal, keep it if pinned, and otherwise re-run the tables against what the run now knows: the calls and conflicts in the units it depends on, and remaining uncertainty in this unit. Write the pair (`<model>/<effort>`) and its deciding signals to `model` and `model_reason` before dispatching.
 
-   Dispatch every ready unit up to the concurrency cap, in a single message: `Agent` tool, `subagent_type: "swarm-agent"`, `model` and `effort` = the pair just picked (both on every call, as **Model tiers** asks: an alias, never `fable`), `run_in_background: true`, `isolation: "worktree"`, and a `description` that starts with the plan and unit (`P085 U7`; `P085 Ph8` for a phase), on every dispatch, reviewer and fix agents too, so time can be matched to work. When a unit starts, claim the plan phase it builds with `reinstall-brain claim plan:<ref> <phase>` once (a swarm unit key is not an item of the plan file, so the phase is what the meter can show); when the unit finishes and its phase has no other unit open, update the phase's Status as usual and run `reinstall-brain claim plan:<ref> <phase> --state done` (other words: `running`, `blocked`, `waiting:<who>`, `parked`). A Stop hook asks for the word if the State did not move; that is the whole reporting burden, and the agents do nothing. Never dispatch a unit as `general-purpose` or as a fork except as the fallback in **When the tiers are missing**. The prompt is the unit's brief from SWARM.md plus the agent protocol, plus: unit key, run id, the primary checkout's absolute path (for the review-hold check), integration branch name, the integration tip's sha at dispatch, and required branch name `swarm/<plan_id>-<unit_key>`. The Agent tool's worktree does not start on the integration branch, so the agent's first step creates its branch from that sha inside its own worktree. The sha carries every dependency merged so far. An open review hold never blocks dispatch: units honour it themselves, only at the step that uses the held state. Mark units `working`. When the plan's code lives in a checkout other than the session's repo, dispatch without `isolation` and have the brief create the unit's worktree in the target checkout with `swarm.worktree`'s commands (see **Team repositories**).
-3. On completion, **check what was served**, then apply **Evidence and review**. Save the handoff, route and activity events. Keep incomplete evidence in working and request only the missing proof. For direct, go to step 4 without a reviewer. For team, follow PR mode. For independent or shared, mark review and dispatch a read-only background `swarm-agent` with the question, revisions and proof. For a shared key, wait for all members, release their build slots, then run a single combined review. A member waiting for siblings is not stalled. A failed sibling invalidates the group. Reassess the remaining units individually.
+   Use the portable protocol to reserve each unit and dispatch up to the concurrency cap.
+   Claim its phase once with `reinstall-brain claim plan:<ref> <phase>`. Include the unit key,
+   run id, brief, protocol, territory, checks and expected integration revision. Record the
+   worker handle immediately. Use the host-provided checkout and branch for isolated delegates.
+   Only standalone Claude native background units use Agent with swarm-agent, the selected model
+   and effort, run_in_background and worktree isolation. Close the claim with --state done only
+   when every unit in the phase is complete. Use the actual waiting or blocked state otherwise.
+3. On completion, verify the current attempt and checkpoint evidence, **check what was served**, then apply **Evidence and review**. Save the handoff, route and activity events. Keep incomplete evidence in working and request only the missing proof. For direct, go to step 4 without a reviewer. For team, follow PR mode. For independent or shared, mark review and dispatch a read-only reviewer using the selected adapter with the question, revisions and proof. For a shared key, wait for all members, release their build slots, then run a single combined review. A member waiting for siblings is not stalled. A failed sibling invalidates the group. Reassess the remaining units individually.
 4. **Direct acceptance or required PASS** → merge the unit branch into the integration branch, in the integration worktree (`git -C .claude/worktrees/swarm-<plan_id> merge …`). The orchestrator resolves any conflicts itself — it holds every brief and both sides of the conflict; agents never see each other's work. Then:
    - mark plan items `- [x]` with progress notes (per `/plan` conventions);
    - append the unit's **Calls**, **Unverified** items and any **Critical** park to the plan's `## Review` block (`/plan`, **Batches**) — the orchestrator is its only writer;
    - update `swarm_units` (`merged`, `result` = one-line summary);
-   - remove the unit's worktree, **in the background** (`run_in_background`), never inline in the
+   - leave host-managed worktrees to their host. For standalone Claude-owned worktrees only,
+     remove the unit's worktree, **in the background** (`run_in_background`), never inline in the
      dispatch loop, or release its slot when the project has a pool. Use the path the Agent tool
      returned: a `WorktreeCreate` hook (`/disk`) may have put it outside the repo. Claude Code locks
      agent worktrees to this session, so unlock first: `git worktree unlock <path> && git worktree
@@ -72,7 +83,7 @@ Event-driven, until every unit is terminal (`merged`, `failed`, or `skipped`):
 6. Post a one-line progress note as each unit changes state. Between events there is nothing to poll — background agents re-invoke the session when they finish.
 7. **Work ahead while slots sit idle** (the plan skill's `autopilot.md`). When free slots remain because every pending unit waits on something outside the run (a load, a deploy, a CI run, a review hold), fill them from the plan's `## Work ahead` queue: items outside this run's units whose territory collides with no unit and no resource tag in flight. Each goes out as a background `swarm-agent` in its own worktree with a brief and a pair picked by **Model tiers**, is reviewed like a unit, and is recorded in REPORT.md under **Worked ahead**. Never let one take a slot a ready unit needs.
 
-**Stall watchdog.** A hung agent never sends a completion notification, and a remote-monitored run that silently stalls defeats the system. Keep a background timer alive whenever units are in flight (a background `sleep 1800` re-invokes the session when it exits; restart it each cycle). On each wake: any unit in `working`/`review` with no state change for ~30 minutes gets investigated — `ListAgents` to see if its agent is alive. Dead agent, no commits → reset the unit to `pending` and resume from the last verified step at the same pair (**Model tiers**, **Escalation**). Dead agent, commits present → recover evidence and route at step 3. Alive and progressing → leave it, reset the timer. Two watchdog re-dispatches on the same unit → mark it `failed` and move on. A unit waiting on an open review hold is not stalled. A hold whose holder session has left `ListAgents` is released: set `released_at` (`reinstall-brain kitdb swarm "UPDATE swarm_holds SET released_at = datetime('now','localtime') WHERE id = <hold>"`) and note it.
+**Standalone Claude stall watchdog only.** A hung agent never sends a completion notification, and a remote-monitored run that silently stalls defeats the system. Keep a background timer alive whenever units are in flight (a background `sleep 1800` re-invokes the session when it exits; restart it each cycle). On each wake: any unit in `working`/`review` with no state change for ~30 minutes gets investigated — `ListAgents` to see if its agent is alive. Dead agent, no commits → reset the unit to `pending` and resume from the last verified step at the same pair (**Model tiers**, **Escalation**). Dead agent, commits present → recover evidence and route at step 3. Alive and progressing → leave it, reset the timer. Two watchdog re-dispatches on the same unit → mark it `failed` and move on. A unit waiting on an open review hold is not stalled. A hold whose holder session has left `ListAgents` is released: set `released_at` (`reinstall-brain kitdb swarm "UPDATE swarm_holds SET released_at = datetime('now','localtime') WHERE id = <hold>"`) and note it.
 
 **Mid-run steering.** The no-questions rule binds agents, not the user. A user message arriving mid-run (typically via `/rc`) is an **amendment**: append it to the SWARM.md decision record, timestamped, continuing the D-numbering; one that decides what gets built also becomes a plan decision, and clears any review item it answers. Amendments apply to not-yet-dispatched units immediately; in-flight units are unaffected unless the user explicitly says to stop one (then `TaskStop` it and re-dispatch under the amended brief, or skip it, per their instruction). Every amendment and its effect is listed in REPORT.md. Never pause the swarm to wait for possible steering — amendments are applied when they arrive, not solicited.
 
@@ -115,4 +126,7 @@ has no integration branch to verify: skip to R4, then continue into **Landing**.
 
 ### Resume (status = 'running')
 
-An interrupted run. Ensure the live tables (`swarm_db.py init`), then record this session's name as `swarm_runs.orchestrator` (a review session messages it there). Reconcile before touching anything: `ListAgents` for still-live agents, `git worktree list` + branch state vs `swarm_units` rows. If the integration worktree is gone, re-add it from the existing branch (`git worktree add .claude/worktrees/swarm-<plan_id> swarm/<plan_id>`); never check the branch out in the primary checkout. A unit `working` with no live agent and no commits → back to `pending`; with commits → inspect the saved handoff and route at step 3. Preserve the pair, fix count and completed reviews. Recheck only changed evidence. Resume pending shared reviews by key once. Then re-enter the dispatch loop.
+Ensure live tables with `swarm_db.py init`. Follow portable.md’s recovery procedure before
+taking ownership or changing a unit. Preserve the original integration branch and actual
+checkout. Recover prior requested and served pairs, fix counts, evidence and review keys.
+Resume each pending shared review once, then re-enter the dispatch loop.

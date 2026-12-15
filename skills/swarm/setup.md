@@ -12,6 +12,11 @@ Read the full plan. Run the `/plan` fresh-eyes pass in compressed form: verify t
 
 ### Step S2 — Decompose into units
 
+Map declared phase dependencies to unit keys, removing edges internal to a combined unit.
+Resolve missing references and cycles before registration. Copy explicit ownership into
+the briefs and add shared resource tags for overlapping paths. Propose work classes and
+efforts at setup. Resolve live provider models at dispatch unless the owner pinned one.
+
 A **unit** is the work one agent completes in one worktree: one phase, several phases, or part of a phase. Slice by these rules, in priority order:
 
 1. **Serial chains that share files are ONE unit.** Parallelism comes from disjoint file territories, not from splitting a dependency chain across agents who would then merge-conflict on the same files. (E.g. a migration → scorer rewrite → re-score sequence touching the same modules is one unit for one agent.)

@@ -1,18 +1,15 @@
 ---
 name: orchestrate
 description: Lead the session, delegate independent work when it saves time, and verify the result. It moves a plan forward on its own and stops to talk only where strategy, creative direction or a design with wide downstream effect is at stake. No argument turns the mode on for the session; a plan ref resumes that plan through subagents; `epic <ref>` works an epic's ready slices in waves; `next` does what `reinstall-brain next` picks (`next loop` keeps going to an agreed stop); `off` ends it. Use when the user types /orchestrate, or says "orchestrate this", "run this through subagents", "be the lead and delegate".
-argument-hint: "[plan ref | epic <ref> | next [loop] | off]"
+argument-hint: "[task | plan ref | epic <ref> | next [loop] | off]"
 ---
 
 Check `reinstall-brain working --json` before assigning work and after interruption. Skip
 claimed items, reconcile stale sessions with the branch and resume from verified evidence.
 
-> **Host support.** On Claude Code use the Agent settings below. In Codex or another host read
-> the same **Model tiers** in the installed swarm skill, including `route.mjs`. Use host-native
-> delegation if supported. Otherwise use the installed plan skill and CLI sequentially. Skip
-> Claude-specific commands and use the host's equivalents for claims, checks and worktrees.
-> Preserve pins, ownership and independent review. If required scrutiny is unavailable, park
-> the affected work, report the missing review and continue independent items.
+**Host support.** Read the sibling swarm skill’s `portable.md` before dispatch. Its host-specific routing,
+isolation, cancellation and recovery rules govern all providers, including Claude, Codex
+and Antigravity/Gemini inside and outside T3.
 
 # Orchestrate
 
@@ -25,6 +22,9 @@ This session mode needs no database or setup phase. `/swarm` stays the tool for 
 Optional argument: `$ARGUMENTS`
 
 - **Empty:** the mode is on for the rest of the session, for whatever the owner asks.
+- **Free-form task or investigation:** state the outcome, identify independent questions,
+  retain small serial work and delegate useful pieces without requiring a plan. State which
+  work can proceed while the owner is talking to you. Assign each piece a scope and version.
 - **A plan ref** (`080`, `scope 080`, a filename fragment, a path: the forms `/plan` accepts): resume
   that plan as `/plan <ref>` does. Read `~/.reinstall-brain/skills/plan/SKILL.md` (**Resume Flow**,
   **Batches**, **Autopilot**) and the files it names, and follow them: reconcile changes and outstanding assumptions in R2, delegating independent reads only when useful, give R3's findings and confirmation yourself, then work the build order through subagents.
@@ -48,6 +48,17 @@ Optional argument: `$ARGUMENTS`
 `**Orchestrating**`, `**Orchestrating · Plan 080 / Phase 4**` or `**Orchestrating · Epic 004 / wave 2**` (it replaces `/plan`'s header), and
 say in every summary you write (a milestone note, a handoff) that the session is orchestrating, and
 for which plan.
+
+## Steering a wave
+
+Keep an assignment list with scope, version, handle, actual checkout and base. On a change
+of direction identify impacted assignments, increment their versions and cancel or redirect
+only those workers. Let unaffected work continue. Wait for the stop or reconcile remaining
+edits before reassigning territory. Reject results with a superseded version, even if they
+passed checks. Compare the current revision, scope and proof before integrating anything.
+Keep the lead available for decisions on asynchronous hosts. Explain blocking calls before
+starting them on synchronous hosts. Save active assignments and outstanding verification
+in the handoff on interruption. On off, stop assigning and account for remaining workers.
 
 ## A coworker
 
@@ -102,7 +113,7 @@ the handoff. Skip separate review for routine proven work. Review one unresolved
 honor required project and team review, and recheck only changed inputs. Resume the same
 worker for a correction where available. Keep the two-fix limit and isolate blocked work.
 
-Claude Code dispatch details:
+Standalone Claude Code native dispatch details only:
 - **Pass `model` on every Agent call.** Left out, the subagent inherits the orchestrator's model,
   which defeats the point.
 - **Aliases only: `haiku`, `sonnet`, `opus`.** They resolve to the latest public version, which is
@@ -148,7 +159,7 @@ writes for this plan alone listed in its report.
 
 ## Where agents write
 
-Code changes happen in a worktree (`isolation: "worktree"`), one writer per branch or file
+Use the actual checkout returned by the selected adapter. Code changes happen in a worktree (`isolation: "worktree"`), one writer per branch or file
 territory; the primary checkout belongs to the owner. Same rule and same path helper as `/swarm`,
 **Branches live in worktrees**. Work lands once it is checked: bring the target into the branch in its
 worktree, then fast-forward, as `/swarm`'s R4 does (`~/.reinstall-brain/skills/swarm/run.md`). The

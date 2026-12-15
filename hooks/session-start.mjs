@@ -13,6 +13,7 @@
 //   - plan usage: one line with the Claude account's 5-hour and weekly percent used (hooks/usage.mjs).
 //
 // Node standard library only. It never fails the session: any error becomes a one-line notice.
+import { environmentContext } from './environment.mjs';
 import fs from 'node:fs';
 import { ensureMemory, codexMemoryContext } from './memory.mjs';
 import path from 'node:path';
@@ -111,7 +112,12 @@ const isBrainHook = AGENT === 'claude'
   ? await import(new URL('../dist/core/wire.js', import.meta.url)).then(m => m.isBrainHook).catch(() => undefined)
   : undefined;
 guard('wiring', () => {
-  const want = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'sub-switcher', ...(isHub ? ['hub'] : [])];
+  // A context preview in a development checkout must respect another installation.
+  if (TEXT && ['.agents', '.claude'].some(dir => {
+    const link = path.join(root, dir, 'skills', 'brain');
+    return fs.existsSync(link) && fs.realpathSync(link) !== fs.realpathSync(path.join(PKG, 'skills', 'brain'));
+  })) return;
+  const want = ['brain', 'ci', 'cross-model', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'sub-switcher', ...(isHub ? ['hub'] : [])];
   const agents = (() => { try { return fs.readdirSync(path.join(PKG, 'agents')).filter((n) => n.endsWith('.md')); } catch { return []; } })();
   // The plan-usage reminder and progress hooks, in a folder whose own settings.json carries our session hook (a
   // folder wired before they existed); a session hook wired some other way is left as it is.
@@ -301,6 +307,7 @@ if (isHub) {
   });
 }
 
+sections.push(environmentContext({ agent: AGENT, input }));
 const guide = guard('guide', () => fs.readFileSync(path.join(PKG, 'guide', 'session.md'), 'utf8').trim());
 if (guide) sections.push(guide.replaceAll('<agent>', () => AGENT));
 emit([notices.join('\n\n'), usageLine, ...sections].filter(Boolean).join('\n\n'));

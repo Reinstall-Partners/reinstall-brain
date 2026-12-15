@@ -56,7 +56,7 @@ export const PLAN_CLOSED = /^(closed|done|complete|completed|shipped|dropped|aba
 // ---- reading a plan file ----
 
 export interface PlanItem { text: string; done: boolean; line: number }
-export interface PlanPhase { num: string; title: string; line: number; done: boolean; status: string | null; warning?: string; items: PlanItem[] }
+export interface PlanPhase { num: string; title: string; line: number; done: boolean; status: string | null; warning?: string; dependsOn?: string[]; owner?: string; dependencyError?: string; items: PlanItem[] }
 export interface ReviewItem { kind: string; text: string; holds: string | null }
 export interface PlanDoc {
   title: string;
@@ -140,6 +140,17 @@ export function readPlan(text: string): PlanDoc {
       return;
     }
     if (phase) {
+      // Only interpret the explicit metadata line. Narrative text in old plans stays opaque.
+      const deps = /^\s{0,3}\*\*Depends on:\*\*\s*(.*?)(?:\s+·\s+\*\*Owner:\*\*\s*(.*))?$/i.exec(line);
+      if (deps) {
+        const raw = deps[1].trim().toLowerCase();
+        if (phase.dependsOn || !/^(?:none|\d+[a-z]?(?:\s*,\s*\d+[a-z]?)*)$/.test(raw))
+          phase.dependencyError = 'expected one Depends on line with None or comma-separated phase numbers';
+        phase.dependsOn = raw === 'none' ? [] : [...new Set(raw.split(/\s*,\s*/))];
+        if (deps[2]) phase.owner = deps[2].trim();
+      }
+      const owner = /^\s{0,3}\*\*Owner:\*\*\s*(.+)$/i.exec(line);
+      if (owner) phase.owner = owner[1].trim();
       const status = /^\s{0,3}\*\*Status:?\*\*:?\s*(.*)$/i.exec(line);
       if (status) {
         if (phase.status !== null) phase.warning = 'multiple Status lines, reconcile before closing';
@@ -176,6 +187,25 @@ export function readPlan(text: string): PlanDoc {
     if (ph.done && ph.items.some(i => !i.done)) ph.warning ??= 'marked done with open checklist items';
     if (!ph.done && ph.items.length && ph.items.every(i => i.done)) ph.warning ??= 'every item is ticked, but the phase is not marked done';
   }
+  const visiting = new Set<string>(), visited = new Set<string>();
+  function visit(ph: PlanPhase) {
+    if (visiting.has(ph.num)) {
+      ph.dependencyError = 'cyclic phase dependency';
+      return;
+    }
+    if (visited.has(ph.num)) return;
+    visiting.add(ph.num);
+    for (const num of ph.dependsOn ?? []) {
+      const parent = seen.get(num);
+      if (parent) visit(parent);
+      if (!parent || parent.dependencyError || parent.warning?.startsWith('duplicate'))
+        ph.dependencyError ??= 'unresolved dependency on phase ' + num;
+    }
+    visiting.delete(ph.num);
+    visited.add(ph.num);
+    if (ph.dependencyError) ph.warning ??= ph.dependencyError;
+  }
+  for (const ph of doc.phases) visit(ph);
   // The banner points at the item its text names, else at the first item after it in its phase.
   const b = doc.banner;
   const ph = b && doc.phases.find((p) => p.num === b.phase);
@@ -291,4 +321,19 @@ export function planMatches(root: string, ref: string, files = planFiles(root)):
   if (scoped) return files.filter(file => planRefId(file, root) === scoped.scope + '-' + scoped.num);
   if (/^\d+[a-z]?$/i.test(ref)) return files.filter(file => normPlan(planHandle(file, null)) === normPlan(ref));
   return files.filter(file => file === 'brain/plans/' + ref);
+}
+
+/** Dependency readiness only. Claims, owner holds and overlapping files still constrain dispatch. */
+export function dependenciesMet(doc: PlanDoc, phase: PlanPhase): boolean {
+  return !phase.dependencyError && (phase.dependsOn ?? []).every(num =>
+    doc.phases.some(p => p.num === num && p.done && !p.warning));
+}
+
+export function readyPhases(doc: PlanDoc): PlanPhase[] {
+  const ready = doc.phases.filter(p => !p.done && !['blocked', 'parked', 'waiting', 'dropped'].includes(readState(p.status).state)
+    && !p.warning?.startsWith('duplicate') && dependenciesMet(doc, p));
+  // Undeclared dependencies never authorize a parallel wave. Retain legacy banner order.
+  const first = ready.find(p => p.num === doc.banner?.phase) ?? ready[0];
+  if (!first) return [];
+  return first.dependsOn ? [first, ...ready.filter(p => p !== first && p.dependsOn)] : [first];
 }

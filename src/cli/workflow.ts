@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { type Opened, listRecords, createRecord, updateRecord, updateRecordWithFile } from '../core/ops.js';
 import { nowIso, slugify } from '../core/record.js';
 import { refresh } from '../core/indexer.js';
-import { readPlan, phaseId as phaseOf } from '../core/plans.js';
+import { readPlan, dependenciesMet, readyPhases, phaseId as phaseOf } from '../core/plans.js';
 import { meter, resolveMeterRef } from '../core/meter.js';
 import { readSettings } from '../core/settings.js';
 import { atomicWrite, withBrainLock } from '../core/write.js';
@@ -44,8 +44,12 @@ function createPlan(o: Opened, title: string, a: Args, author: string) {
     goal,
     '**Done when:** ' + finish,
     '**Measure:** ' + measure,
+    '## Handoff',
+    'Execute directly by default. Identify independent work and owner decisions before dispatch.',
     '## Build Order',
-    ...phases.map((p, i) => '### Phase ' + (i + 1) + ' — ' + p + '\n**Size:** M\n\n- [ ] ' + p),
+    ...phases.map((p, i) => '### Phase ' + (i + 1) + ' — ' + p + '\n**Size:** M\n\n**Depends on:** ' +
+      (i ? String(i) : 'None') + ' · **Owner:** Session lead\n\n- [ ] ' + p +
+      '\n\n**Acceptance:** Record the affected paths and evidence that verifies this outcome.'),
     '## Verification',
     'Record the checks and evidence for each phase.',
     '',
@@ -113,10 +117,8 @@ export function planCommand(o: Opened, pos: string[], a: Args) {
         handoff: [...text.matchAll(/^## Session handoff.*\n([\s\S]*?)(?=^## |(?![\s\S]))/gm)].map((m) =>
           m[0].trim(),
         ),
-        next:
-          doc.phases.find((p) => !p.done && p.num === doc.banner?.phase) ??
-          doc.phases.find((p) => !p.done) ??
-          null,
+        ready: readyPhases(doc).map(p => p.num),
+        next: readyPhases(doc)[0] ?? null,
       };
     const p = doc.phases.find((p) => p.num === phase);
     if (!p || doc.phases.filter((q) => q.num === phase).length !== 1) throw Error('supply a unique phase number');
@@ -131,6 +133,8 @@ export function planCommand(o: Opened, pos: string[], a: Args) {
     if (matches.length > 1) throw Error('multiple tasks for phase');
     const task = matches[0];
     let content = text;
+    if (op !== 'handoff' && !p.done && !dependenciesMet(doc, p))
+      throw Error(p.dependencyError ?? 'finish phase dependencies first');
     if (op === 'tick') {
       const it = p.items[Number(item) - 1];
       if (!it || !/^\d+$/.test(item)) throw Error('supply a 1-based checklist number');

@@ -75,3 +75,10 @@ own, `NNN_YYYY-MM-DD_<slug>.md`. Extra types are listed under `types:` in `brain
   `brain/priorities.md` (ranked goals, pinned tasks, by bare id); a hub's order is in the hub.
 
 The full format is in the spec: https://github.com/Reinstall-Partners/reinstall-brain/blob/main/docs/brain-spec.md
+
+## Continuous improvement
+
+Use `/ci` for a specific process, a retrospective on the present task or a review of recent
+findings. `reinstall-brain ci --help` covers capture and status changes. Commit the Markdown in
+`brain/ci/` with this project. Hubs query connected projects in place. Keep raw transcripts and
+secrets out of records. These observations stay out of your task order.

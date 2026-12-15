@@ -11,6 +11,7 @@ import { CORE_TYPES } from './record.js';
  * its entry points at the same folder.
  */
 export const BUILTIN_PATH_TYPES: Record<string, string> = {
+  ci: 'ci',
   epic: 'epics',
   'swarm-run': 'swarm',
 };

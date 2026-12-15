@@ -28,8 +28,17 @@ All project knowledge lives in `brain/`: one markdown file per record, committed
 - **`/next`** says what to work on now, in one line, and does it once the user agrees (`reinstall-brain
   next` picks it). Nothing is picked at session start; wait for the user.
 - **`/plan`** writes and resumes plans (`brain/plans/`); **`/orchestrate`** and **`/swarm`** work one
-  through subagents (Claude Code). Their project settings: `reinstall-brain settings`.
+  with available workers in T3 or standalone sessions. Their project settings: `reinstall-brain settings`.
 - **`/epic`** puts work piled up across many plans into one order (`brain/epics/`), written as pins in
   `brain/priorities.md`; `reinstall-brain list --type epic` lists them.
 - **Long documents** (plans, research, specs) live in their own files; a record points at one with
   `--set docs=<path relative to brain/>`.
+
+- **Ordinary work:** When authorized by the host and project, delegate independent deliverables if
+  the time saved exceeds briefing and integration. Check ownership first. Keep quick or serial work
+  inline. Honor opt-outs. Use /orchestrate for sustained coordination and /swarm for unattended plans.
+- **Continuous improvement:** Quietly record concrete, reusable successes, friction and corrections
+  with the /ci skill’s observe command in the originating project. Reuse the topic key and a stable
+  event ID per incident. Skip routine work, duplicates and dismissed ideas without new evidence.
+  Keep transcripts and secrets out. Mention an idea only when it matters and acting now helps.
+  /ci investigates available evidence on demand. Return to the original task afterward.

@@ -13,6 +13,7 @@ export interface Args {
 
 const BOOLEAN = new Set([
   'json',
+  'local',
   'rebuild',
   'help',
   'dry-run',

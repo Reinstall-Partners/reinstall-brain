@@ -26,6 +26,7 @@ import {
 import { parseArgs, preflight } from './args.js';
 import { claimCommand, jobCommand, meterLive } from './live.js';
 import { runMonitor } from '../core/jobs.js';
+import { ciCommand } from './ci.js';
 import { meterNavigate } from './nav.js';
 
 const HELP = `reinstall-brain ${VERSION}: context and project management for agents, as plain markdown in git.
@@ -42,6 +43,11 @@ Read
   sql "<SELECT ...>"                 read-only SQL over the index (table: records)
   goals [--all]                      goals (ranked ones first, in rank order), how many open tasks serve each,
                                      and tasks that serve none
+  ci [list|stats|search WORDS] [--local] [--status STATE]  continuous improvement across this brain and spokes
+  ci observe TITLE --key TOPIC --event ID --evidence TEXT --author WHO [--kind friction|success|correction|opportunity]
+      [--agent NAME] [--environment HOST] [--model NAME] [--effort LEVEL] [--skill NAME] [--outcome TEXT]
+      [--work TYPE] [--provider NAME] [--verified true|false] [--interventions N] [--rework N]
+  ci set ID observing|proposed|accepted|implemented|dismissed --reason TEXT --author WHO
   working                            current sessions, stale claims and jobs
   health                             grouped findings for this brain
   meter [<plan:REF|epic:REF>] [--overview] [--json] [--detail] [--once]
@@ -327,6 +333,7 @@ async function main(argv: string[]): Promise<number> {
       out({ root: brain.root, dir: brain.dir, name: brain.config.name }, () => console.log(brain.dir));
       return 0;
     }
+    case 'ci': return ciCommand(requireBrain(), a);
     case 'working': {
       const w=working(requireBrain());
       out(w,()=>console.log(showWorking(w)));

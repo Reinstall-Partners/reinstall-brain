@@ -75,6 +75,16 @@ async function run(dir: string, opts: Parameters<typeof next>[2] = {}) {
 }
 
 describe('reading a plan file', () => {
+  it('never recommends an unresolved dependency when no phase is ready', async () => {
+    const dir = repo('widgets');
+    const file = 'brain/plans/001_import.md';
+    await addPlan(dir, file, 'Import', [{num: 1, title: 'Map'}]);
+    writeFileSync(path.join(dir, file), '# Plan: Import\n### Phase 1 — Map\n**Depends on:** 9\n- [ ] Write');
+    const result = await run(dir, {within:'plan:001'});
+    expect(result.pick).toBeNull();
+    expect(result.state).toBe('blocked');
+  });
+
   it('reads phases, items, the banner, questions, review items, work ahead and the goal', () => {
     const text = planText('Importer', [
       { num: 1, title: 'Parse', done: true, items: [[true, 'Read CSV']] },
@@ -432,4 +442,33 @@ describe('saved recommendation responses and loops', () => {
       expect(loop(brain, db, ['start', 'plan:404'], stop)).toMatchObject({ state: 'paused', pick: null });
     } finally { db.close(); }
   });
+});
+
+it('resumes across hosts without surrendering active claims or depending on a thread', async () => {
+  const {appendEvent,progressLog} = await import('../src/core/progress.js');
+  const dir = repo('widgets');
+  const o = await openFresh(openBrain(dir));
+  const task = createRecord(o,{type:'task',title:'Pack widgets'});
+  o.db.close();
+  const log = progressLog(path.join(dir,'brain'));
+  const event = {session:'former',thread:'source',file:path.resolve(dir,task.path),kind:'task' as const,item:task.id};
+  const original = process.env.T3CODE_THREAD_ID;
+  try {
+    process.env.T3CODE_THREAD_ID = 'destination';
+    const file = (await run(dir)).pick!.file;
+    appendEvent([log],{...event,file,ev:'claim'});
+    expect((await run(dir,{session:'other'})).pick).toBeNull();
+    appendEvent([log],{...event,file,ev:'clear'});
+    expect((await run(dir)).pick?.thread).toBe('source');
+    delete process.env.T3CODE_THREAD_ID;
+    expect((await run(dir)).pick).toMatchObject({file});
+    expect((await run(dir)).pick?.thread).toBeUndefined();
+    appendEvent([log],{...event,file,ev:'claim',thread:undefined});
+    appendEvent([log],{...event,file,ev:'clear',thread:undefined});
+    process.env.T3CODE_THREAD_ID = 'destination';
+    expect((await run(dir)).pick?.thread).toBeUndefined();
+  } finally {
+    if (original === undefined) delete process.env.T3CODE_THREAD_ID;
+    else process.env.T3CODE_THREAD_ID = original;
+  }
 });

@@ -448,7 +448,7 @@ export function connectPath(hub: Brain, p: string): string {
   return path.resolve(hub.root, expandHome(p));
 }
 
-export async function indexHub(hub: Brain, db: Db): Promise<HubIndexResult> {
+export async function indexHub(hub: Brain, db: Db, onSource?: (name: string, root: string, index: Db) => void): Promise<HubIndexResult> {
   const result: HubIndexResult = { brains: [] };
   db.exec('BEGIN');
   try {
@@ -466,8 +466,11 @@ export async function indexHub(hub: Brain, db: Db): Promise<HubIndexResult> {
         continue;
       }
       const opened = await openFresh(openBrain(root));
-      const rows = opened.db.prepare("SELECT id, type, title, status, created, due, assignee, tags, path, json_extract(fields, '$.serves') AS serves, json_extract(fields, '$.covers') AS covers, json_extract(fields, '$.measure') AS measure, json_extract(fields, '$.done_when') AS done_when, json_extract(meta, '$.plan_path') AS plan, json_extract(meta, '$.plan_id') AS plan_id, json_extract(meta, '$.plan_brain') AS plan_brain, json_extract(fields, '$.managed_by') AS managed_by, json_extract(fields, '$.ranking') AS ranking, json_extract(fields, '$.project') AS project, json_extract(fields, '$.left_off') AS left_off, json_extract(fields, '$.blocked_by') AS blocked_by FROM records").all();
-      opened.db.close();
+      let rows: Record<string, unknown>[];
+      try {
+        onSource?.(c.name, root, opened.db);
+        rows = opened.db.prepare("SELECT id, type, title, status, created, due, assignee, tags, path, json_extract(fields, '$.serves') AS serves, json_extract(fields, '$.covers') AS covers, json_extract(fields, '$.measure') AS measure, json_extract(fields, '$.done_when') AS done_when, json_extract(meta, '$.plan_path') AS plan, json_extract(meta, '$.plan_id') AS plan_id, json_extract(meta, '$.plan_brain') AS plan_brain, json_extract(fields, '$.managed_by') AS managed_by, json_extract(fields, '$.ranking') AS ranking, json_extract(fields, '$.project') AS project, json_extract(fields, '$.left_off') AS left_off, json_extract(fields, '$.blocked_by') AS blocked_by FROM records").all();
+      } finally { opened.db.close(); }
       for (const r of rows) {
         ins.run(`${c.name}/${r.id}`, c.name, ord, String(r.id), r.type, r.title, r.status, r.created, r.due ?? null, r.assignee ?? null, r.tags ?? '[]', path.join(root, 'brain', String(r.path)), r.serves ?? null, r.covers ?? null, r.measure ?? null, r.done_when ?? null, r.plan ?? null, r.plan_id == null ? null : String(r.plan_id), r.plan_brain ?? null, r.managed_by ?? null, r.ranking == null ? null : String(r.ranking), r.project ?? null, r.left_off == null ? null : String(r.left_off), r.blocked_by ?? null);
       }

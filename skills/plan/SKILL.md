@@ -27,6 +27,24 @@ Generate a new plan or resume an existing one. Routing is based on the argument:
 - **`NNN issue <slice>`** or **`issue <topic>`** -> Issue mode (see **Issue Mode**): create or bring current one issue — a slice's as it starts, or a standalone one
 - **Topic, description, or no argument** -> Generate flow (research + brainstorm + write plan file)
 
+## Portable execution
+
+Write each approved phase so another provider can resume it from the repository alone.
+Immediately after Size put `**Depends on:** 1, 2 · **Owner:** repo/path and responsibility`
+or use `None` for an independent phase. List direct prerequisites only. Replace the starter
+template’s serial defaults with the actual graph. Include affected repositories, likely files,
+the acceptance check and the expected observable result. Link open decisions to the phases
+they hold. State in Handoff whether to execute directly (short serial work), orchestrate
+(interactive decisions) or swarm (settled unattended work), and why. Resolve model choices
+when running, respecting explicit owner pins.
+
+On resume use the CLI’s `ready` list as dependency candidates. Check claims, owner questions,
+task states and conflicting territory before dispatch. A banner cannot override a dependency.
+Repair malformed references and cycles before executing affected phases. For old plans
+without dependency lines preserve the original order and banner without rewriting the file.
+Report progress, revision, scoped evidence and the next action in a portable handoff even
+when a host also offers a thread link.
+
 ## Shared workflow
 
 Use the same commands from .agents/skills and .claude/skills. Substitute the current

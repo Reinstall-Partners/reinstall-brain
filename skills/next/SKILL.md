@@ -4,6 +4,11 @@ description: Say what to work on now, in one line, and do it once the user agree
 argument-hint: "[words|loop]"
 ---
 
+In T3, a pick.thread is a local hint. Read it with t3_thread_read. Offer only its returned link
+when the project and work still match. Never transfer ownership or launch a thread automatically.
+On missing access, stale context or standalone hosts, use the Brain handoff and current checkout.
+
+
 # Next
 
 Quiet on purpose: one recommendation, one confirmation, the work, then stop. No menus, no goal talk, no

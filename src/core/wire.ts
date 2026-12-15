@@ -52,7 +52,7 @@ export function isBrainHook(command: string, script: string): boolean {
   return new RegExp(String.raw`(?:${pkg}|${legacy})/hooks/${escapeRe(script)}(?=$|["'\s;])`).test(normalized);
 }
 
-const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic|plan|orchestrate|swarm)$/;
+const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic|plan|orchestrate|swarm|ci)$/;
 const AGENT_RE = /reinstall-brain[\\/]+agents[\\/]+[^\\/]+\.md$/;
 
 export type Role = 'brain' | 'hub';
@@ -87,7 +87,7 @@ export function sourceRoot(): { abs: string; shown: string; viaPointer: boolean 
 }
 
 /** The skills every brain gets: the brain itself, what to do next, and the planning skills built on it. */
-const BRAIN_SKILLS = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'cross-model', 'sub-switcher'];
+const BRAIN_SKILLS = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'cross-model', 'sub-switcher', 'ci'];
 
 export function skillsFor(role: Role): string[] {
   return role === 'hub' ? [...BRAIN_SKILLS, 'hub'] : [...BRAIN_SKILLS];

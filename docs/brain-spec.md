@@ -629,3 +629,20 @@ explained in `hooks/usage.mjs`'s header.
 
 `format` in `brain.yaml` is this spec's major version. Tools refuse to write to a brain with a newer
 format than they know, and may read it.
+
+## Continuous improvement
+
+A `ci` record lives in `brain/ci/`. Its status is observing, proposed, accepted, implemented or
+dismissed. It never enters the task queue. The built-in path type works in existing brains
+without a configuration change. The first observation creates the folder.
+`reinstall-brain ci observe` groups events by `meta.key` and appends to `meta.observations` under
+the project write lock. A repeated event ID within a topic is idempotent. Each event identifies
+the author, date, kind and evidence. Optional fields cover context, effort and verified outcomes.
+`reinstall-brain ci set` records a reason and preserves prior decisions in the log.
+
+Use `reinstall-brain ci list`, `reinstall-brain ci search "terms"` and `reinstall-brain ci stats`
+with `--json` for structured results. Search matches all terms across the title, body, tags and
+metadata. Filter by `--status` or use `--local` to exclude spokes. Each brain's disposable index
+stores the record. Hub queries collect from the same refreshed sources used for other hub views
+in memory, count distinct topic/event pairs, preserve source paths and warn about missing spokes.
+The routing evidence array counts a run once even when it informed multiple topics.
