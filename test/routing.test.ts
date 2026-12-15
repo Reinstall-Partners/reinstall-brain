@@ -20,6 +20,9 @@ describe('delegation policy', () => {
         const source = readFileSync(path.join(skills, skill, 'SKILL.md'), 'utf8');
         expect(source).toContain('route.mjs');
         expect(source).toContain('Host support');
+        for (const term of ['rb workers reserve', 'strategy', 'backend'])
+          expect(source).toContain(term);
+        expect(source).not.toMatch(/never a fable (worker|subagent)/i);
       }
       expect(choose({work: 'tiny'})).toMatchObject({ dispatch: 'inline', review: 'direct' });
       rmSync(path.join(skills, 'swarm'), { recursive: true });

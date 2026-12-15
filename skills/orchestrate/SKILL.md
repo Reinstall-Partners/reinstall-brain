@@ -106,7 +106,10 @@ own rules. A brief never asks an agent to do them.
 
 ## Models and effort
 
-Read **Model tiers** in the sibling swarm skill (`../swarm/SKILL.md`). Use `rb workers reserve` for every dispatch. Classify deep analysis as `strategy` and server implementation as `backend`. The rules in
+Read **Model tiers** in the sibling swarm skill (`../swarm/SKILL.md`). The compatibility
+helper `route.mjs` cannot see the installed policy or current usage on its own. Use
+`rb workers reserve` for every dispatch. Classify deep analysis as `strategy` and
+server implementation as `backend`. The rules in
 **Evidence and review** govern this session, including fixes, pinning and account fallback.
 Record the requested and served pair (unknown if unavailable), reason, route and evidence in
 the handoff. Skip separate review for routine proven work. Review one unresolved risk once,
