@@ -41,6 +41,11 @@ All project knowledge lives in `brain/`: one markdown file per record, committed
 - **Long documents** (plans, research, specs) live in their own files; a record points at one with
   `--set docs=<path relative to brain/>`.
 
+- **Keep the goal in view.** Choose the simplest change that advances the plan or epic. Before
+  adding a test or repeating a check, ask what decision the result could change. If the next action
+  is already clear, take it. Fix a reproduced problem, verify the affected path once and reuse
+  passing evidence for unchanged work. Note unrelated findings and move on. Keep required safety
+  checks and release reviews. Apply the same stopping rule to delegated work.
 - **Ordinary work:** When authorized by the host and project, delegate independent deliverables if
   the time saved exceeds briefing and integration. Check ownership first. Keep quick or serial work
   inline. Honor opt-outs. For each handoff use `rb workers reserve -` with the full eligible host
