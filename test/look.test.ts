@@ -34,6 +34,7 @@ describe('look-port', () => {
     expect(port(s, '--profile', 'acme')).toBe('9616');
     writeFileSync(file, JSON.stringify([{ profile: 'widgets', port: 9615, pid: process.pid }]));
     expect(port(s)).toBe('9615');
+    expect(port(s, '--pid')).toBe(`9615 ${process.pid}`);
     writeFileSync(file, JSON.stringify([{ profile: 'widgets', port: 9615, pid: 2 ** 22 + 7 }]));
     expect(port(s)).toBe('');
   });
