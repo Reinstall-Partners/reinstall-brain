@@ -10,6 +10,7 @@ import { locateBrain, openBrain } from '../core/brain.js';
 import { devFolder, listHubs } from '../core/hub.js';
 import { meter, type MeterNode } from '../core/meter.js';
 import { watchSubs } from '../core/meter-subs.js';
+import { machineJobs } from '../core/jobs.js';
 import { renderMeter, renderOptions } from '../core/meter-render.js';
 import {
   brainsIn, buildMachine, frameFor, keyAction, renderFrame, resolve, startState, step, type MachineTree, type NavState,
@@ -108,7 +109,7 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
       const r = meter(b, ref);
       files.add(r.file);
       linkedFiles(r.root, b.root, files);
-      return renderMeter(r, { ...renderOptions(state.detail), width: Math.min(120, Math.max(80, process.stdout.columns || 100)) }).split('\n');
+      return renderMeter(r, { ...renderOptions(state.detail), width: Math.min(120, Math.max(80, process.stdout.columns || 100)) }, machineJobs()).split('\n');
     } catch (e) {
       return [String((e as Error)?.message ?? e).split('\n')[0]];
     }

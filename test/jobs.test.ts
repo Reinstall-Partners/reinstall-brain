@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { initBrain } from '../src/core/ops.js';
 import { openBrain } from '../src/core/brain.js';
-import { meter } from '../src/core/meter.js';
+import { meter, meterFile } from '../src/core/meter.js';
 import { renderMeter, renderOverview } from '../src/core/meter-render.js';
 import { brainOverview, meterOverview } from '../src/core/meter-hub.js';
 import { buildMachine, frameFor, renderFrame, step, type NavState } from '../src/core/meter-nav.js';
@@ -221,6 +221,19 @@ describe('the monitor (in this process, short samples)', () => {
 });
 
 describe('meter, the overview and the navigator', () => {
+  it('keeps a job from another project above both plan and epic titles', () => {
+    jobCommand(['start', 'sync'], { count: `lines:${PLAN_FILE()}` }, root, null);
+    for (const kind of ['epic', 'plan'] as const) {
+      const other = path.join(tmp, 'other');
+      const file = path.join(other, 'brain', kind + 's', '002_2026-01-01_other.md');
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, kind === 'plan' ? PLAN : '# Epic 002: other\n\n### Track A: parts\n');
+      const report = meterFile(file, kind, { root: other });
+      expect(renderMeter(report, OPTS, machineJobs())).toMatch(/^Active jobs\n  ⧗ sync \(acme\).*\n\n/);
+      expect(report.jobs).toBeUndefined();
+    }
+  });
+
   it('active jobs lead each view, finished jobs stay below, and only totals get bars', () => {
     const out = path.join(tmp, 'rows.txt');
     writeFileSync(out, 'a\nb\nc\n');
@@ -229,7 +242,7 @@ describe('meter, the overview and the navigator', () => {
     const id = (a.lines[0]);
     expect(id).toMatch(/^[0-9a-f]{6}$/);
     jobCommand(['start', 'tiles'], { count: `files:${tmp}:*.txt` }, root, null);
-    const text = renderMeter(meter(scope, 'plan:001'), OPTS);
+    const text = renderMeter(meter(scope, 'plan:001'), OPTS, machineJobs());
     const lines = text.split('\n');
     const phase2 = lines.findIndex((l) => /^\s*◆?\s*2\s/.test(l));
     expect(lines[0]).toBe('Active jobs');

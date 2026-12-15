@@ -205,7 +205,7 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
         files.add(target.file);
         const r = meter(scope, ref);
         linkedFiles(r.root, target.brain.root, files);
-        text = renderMeter(r, renderOptions(detail));
+        text = renderMeter(r, renderOptions(detail), machineJobs());
       } else {
         const o = meterOverview(scope);
         for (const r of o.rows) files.add(r.file);

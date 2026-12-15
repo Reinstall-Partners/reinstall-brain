@@ -27,7 +27,7 @@ import {
 } from '../core/ops.js';
 import { parseArgs, preflight } from './args.js';
 import { claimCommand, jobCommand, meterLive } from './live.js';
-import { runMonitor } from '../core/jobs.js';
+import { machineJobs, runMonitor } from '../core/jobs.js';
 import { ciCommand } from './ci.js';
 import { meterNavigate } from './nav.js';
 
@@ -383,7 +383,7 @@ async function main(argv: string[]): Promise<number> {
         return 0;
       }
       const r = meter(requireBrain(), pos[0]);
-      out(r, () => console.log(renderMeter(r, renderOptions(a.flag('detail'))) + suffix));
+      out(r, () => console.log(renderMeter(r, renderOptions(a.flag('detail')), machineJobs()) + suffix));
       return 0;
     }
     case 'job': {

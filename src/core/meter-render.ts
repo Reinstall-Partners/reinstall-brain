@@ -5,6 +5,7 @@
 // A row whose items have no countable hours left shows its real state ("waiting on sam", "done") and never
 // "100%"; a row whose only work left is parked or waiting shows that, with its hours (both count: D9, D10). Colour is added only when asked for (the CLI asks on a TTY with NO_COLOR unset).
 
+import { basename } from 'node:path';
 import { DEFAULT_HOURS_ITEMS, type MeterFigures, type MeterLive, type MeterNode, type MeterReport } from './meter.js';
 import { elapsedText } from './progress.js';
 import type { MeterOverview } from './meter-hub.js';
@@ -152,7 +153,7 @@ function wrap(text: string, width: number, hang: number): string[] {
 const idList = (ids: string[]) => ids.join(', ');
 
 /** The display, as lines of text joined by newlines (no trailing newline). */
-export function renderMeter(r: MeterReport, opts: RenderOptions): string {
+export function renderMeter(r: MeterReport, opts: RenderOptions, jobs: Job[] = []): string {
   const width = Math.max(60, opts.width);
   const paint: Paint = opts.color ? (code, s) => (s ? `\x1b[${code}m${s}\x1b[0m` : s) : (_c, s) => s;
   const f = r.figures;
@@ -169,9 +170,15 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
   };
   collect(r.root);
   for (const j of r.jobs ?? []) if (!ENDED_STATES.has(j.state)) active.set(j.id, j);
+  // Keep the report's fresh samples when the machine registry also lists the job.
+  const local = new Set(active.keys());
+  for (const j of jobs) if (!ENDED_STATES.has(j.state) && !active.has(j.id)) active.set(j.id, j);
   if (active.size) {
     out.push(paint('1', 'Active jobs'));
-    for (const j of active.values()) out.push(jobLine(j, 2, width, paint, j.item ?? ''));
+    for (const j of active.values()) {
+      const label = local.has(j.id) ? j.item ?? '' : [basename(j.root), j.ref, j.item].filter(Boolean).join(' ');
+      out.push(jobLine(j, 2, width, paint, label));
+    }
     out.push('');
   }
 
