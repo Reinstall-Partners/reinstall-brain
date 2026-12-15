@@ -181,36 +181,58 @@ if (!args.includes('--no-codex') && fs.existsSync(CODEX)) {
   }
 }
 
-// 7. Antigravity / Gemini: the session hook in ~/.gemini/config/hooks.json (a JSON merge: other hooks are kept).
-const GEMINI = path.join(os.homedir(), '.gemini');
-if (!args.includes('--no-antigravity') && !args.includes('--no-gemini') && fs.existsSync(GEMINI)) {
-  const dir = path.join(GEMINI, 'config');
-  const file = path.join(dir, 'hooks.json');
-  let cfg = {};
-  try {
-    cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch (e) {
-    if (fs.existsSync(file)) {
-      say('[skip] ~/.gemini/config/hooks.json is not valid JSON; add the reinstall-brain hook by hand (see README, Agents)');
-      cfg = null;
-    }
-  }
-  if (cfg) {
-    const command = 'node ~/.reinstall-brain/hooks/session-start.mjs --agent antigravity';
-    const entry = cfg['reinstall-brain'];
-    const handlers = Array.isArray(entry?.SessionStart) ? entry.SessionStart : [];
-    const ours = handlers.find((h) => typeof h?.command === 'string' && /reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/.test(h.command));
-    if (ours && ours.command === command) {
-      say('[ok] Antigravity loads the brain at session start (~/.gemini/config/hooks.json)');
-    } else {
-      if (ours) Object.assign(ours, { type: 'command', command, timeout: 20 });
-      else handlers.push({ type: 'command', command, timeout: 20 });
-      cfg['reinstall-brain'] = { ...(entry && typeof entry === 'object' ? entry : {}), SessionStart: handlers };
-      if (!dryRun) {
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(file, `${JSON.stringify(cfg, null, 2)}\n`);
+// 7. Antigravity / Gemini: the session hook in ~/.gemini/config/hooks.json (and any T3 Code Antigravity
+// profile dirs under ~/.t3/userdata/providers/antigravity/*), as a JSON merge so other hooks stay.
+if (!args.includes('--no-antigravity') && !args.includes('--no-gemini')) {
+  const homes = [];
+  const seen = new Set();
+  const addHome = (p) => {
+    if (!p || !fs.existsSync(p)) return;
+    const r = real(p) || p;
+    if (seen.has(r)) return;
+    seen.add(r);
+    homes.push(p);
+  };
+  addHome(path.join(os.homedir(), '.gemini'));
+  if (process.env.GEMINI_HOME) addHome(process.env.GEMINI_HOME);
+  const t3Agy = path.join(os.homedir(), '.t3', 'userdata', 'providers', 'antigravity');
+  if (fs.existsSync(t3Agy)) {
+    try {
+      for (const e of fs.readdirSync(t3Agy, { withFileTypes: true })) {
+        if (e.isDirectory()) addHome(path.join(t3Agy, e.name));
       }
-      say("[antigravity] added the brain's session hook to ~/.gemini/config/hooks.json.");
+    } catch {}
+  }
+  const tilde = (p) => (p.startsWith(os.homedir() + path.sep) ? `~/${p.slice(os.homedir().length + 1).split(path.sep).join('/')}` : p);
+  for (const GEMINI of homes) {
+    const dir = path.join(GEMINI, 'config');
+    const file = path.join(dir, 'hooks.json');
+    let cfg = {};
+    try {
+      cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (e) {
+      if (fs.existsSync(file)) {
+        say(`[skip] ${tilde(file)} is not valid JSON; add the reinstall-brain hook by hand (see README, Agents)`);
+        cfg = null;
+      }
+    }
+    if (cfg) {
+      const command = 'node ~/.reinstall-brain/hooks/session-start.mjs --agent antigravity';
+      const entry = cfg['reinstall-brain'];
+      const handlers = Array.isArray(entry?.SessionStart) ? entry.SessionStart : [];
+      const ours = handlers.find((h) => typeof h?.command === 'string' && /reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/.test(h.command));
+      if (ours && ours.command === command) {
+        say(`[ok] Antigravity loads the brain at session start (${tilde(file)})`);
+      } else {
+        if (ours) Object.assign(ours, { type: 'command', command, timeout: 20 });
+        else handlers.push({ type: 'command', command, timeout: 20 });
+        cfg['reinstall-brain'] = { ...(entry && typeof entry === 'object' ? entry : {}), SessionStart: handlers };
+        if (!dryRun) {
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(file, `${JSON.stringify(cfg, null, 2)}\n`);
+        }
+        say(`[antigravity] added the brain's session hook to ${tilde(file)}.`);
+      }
     }
   }
 }

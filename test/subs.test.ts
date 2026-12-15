@@ -471,4 +471,31 @@ describe('antigravity / gemini', () => {
     expect(msg).toContain('Plan usage (account antigravity): 5-hour 3%');
     expect(msg).toContain('weekly 13%');
   });
+
+  it('shared project memory loads for antigravity, gemini, and plain --text context', () => {
+    const repo = path.join(base, 'memproj');
+    mkdirSync(path.join(repo, 'brain', 'memory'), { recursive: true });
+    writeFileSync(path.join(repo, 'brain', 'brain.yaml'), 'format: 1\nname: memproj\ntitle: MemProj\nmemory:\n  inRepo: true\n');
+    writeFileSync(path.join(repo, 'brain', 'memory', 'MEMORY.md'), '- [note](feedback_example.md) — Remember this shared rule\n');
+
+    const hook = spawnSync(process.execPath, [path.join(ROOT, 'hooks/session-start.mjs'), '--agent', 'antigravity'], {
+      env: { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' },
+      input: JSON.stringify({ workspacePaths: [repo], modelName: 'gemini-4-neon' }),
+      encoding: 'utf8',
+    });
+    expect(hook.status).toBe(0);
+    const msg = JSON.parse(hook.stdout).injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    expect(msg).toContain('## Shared project memory (Claude, Codex, Gemini)');
+    expect(msg).toContain('Remember this shared rule');
+    expect(msg).toContain('model gemini-4-neon');
+
+    const text = spawnSync(process.execPath, [path.join(ROOT, 'hooks/session-start.mjs'), '--text', '--agent', 'agent'], {
+      cwd: repo,
+      env: { ...env, CLAUDE_PROJECT_DIR: '', REINSTALL_BRAIN_USAGE_OFFLINE: '1' },
+      encoding: 'utf8',
+    });
+    expect(text.status).toBe(0);
+    expect(text.stdout).toContain('## Shared project memory (Claude, Codex, Gemini)');
+    expect(text.stdout).toContain('Remember this shared rule');
+  });
 });

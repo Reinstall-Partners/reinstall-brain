@@ -262,7 +262,7 @@ export function codexMemoryContext(root) {
   const preview = index.length > limit ? index.slice(0, limit).split('\n').slice(0, -1).join('\n')
     + '\nRead the rest in brain/memory/MEMORY.md.' : index;
   return [
-    '## Shared project memory for Codex and Claude',
+    '## Shared project memory (Claude, Codex, Gemini)',
     'Read brain/README.md before records and open relevant notes from the index below before acting.',
     'Save durable user corrections, preferences and project knowledge here in brain/memory/. Update an existing note in place when possible. Keep secrets and transient status out.',
     'Use Claude’s Markdown format. Name files <type>_<short_slug>.md with YAML front matter containing name, description and nested metadata (node_type: memory, type: feedback, user, project or reference, modified: UTC ISO timestamp). Preserve existing metadata. For feedback, give the rule, **Why:** and **How to apply:**.',

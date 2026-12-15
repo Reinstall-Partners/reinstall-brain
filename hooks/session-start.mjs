@@ -173,7 +173,7 @@ guard('project memory', () => {
   const result = ensureMemory(root, { dryRun: TEXT });
   if (result.status === 'blocked') notice(result.lines.join(' '));
   if (!['brain', 'ok'].includes(result.status)) return;
-  if (AGENT === 'codex' || IS_ANTIGRAVITY) sections.push(codexMemoryContext(root));
+  if (AGENT !== 'claude') sections.push(codexMemoryContext(root));
   if (AGENT === 'claude') sections.push('Keep project memory in brain/memory/. Commit your own memory changes and MEMORY.md index entries together before finishing.');
 });
 

@@ -9,7 +9,7 @@ export function detectEnvironment({env = process.env, agent, input = {}} = {}) {
   const tools = Array.isArray(input?.tools) ? input.tools.map(t => label(t?.name ?? t)).filter(Boolean) : [];
   const t3 = !!env.T3CODE_THREAD_ID || tools.some(t => /^mcp__t3_code(_direct)?__/.test(t));
   return {host: t3 ? 't3' : provider === 'unknown' ? 'unknown' : 'standalone',
-    agent: provider, model: label(input?.model?.id) || label(input?.model) || 'unknown', tools};
+    agent: provider, model: label(input?.model?.id) || label(input?.model) || label(input?.modelName) || 'unknown', tools};
 }
 export function environmentContext(options) {
   const {host,agent,model,tools} = detectEnvironment(options);
