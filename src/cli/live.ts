@@ -1,6 +1,9 @@
 // `reinstall-brain claim` and the live `meter` view: the two commands that read and write progress.jsonl.
 import { existsSync, mkdirSync, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { listMarkdown, readRecordFile } from '../core/record.js';
+import { withBrainLock } from '../core/write.js';
 import { requireBrain, type Brain } from '../core/brain.js';
 import {
   checkAlivePattern, ENDED_STATES, jobFigures, machineJobs, measureText, parseMeasure, readMeasure, refreshCount, selfCommand, startJob, stopJob,
@@ -10,7 +13,7 @@ import { meter, meterFile, resolveMeterRef, findItem, itemMark, type MeterNode }
 import { renderMeter, renderOptions, renderOverview } from '../core/meter-render.js';
 import { meterOverview } from '../core/meter-hub.js';
 import { brainsFor } from '../core/meter.js';
-import { activity, appendEvent, elapsedText, progressLog, readEvents, readStateWord, sessionId, type Claim } from '../core/progress.js';
+import { activity, appendEvent, elapsedText, progressLog, readEvents, readStateWord, sessionId, taskMark, type Claim } from '../core/progress.js';
 
 const short = (s: string) => (s.length > 12 ? s.slice(0, 8) : s);
 const brainDirOf = (root: string) => path.join(root, 'brain');
@@ -20,6 +23,29 @@ function sameItem(claimed: string, given: string): boolean {
   const a = claimed.toLowerCase();
   const b = given.toLowerCase();
   return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+}
+
+function claimTarget(scope: Brain, ref: string) {
+  const m = /^(?:([^/]+)\/)?task:([a-z0-9]{3,8})$/.exec(ref);
+  if (!m) return resolveMeterRef(scope, ref);
+  const hits = brainsFor(scope, m[1] ?? null).flatMap((brain) =>
+    listMarkdown(brain.typeDirs.get('task')!).filter((file) => path.basename(file).startsWith(m[2] + '-'))
+      .map((file) => ({ brain, file, kind: 'task' as const, id: m[2] })));
+  if (hits.length !== 1) throw new Error(hits.length ? 'ambiguous task, use <brain>/task:<id>' : 'no task ' + ref);
+  const fields = readRecordFile(hits[0].file).fields;
+  if (fields.id !== m[2] || fields.type !== 'task') throw new Error('invalid task file ' + hits[0].file);
+  return hits[0];
+}
+
+function location() {
+  const host = process.env.CLAUDE_CODE_SESSION_ID || process.env.CLAUDE_SESSION_ID ? 'claude'
+    : process.env.CODEX_THREAD_ID || process.env.CODEX_SESSION_ID ? 'codex' : 'terminal';
+  try {
+    const [worktree, revision] = execFileSync('git', ['rev-parse', '--show-toplevel', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n');
+    return { host, worktree, revision };
+  } catch {
+    return { host, worktree: process.cwd() };
+  }
 }
 
 export interface ClaimOptions {
@@ -38,7 +64,7 @@ export function claimCommand(scope: Brain, pos: string[], opts: ClaimOptions, no
     const [a, b] = pos;
     const id = b ?? (a && !/:/.test(a) ? a : undefined);
     const ref = b ? a : a && /:/.test(a) ? a : undefined;
-    const file = ref ? resolveMeterRef(scope, ref).file : undefined;
+    const file = ref ? claimTarget(scope, ref).file : undefined;
     if (file) claims = claims.filter((c) => path.resolve(c.file) === path.resolve(file));
     if (id) claims = claims.filter((c) => sameItem(c.item, id));
     if (!claims.length) return { lines: [`no claim${id ? ` on ${id}` : ''} to clear in this session (${short(session)})`], json: { cleared: [] } };
@@ -61,33 +87,57 @@ export function claimCommand(scope: Brain, pos: string[], opts: ClaimOptions, no
   }
 
   const [ref, id] = pos;
-  if (!id) throw new Error('usage: reinstall-brain claim <plan|epic>:<ref> <item id> [--state <word>]');
-  const t = resolveMeterRef(scope, ref);
-  const report = meterFile(t.file, t.kind, { root: t.brain.root });
-  const found = findItem(report.root, t.kind, id);
-  if ('error' in found) throw new Error(`${ref}: ${found.error}`);
-  const item = found.item;
-  const mark = itemMark(found.node as MeterNode);
-  const logs = [own, progressLog(t.brain.dir)];
-  const base = { session, ref, file: t.file, kind: t.kind, root: t.brain.root, item, mark };
-
-  const have = mine().find((c) => path.resolve(c.file) === path.resolve(t.file) && c.item === item);
-
-  if (opts.state !== undefined) {
-    const word = readStateWord(opts.state);
-    if (!word) throw new Error(`"${opts.state}" is not a state word: done, running, blocked, waiting:<who>, parked`);
-    // A word without a claim would change nothing (the fold drops it): refuse, and say how to claim.
-    if (!have) throw new Error(`no claim on ${ref} ${item} in this session (${short(session)}); claim it first with \`reinstall-brain claim ${ref} ${item}\`, then give the word`);
-    appendEvent(logs, { ev: 'state', ...base, word });
-    if (word === 'done') appendEvent(logs, { ev: 'clear', session, ref, file: t.file, item });
-    return { lines: [`${ref} ${item}: ${word}${word === 'done' ? ', claim cleared' : ' (recorded)'}`], json: { ref, item, word } };
+  const t = claimTarget(scope, ref);
+  let item: string;
+  let mark: string;
+  let phase: string | undefined;
+  if (t.kind === 'task') {
+    if (id && id !== t.id) throw new Error('use claim task:<id> without an additional item');
+    item = t.id;
+    mark = taskMark(t.file);
+  } else {
+    if (!id) throw new Error('usage: reinstall-brain claim <plan|epic>:<ref> <item id> [--state <word>]');
+    const report = meterFile(t.file, t.kind, { root: t.brain.root });
+    const found = findItem(report.root, t.kind, id);
+    if ('error' in found) throw new Error(`${ref}: ${found.error}`);
+    item = found.item;
+    mark = itemMark(found.node as MeterNode);
+    if (found.node.kind === 'unit') phase = report.root.children.find((p) => p.children.includes(found.node))?.id;
   }
+  const logs = [progressLog(t.brain.dir), own];
+  const base = { session, ref, file: t.file, kind: t.kind, root: t.brain.root, item, mark, phase, ...location() };
 
-  if (have) {
-    return { lines: [`already claimed: ${ref} ${item} (${elapsedText(Math.max(0, Math.floor((now - Date.parse(have.since)) / 60_000)))} ago)`], json: { claim: have } };
-  }
-  appendEvent(logs, { ev: 'claim', ...base });
-  return { lines: [`claimed ${ref} ${item} for session ${short(session)}`], json: { ref, item, session } };
+  // Serialize check and append against the file's owning brain, even for a hub dispatch.
+  return withBrainLock(t.brain.dir, () => {
+    const active = activity(readEvents(logs[0]), now).claims.filter((c) => path.resolve(c.file) === path.resolve(t.file));
+    const have = active.find((c) => c.session === session && c.item === item);
+    const other = active.find((c) => c.session !== session && (c.item === item || c.phase === item || c.item === phase));
+    if (other) throw new Error(`${ref} ${item} already claimed by session ${short(other.session)}`);
+    if (opts.state !== undefined) {
+      const word = readStateWord(opts.state);
+      if (!word) throw new Error(`"${opts.state}" is not a state word: done, running, blocked, waiting:<who>, parked`);
+      // A word without a claim would change nothing (the fold drops it): refuse, and say how to claim.
+      if (!have) throw new Error(`no claim on ${ref} ${item} in this session (${short(session)}); claim it first with \`reinstall-brain claim ${ref} ${item}\`, then give the word`);
+      appendEvent(logs, { ev: 'state', ...base, word });
+      if (word === 'done') appendEvent(logs, { ev: 'clear', session, ref, file: t.file, item });
+      return { lines: [`${ref} ${item}: ${word}${word === 'done' ? ', claim cleared' : ' (recorded)'}`], json: { ref, item, word } };
+    }
+
+    if (have) {
+      return { lines: [`already claimed: ${ref} ${item} (${elapsedText(Math.max(0, Math.floor((now - Date.parse(have.since)) / 60_000)))} ago)`], json: { claim: have } };
+    }
+    // A linked phase already has a claim key in its owning plan. Never create
+    // a second key through the task, including when the plan lives in a hub.
+    if (t.kind === 'task') {
+      const fields = readRecordFile(t.file).fields;
+      const meta = fields.meta as Record<string, unknown> | undefined;
+      if (meta?.plan_path || meta?.plan_id || fields.plan_path || fields.plan_id) {
+        throw new Error('task: is for standalone tasks. Claim the linked plan:<ref> <phase> in its owning brain');
+      }
+    }
+    appendEvent(logs, { ev: 'claim', ...base });
+    return { lines: [`claimed ${ref} ${item} for session ${short(session)}`], json: { ref, item, session } };
+  });
 }
 
 /** Linked plan files under a report's tree (absolute). */

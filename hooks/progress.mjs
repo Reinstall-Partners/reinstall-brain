@@ -62,8 +62,10 @@ try {
             }
             return reports.get(k);
           };
+          const readTask = claims.some((c) => c.kind === 'task') ? (await import(new URL('record.js', dist))).readRecordFile : null;
           const look = (c) => {
             try {
+              if (c.kind === 'task') return { node: { state: readTask(c.file).fields.status }, mark: p.taskMark(c.file) };
               const f = findItem(report(c, false).root, c.kind, c.item);
               return 'error' in f ? null : { node: f.node, mark: itemMark(f.node) };
             } catch {
@@ -71,6 +73,7 @@ try {
             }
           };
           const expected = (c) => {
+            if (c.kind === 'task') return 0;
             try {
               const r = report(c, true);
               const f = findItem(r.root, c.kind, c.item);

@@ -1,3 +1,4 @@
+import { readPlan, phaseId } from './plans.js';
 import { statSync, mkdirSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { openDb, type Db } from './sqlite.js';
@@ -101,7 +102,7 @@ export async function openIndex(brain: Brain, opts: { rebuild?: boolean } = {}):
     rmSync(file);
     db = await openDb(file);
   }
-  db.exec('PRAGMA journal_mode=WAL;');
+  db.exec('PRAGMA busy_timeout=10000; PRAGMA journal_mode=WAL;');
   db.exec(SCHEMA);
   db.prepare("INSERT OR REPLACE INTO info(key, value) VALUES ('index_version', ?)").run(String(INDEX_VERSION));
   return db;
@@ -142,9 +143,6 @@ function toRow(fields: Fields) {
 export function refresh(brain: Brain, db: Db): RefreshResult {
   const result: RefreshResult = { scanned: 0, added: 0, updated: 0, removed: 0, errors: [] };
   const known = new Map<string, { mtime: number; size: number }>();
-  for (const r of db.prepare('SELECT path, mtime, size FROM files').all()) {
-    known.set(String(r.path), { mtime: Number(r.mtime), size: Number(r.size) });
-  }
   const insertRec = db.prepare(
     `INSERT INTO records (path, ${COLUMNS.join(', ')}, importance, tags, blocked_by, docs, meta, fields, body)
      VALUES (?, ${COLUMNS.map(() => '?').join(', ')}, ?, ?, ?, ?, ?, ?, ?)`,
@@ -164,8 +162,11 @@ export function refresh(brain: Brain, db: Db): RefreshResult {
     }
   };
 
-  db.exec('BEGIN');
+  db.exec('BEGIN IMMEDIATE');
   try {
+    for (const r of db.prepare('SELECT path, mtime, size FROM files').all()) {
+      known.set(String(r.path), { mtime: Number(r.mtime), size: Number(r.size) });
+    }
     const present = new Set<string>();
     for (const { file, typeFromFolder } of recordFiles(brain)) {
       result.scanned++;
@@ -294,15 +295,9 @@ export interface PlanDrift {
 
 /** Phase numbers (as written, "3" or "3b") a plan file marks `**Status:** done` under their phase heading. */
 export function donePhases(planText: string): Set<string> {
-  const done = new Set<string>();
-  let phase: string | null = null;
-  for (const line of planText.split(/\r?\n/)) {
-    const h = /^#{2,4}\s+Phase\s+(\d+[a-z]?)\b/i.exec(line);
-    if (h) { phase = h[1].toLowerCase(); continue; }
-    if (/^#{1,4}\s/.test(line)) { phase = null; continue; }
-    if (phase && /^\*\*Status:\*\*\s*done\b/i.test(line.trim())) done.add(phase);
-  }
-  return done;
+  return new Set(readPlan(planText).phases
+    .filter(ph => !ph.warning && ph.done && /^done\b/i.test(ph.status ?? ''))
+    .map(ph => ph.num));
 }
 
 /** Open tasks titled "… Phase N …" whose plan (meta.plan_path) marks that phase done. */
@@ -311,14 +306,13 @@ export function planDrift(brain: Brain, db: Db): PlanDrift[] {
   const cache = new Map<string, Set<string> | null>();
   const out: PlanDrift[] = [];
   for (const r of rows) {
-    const m = /\bPhase\s+(\d+[a-z]?)\b/i.exec(String(r.title));
-    if (!m) continue;
+    const phase = phaseId(String(r.title));
+    if (!phase) continue;
     const plan = String(r.plan);
     if (!cache.has(plan)) {
       const file = path.join(brain.root, plan);
       cache.set(plan, existsSync(file) ? donePhases(readFileSync(file, 'utf8')) : null);
     }
-    const phase = m[1].toLowerCase();
     if (cache.get(plan)?.has(phase)) out.push({ id: String(r.id), path: String(r.path), title: String(r.title), status: String(r.status), plan, phase });
   }
   return out;

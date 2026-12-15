@@ -46,3 +46,8 @@ describe('plan drift', () => {
     })();
   });
 });
+
+it('never closes a task from a fenced example, duplicate heading or conflicting checklist', () => {
+  const text = '### Phase 1\n~~~md\n**Status:** done\n~~~\n### Phase 2\n**Status:** done\n- [ ] open\n### Phase 3\n**Status:** done\n### Phase 3\n';
+  expect([...donePhases(text)]).toEqual([]);
+});

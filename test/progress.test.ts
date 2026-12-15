@@ -114,6 +114,16 @@ describe('claim', () => {
     expect(findItem(e.root, 'epic', '3')).toMatchObject({ error: expect.stringMatching(/its slices: S1, S2, S3/) });
   });
 
+  it('excludes duplicate units and whole-phase claims while allowing siblings', () => {
+    const b = openBrain(root);
+    claimCommand(b, ['plan:001', 'U2'], { clear: false });
+    process.env.REINSTALL_BRAIN_SESSION = 'sess-acme-2';
+    expect(() => claimCommand(b, ['plan:001', '3/U2'], { clear: false })).toThrow(/already claimed/);
+    expect(() => claimCommand(b, ['plan:001', '3'], { clear: false })).toThrow(/already claimed/);
+    claimCommand(b, ['plan:001', '3/U1'], { clear: false });
+    expect(activity(readEvents(log())).claims.map(c => c.item)).toEqual(['U2', '3/U1']);
+  });
+
   it('claims, lists, refuses an unknown item, records a word, and done clears', () => {
     const b = openBrain(root);
     expect(claimCommand(b, [], { clear: false }).lines).toEqual(['no claims in this session (sess-acme-1)']);

@@ -1,3 +1,4 @@
+import { readPlan, planMatches, phaseId } from './plans.js';
 // A hub is a brain whose brain.yaml lists other brains, its spokes, under `spokes:` (older hubs:
 // `connects:`). Projects are ranked by the order of that list, goals and pinned tasks by priorities.md;
 // every other open task takes its place from those (see priorities()).
@@ -12,6 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { parseDocument, type Document } from 'yaml';
 import path from 'node:path';
 import os from 'node:os';
+import { withBrainLock, atomicWrite } from './write.js';
 import { openDb, type Db } from './sqlite.js';
 import { type Brain, openBrain, locateBrain, expandHome } from './brain.js';
 import { openFresh, initBrain, defaultBrainName, findRecord, updateRecord } from './ops.js';
@@ -256,22 +258,26 @@ function spokeKey(doc: Document): 'spokes' | 'connects' {
  * with both keys is left alone (lint names it). Returns whether the file changed.
  */
 export function renameConnects(hub: Brain): boolean {
-  const file = path.join(hub.dir, 'brain.yaml');
-  const doc = parseDocument(readFileSync(file, 'utf8'));
-  if (!doc.has('connects') || doc.has('spokes')) return false;
-  const pair = (doc.contents as any).items.find((it: any) => (it.key?.value ?? it.key) === 'connects');
-  if (!pair) return false;
-  if (pair.key && typeof pair.key === 'object') pair.key.value = 'spokes';
-  else pair.key = 'spokes';
-  writeFileSync(file, String(doc));
-  return true;
+  return withBrainLock(hub.dir, () => {
+    const file = path.join(hub.dir, 'brain.yaml');
+    const doc = parseDocument(readFileSync(file, 'utf8'));
+    if (!doc.has('connects') || doc.has('spokes')) return false;
+    const pair = (doc.contents as any).items.find((it: any) => (it.key?.value ?? it.key) === 'connects');
+    if (!pair) return false;
+    if (pair.key && typeof pair.key === 'object') pair.key.value = 'spokes';
+    else pair.key = 'spokes';
+    atomicWrite(file, String(doc));
+    return true;
+  });
 }
 
 function editYaml(brain: Brain, fn: (doc: Document) => void): void {
-  const file = path.join(brain.dir, 'brain.yaml');
-  const doc = parseDocument(readFileSync(file, 'utf8'));
-  fn(doc);
-  writeFileSync(file, String(doc));
+  return withBrainLock(brain.dir, () => {
+    const file = path.join(brain.dir, 'brain.yaml');
+    const doc = parseDocument(readFileSync(file, 'utf8'));
+    fn(doc);
+    atomicWrite(file, String(doc));
+  });
 }
 
 function isGitRepo(dir: string): boolean {
@@ -429,8 +435,9 @@ export interface HubIndexResult {
 }
 
 export async function openHubDb(hub: Brain): Promise<Db> {
-  mkdirSync(path.join(hub.dir, '.local'), { recursive: true });
-  const db = await openDb(path.join(hub.dir, '.local', 'hub.db'));
+  // Each command rebuilds the whole projection. A private snapshot prevents another
+  // session's schema reset from erasing this command's items during placement.
+  const db = await openDb(':memory:');
   db.exec(SCHEMA);
   return db;
 }
@@ -551,7 +558,10 @@ export function goals(hub: Brain, db: Db, opts: { prune?: boolean } = {}): { ran
     if (!r || !OPEN.includes(String(r.status))) dropped.push(k);
     else ranked.push({ ...toGoal(r), rank: ranked.length + 1 });
   }
-  if (opts.prune && dropped.length) writePrioritiesFile(hub, { goals: file.goals.filter((k) => !dropped.includes(k)), tasks: file.tasks }, titleMap(db, [...file.goals, ...file.tasks]));
+  if (opts.prune && dropped.length) withBrainLock(hub.dir, () => {
+    const current = readPrioritiesFile(hub);
+    writePrioritiesFile(hub, { goals: current.goals.filter((k) => !dropped.includes(k)), tasks: current.tasks }, titleMap(db, [...current.goals, ...current.tasks]));
+  });
   const rankedKeys = new Set(file.goals);
   const open = all.filter((r) => OPEN.includes(String(r.status)) && !rankedKeys.has(String(r.key)));
   // `ranking: off` on a goal: the owner keeps it out of the hub's ranking on purpose (a personal goal,
@@ -564,23 +574,27 @@ export function goals(hub: Brain, db: Db, opts: { prune?: boolean } = {}): { ran
 
 /** Put a goal at a position in the Goals section of priorities.md. */
 export function placeGoal(hub: Brain, db: Db, key: string, pos: Position): number {
-  const item = db.prepare('SELECT * FROM items WHERE key = ?').get(key);
-  if (!item) throw new Error(`no record "${key}" here${hub.config.hub ? ' (use <brain>/<id>)' : ''}`);
-  if (item.type !== 'goal') throw new Error(`${key} is a ${item.type}, not a goal: use place for tasks`);
-  const file = readPrioritiesFile(hub);
-  const keys = file.goals.filter((k) => k !== key);
-  const i = positionIndex(keys, pos);
-  keys.splice(i, 0, key);
-  writePrioritiesFile(hub, { goals: keys, tasks: file.tasks }, titleMap(db, [...keys, ...file.tasks]));
-  return i + 1;
+  return withBrainLock(hub.dir, () => {
+    const item = db.prepare('SELECT * FROM items WHERE key = ?').get(key);
+    if (!item) throw new Error(`no record "${key}" here${hub.config.hub ? ' (use <brain>/<id>)' : ''}`);
+    if (item.type !== 'goal') throw new Error(`${key} is a ${item.type}, not a goal: use place for tasks`);
+    const file = readPrioritiesFile(hub);
+    const keys = file.goals.filter((k) => k !== key);
+    const i = positionIndex(keys, pos);
+    keys.splice(i, 0, key);
+    writePrioritiesFile(hub, { goals: keys, tasks: file.tasks }, titleMap(db, [...keys, ...file.tasks]));
+    return i + 1;
+  });
 }
 
 export function unrankGoal(hub: Brain, db: Db, key: string): boolean {
-  const file = readPrioritiesFile(hub);
-  if (!file.goals.includes(key)) return false;
-  const keep = file.goals.filter((k) => k !== key);
-  writePrioritiesFile(hub, { goals: keep, tasks: file.tasks }, titleMap(db, [...keep, ...file.tasks]));
-  return true;
+  return withBrainLock(hub.dir, () => {
+    const file = readPrioritiesFile(hub);
+    if (!file.goals.includes(key)) return false;
+    const keep = file.goals.filter((k) => k !== key);
+    writePrioritiesFile(hub, { goals: keep, tasks: file.tasks }, titleMap(db, [...keep, ...file.tasks]));
+    return true;
+  });
 }
 
 /** Link a hub goal to project work (a project goal or a task) by key. The project's brain is not touched. */
@@ -593,7 +607,7 @@ export async function cover(hub: Brain, db: Db, goalKey: string, target: string,
     const rec = findRecord(opened, String(g.id));
     const cur = ((rec?.fields.covers as string[] | undefined) ?? []).filter((k) => k !== target);
     const next = remove ? cur : [...cur, target];
-    updateRecord(opened, String(g.id), { covers: next.length ? next : undefined });
+    updateRecord(opened, String(g.id), { covers: next.length ? next : undefined }, undefined, undefined, rec);
     return next;
   } finally {
     opened.db.close();
@@ -651,13 +665,15 @@ export function readPrioritiesFile(hub: Brain, name: string = hub.config.name): 
 }
 
 export function writePrioritiesFile(hub: Brain, lists: { goals: string[]; tasks: string[]; extra?: string }, titles: Map<string, string>): void {
-  const fmt = (keys: string[]) => keys.map((k, i) => `${i + 1}. ${fileKey(hub, k)}  ${titles.get(k) ?? ''}`.trimEnd()).join('\n');
-  const extra = lists.extra ?? readPrioritiesFile(hub).extra;
-  let text = hub.config.hub ? HEADER : BRAIN_HEADER;
-  if (lists.goals.length) text += `\n## Goals\n\n${fmt(lists.goals)}\n\n## Tasks\n`;
-  text += lists.tasks.length ? `\n${fmt(lists.tasks)}\n` : '';
-  if (extra) text += `\n${extra}\n`;
-  writeFileSync(prioritiesPath(hub), text);
+  return withBrainLock(hub.dir, () => {
+    const fmt = (keys: string[]) => keys.map((k, i) => `${i + 1}. ${fileKey(hub, k)}  ${titles.get(k) ?? ''}`.trimEnd()).join('\n');
+    const extra = lists.extra ?? readPrioritiesFile(hub).extra;
+    let text = hub.config.hub ? HEADER : BRAIN_HEADER;
+    if (lists.goals.length) text += `\n## Goals\n\n${fmt(lists.goals)}\n\n## Tasks\n`;
+    text += lists.tasks.length ? `\n${fmt(lists.tasks)}\n` : '';
+    if (extra) text += `\n${extra}\n`;
+    atomicWrite(prioritiesPath(hub), text);
+  });
 }
 
 export function readPriorities(hub: Brain): string[] {
@@ -665,10 +681,12 @@ export function readPriorities(hub: Brain): string[] {
 }
 
 export function writePriorities(hub: Brain, keys: string[], titles: Map<string, string>): void {
-  const goalsNow = readPrioritiesFile(hub).goals;
-  const all = new Map(titles);
-  for (const [k, v] of goalTitlesFromFile(hub)) if (!all.has(k)) all.set(k, v);
-  writePrioritiesFile(hub, { goals: goalsNow, tasks: keys }, all);
+  return withBrainLock(hub.dir, () => {
+    const goalsNow = readPrioritiesFile(hub).goals;
+    const all = new Map(titles);
+    for (const [k, v] of goalTitlesFromFile(hub)) if (!all.has(k)) all.set(k, v);
+    writePrioritiesFile(hub, { goals: goalsNow, tasks: keys }, all);
+  });
 }
 
 function goalTitlesFromFile(hub: Brain): Map<string, string> {
@@ -726,10 +744,10 @@ export function priorities(hub: Brain, db: Db, opts: { prune?: boolean } = {}): 
     else if (r.type !== 'task' || !OPEN.includes(String(r.status))) dropped.push(k);
     else if (!seen.has(k)) { seen.add(k); pins.push(r); }
   }
-  if (opts.prune && dropped.length) {
-    const keep = keys.filter((k) => !dropped.includes(k));
+  if (opts.prune && dropped.length) withBrainLock(hub.dir, () => {
+    const keep = readPriorities(hub).filter((k) => !dropped.includes(k));
     writePriorities(hub, keep, titleMap(db, keep));
-  }
+  });
   const pinned = new Set(pins.map((r) => String(r.key)));
   const rest = derivedOrder(hub, db, gm).filter((r) => !pinned.has(String(r.key)));
   const ranked = [...pins.map((r) => ({ r, pinned: true })), ...rest.map((r) => ({ r, pinned: false }))].map(({ r, pinned: p }, i) => ({
@@ -762,17 +780,19 @@ function planTasks(db: Db, brain: string, planPath: string): Record<string, unkn
 export function resolvePlanKey(db: Db, k: string): string {
   const pk = parsePlanKey(k);
   if (!pk) throw new Error(`${k} is not a plan key (use <brain>/plan:<plan id or path>)`);
-  const row = db.prepare("SELECT plan FROM items WHERE coalesce(plan_brain, brain) = ? AND plan IS NOT NULL AND (plan = ? OR plan_id = ?) AND type = 'task' AND status IN ('active','blocked') LIMIT 1").get(pk.brain, pk.path, pk.path);
-  if (!row) throw new Error(`no open task in ${pk.brain} belongs to plan "${pk.path}"`);
-  return `${pk.brain}/plan:${row.plan}`;
+  const root = db.prepare('SELECT root FROM brains WHERE name = ?').get(pk.brain)?.root;
+  const files = root ? planMatches(String(root), pk.path) : [];
+  if (files.length > 1) throw new Error(`${k} names ${files.length} files: ${files.map(file => pk.brain + '/plan:' + file).join(', ')}`);
+  if (!files.length || !planTasks(db, pk.brain, files[0]).length) throw new Error(`no open task in ${pk.brain} belongs to plan "${pk.path}"`);
+  return `${pk.brain}/plan:${files[0]}`;
 }
 
 function planTitle(db: Db, brain: string, planPath: string): { title: string; file: string | null } {
   const b = db.prepare('SELECT root FROM brains WHERE name = ?').get(brain);
   const file = b?.root ? path.join(String(b.root), planPath) : null;
   if (file && existsSync(file)) {
-    const h = /^#\s+(?:Plan:\s*)?(.+)$/m.exec(readFileSync(file, 'utf8'));
-    if (h) return { title: h[1].trim(), file };
+    const title = readPlan(readFileSync(file, 'utf8')).title;
+    if (title) return { title, file };
   }
   return { title: path.basename(planPath, '.md'), file };
 }
@@ -819,7 +839,7 @@ export function inboxByPlan(hub: Brain, db: Db, opts: { brain?: string } = {}): 
 
 /** "Plan 004 Phase 3: …" -> 3 (also 3b -> 3.5); null when the title names no phase. */
 export function phaseNumber(title: string): number | null {
-  const m = /\bphase\s+(\d+)([a-z])?\b/i.exec(title);
+  const m = /^(\d+)([a-z])?$/.exec(phaseId(title) ?? '');
   if (!m) return null;
   return Number(m[1]) + (m[2] ? (m[2].toLowerCase().charCodeAt(0) - 96) / 10 : 0);
 }
@@ -957,7 +977,9 @@ export async function pace(hub: Brain, db: Db, opts: { run?: boolean; author?: s
         const b = openBrain(root ?? hub.root);
         const o = await openFresh(b);
         try {
-          updateRecord(o, goal.id, {}, undefined, appendPace(rec.body, `${today}: ${row.reading} (measure_cmd${opts.author ? `, ${opts.author}` : ''})`));
+          const current = findRecord(o, goal.id);
+          if (!current) throw new Error('goal no longer exists');
+          updateRecord(o, goal.id, {}, undefined, appendPace(current.body ?? '', `${today}: ${row.reading} (measure_cmd${opts.author ? `, ${opts.author}` : ''})`), current);
         } finally {
           o.db.close();
         }
@@ -1050,14 +1072,17 @@ export async function moveRecord(hub: Brain, db: Db, key: string, toBrain: strin
       h.db.close();
     }
   }
-  const file0 = readPrioritiesFile(hub);
-  const pinned = file0.tasks.includes(key);
-  if (pinned) {
-    const tasks = file0.tasks.map((k) => (k === key ? newKey : k));
-    const titles = titleMap(db, [...file0.goals, ...tasks]);
-    titles.set(newKey, String(fields.title));
-    writePrioritiesFile(hub, { goals: file0.goals, tasks }, titles);
-  }
+  const pinned = withBrainLock(hub.dir, () => {
+    const file0 = readPrioritiesFile(hub);
+    const pinned = file0.tasks.includes(key);
+    if (pinned) {
+      const tasks = file0.tasks.map((k) => (k === key ? newKey : k));
+      const titles = titleMap(db, [...file0.goals, ...tasks]);
+      titles.set(newKey, String(fields.title));
+      writePrioritiesFile(hub, { goals: file0.goals, tasks }, titles);
+    }
+    return pinned;
+  });
   return { from: key, to: newKey, file, covers, pinned };
 }
 
@@ -1085,19 +1110,22 @@ export function projects(hub: Brain, db: Db): ProjectItem[] {
 
 /** Move a project in spokes: (its rank). Returns its new rank and the pins that still go ahead of the derived order. */
 export function placeProject(hub: Brain, db: Db, name: string, pos: Position): { rank: number; pins: string[] } {
-  const names = hub.config.spokes.map((c) => c.name);
-  if (!names.includes(name)) throw new Error(`no project "${name}" in this hub (see reinstall-hub projects)`);
-  const others = names.filter((n) => n !== name);
-  const i = positionIndex(others, pos);
-  others.splice(i, 0, name);
-  editYaml(hub, (doc) => {
-    const seq = doc.get(spokeKey(doc)) as any;
-    const items = [...seq.items];
-    const byName = new Map(items.map((n: any) => [n.get('name'), n]));
-    seq.items = others.map((n) => byName.get(n));
+  return withBrainLock(hub.dir, () => {
+    hub.config.spokes = openBrain(hub.root).config.spokes;
+    const names = hub.config.spokes.map((c) => c.name);
+    if (!names.includes(name)) throw new Error(`no project "${name}" in this hub (see reinstall-hub projects)`);
+    const others = names.filter((n) => n !== name);
+    const i = positionIndex(others, pos);
+    others.splice(i, 0, name);
+    editYaml(hub, (doc) => {
+      const seq = doc.get(spokeKey(doc)) as any;
+      const items = [...seq.items];
+      const byName = new Map(items.map((n: any) => [n.get('name'), n]));
+      seq.items = others.map((n) => byName.get(n));
+    });
+    hub.config.spokes = others.map((n) => hub.config.spokes.find((c) => c.name === n)!);
+    return { rank: i + 1, pins: readPriorities(hub) };
   });
-  hub.config.spokes = others.map((n) => hub.config.spokes.find((c) => c.name === n)!);
-  return { rank: i + 1, pins: readPriorities(hub) };
 }
 
 function titleMap(db: Db, keys: string[]): Map<string, string> {
@@ -1124,32 +1152,36 @@ export type Position = { at: number } | { above: string } | { below: string } | 
 
 /** Put one task at a position in priorities.md (moving it if it is already ranked). */
 export function place(hub: Brain, db: Db, key: string, pos: Position): number {
-  if (parsePlanKey(key)) {
-    const canonical = resolvePlanKey(db, key);
-    const keys = readPriorities(hub).filter((k) => k !== canonical);
+  return withBrainLock(hub.dir, () => {
+    if (parsePlanKey(key)) {
+      const canonical = resolvePlanKey(db, key);
+      const keys = readPriorities(hub).filter((k) => k !== canonical);
+      const i = positionIndex(keys, pos);
+      keys.splice(i, 0, canonical);
+      writePriorities(hub, keys, titleMap(db, keys));
+      return i + 1;
+    }
+    const item = db.prepare('SELECT * FROM items WHERE key = ?').get(key);
+    if (!item) throw new Error(`no item "${key}" in the hub index (run reinstall-hub index, and use <brain>/<id>)`);
+    if (item.type !== 'task') throw new Error(`${key} is a ${item.type}; only tasks are ranked`);
+    const keys = readPriorities(hub).filter((k) => k !== key);
     const i = positionIndex(keys, pos);
-    keys.splice(i, 0, canonical);
+    keys.splice(i, 0, key);
     writePriorities(hub, keys, titleMap(db, keys));
     return i + 1;
-  }
-  const item = db.prepare('SELECT * FROM items WHERE key = ?').get(key);
-  if (!item) throw new Error(`no item "${key}" in the hub index (run reinstall-hub index, and use <brain>/<id>)`);
-  if (item.type !== 'task') throw new Error(`${key} is a ${item.type}; only tasks are ranked`);
-  const keys = readPriorities(hub).filter((k) => k !== key);
-  const i = positionIndex(keys, pos);
-  keys.splice(i, 0, key);
-  writePriorities(hub, keys, titleMap(db, keys));
-  return i + 1;
+  });
 }
 
 export function unrank(hub: Brain, db: Db, key: string): boolean {
-  const keys = readPriorities(hub);
-  if (parsePlanKey(key) && !keys.includes(key)) {
-    try { key = resolvePlanKey(db, key); } catch { /* finished plan: match by the key as given */ }
-  }
-  if (!keys.includes(key)) return false;
-  const keep = keys.filter((k) => k !== key);
-  writePriorities(hub, keep, titleMap(db, keep));
-  return true;
+  return withBrainLock(hub.dir, () => {
+    const keys = readPriorities(hub);
+    if (parsePlanKey(key) && !keys.includes(key)) {
+      try { key = resolvePlanKey(db, key); } catch { /* finished plan: match by the key as given */ }
+    }
+    if (!keys.includes(key)) return false;
+    const keep = keys.filter((k) => k !== key);
+    writePriorities(hub, keep, titleMap(db, keep));
+    return true;
+  });
 }
 
