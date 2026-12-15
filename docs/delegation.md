@@ -20,11 +20,19 @@ The file lives at `$REINSTALL_BRAIN_CONFIG_DIR/workers.json` (default `~/.config
 
 - `models`: one entry per family word in the model id (`opus`, `astra`, `neon`). A model not listed is never used. Each entry has a `tier` (`best`, `better`, `good`, `utility`) and the `work` it may serve: `tiny`, `mechanical`, `standard`, `backend`, `design`, `strategy`. Optional `efforts` limits a model's efforts, and `ceiling` is the percentage of that model's own usage window at which it stops being offered (Fable's weekly allowance is read from its own window, not the account's).
 - Hard work prefers higher tiers; `mechanical` and `tiny` prefer plainer ones. Models of equal tier go in the order they are listed, so list your first choice first. Capacity still counts: a model near its limit gives way to the next.
-- `latest`: when true (the default), only the highest version of each family on each provider is offered (`gpt-6.3-astra` over `gpt-6.2-astra`). Set false to allow older versions.
-- `efforts`: the efforts tried per work class, first preferred. `default` covers any class not named. High effort still needs a named unresolved problem, and anything above it needs your direction, whatever the file says.
+- `latest`: when true (the default), only the highest version of each family across all accounts and providers is offered (`gpt-6.3-astra` over `gpt-6.2-astra`). Set false to allow older versions.
+- `efforts`: the efforts tried per work class, first preferred. `default` covers any class not named. Only low and medium can be automatic. High effort still needs a named unresolved problem, and anything above it needs your direction, whatever the file says.
 - `providers`: `onlyModelPrefixes` restricts a provider to model ids with those prefixes. `{"antigravity":{"onlyModelPrefixes":["gemini"]}}` keeps Claude and GPT offered through Antigravity out of routing.
 
-A pinned model in `rb workers preferences` still wins over the file. Fable stays off unless the file lists it.
+Pins must satisfy the policy. Fable needs a fresh reading with a future reset. For strategy, the first listed best-tier family takes precedence over capacity scoring unless a preference stack applies. Both shared and Fable limits include pending work. With the example's 60% ceiling and a four-point estimate, a reading of 56% sends strategy to Astra.
+
+### Plan budgets
+
+With a policy installed, Brain gives a larger plan more weight alongside work fit, usage and reset times. Each doubling adds four points to the score. No weight bypasses a quota ceiling. `rb workers` shows the weights and `rb workers explain -` shows how they apply. These are scheduling estimates, not guaranteed token counts or spending limits.
+
+Brain reads the current Claude Max multiplier from the local account profile and the Codex plan from usage metadata. Claude Pro has weight 1, Max uses its multiplier, and Codex Plus, Pro Lite and Pro have weights 2, 10 and 20. Unknown tiers get no score adjustment. Changes apply when the provider refreshes its tier information.
+
+Antigravity reports percentages without a plan name. Gemini starts at 4. Brain compares the median estimated work per weekly percentage point in the first three measurable batches with the latest three, bounded to weights 1–20. Concurrent workers count together. Failed batches, stale readings, resets and zero changes do not count. This needs six samples, can lag a plan change and may reflect workload mix or other use of the account. The history stays in the local worker ledger.
 
 ## Match T3 subscriptions
 

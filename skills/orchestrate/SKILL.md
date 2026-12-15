@@ -106,7 +106,7 @@ own rules. A brief never asks an agent to do them.
 
 ## Models and effort
 
-Read **Model tiers** in the sibling swarm skill (`../swarm/SKILL.md`). Its `route.mjs` and
+Read **Model tiers** in the sibling swarm skill (`../swarm/SKILL.md`). Use `rb workers reserve` for every dispatch. Classify deep analysis as `strategy` and server implementation as `backend`. The rules in
 **Evidence and review** govern this session, including fixes, pinning and account fallback.
 Record the requested and served pair (unknown if unavailable), reason, route and evidence in
 the handoff. Skip separate review for routine proven work. Review one unresolved risk once,
@@ -116,11 +116,8 @@ worker for a correction where available. Keep the two-fix limit and isolate bloc
 Standalone Claude Code native dispatch details only:
 - **Pass `model` on every Agent call.** Left out, the subagent inherits the orchestrator's model,
   which defeats the point.
-- **Aliases only: `haiku`, `sonnet`, `opus`.** They resolve to the latest public version, which is
-  what every project uses. Never name a dated or versioned model id.
-- **Never a Fable subagent.** Never pass `model: fable`, and never `subagent_type: "fork"` (a fork
-  always runs on the orchestrator's model). A subagent on the orchestrator's own model is otherwise
-  fine: an Opus orchestrator may start Opus agents.
+- Use the reserved Claude alias (haiku, sonnet, opus or policy-enabled fable) for native
+  Claude calls. Never omit the model or use a fork that inherits the lead's model.
 - **Other subscription accounts.** Follow the portable reservation result from the first wave.
   A native call runs on the lead's account. Use a standalone peer for another account.
 - **Start every Agent call's `description` with the item id it works on:** the epic slice (`S128`), or

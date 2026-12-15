@@ -379,7 +379,9 @@ Open Worker preferences in `rb subs` to choose models and reasoning levels by ro
 families may do which kind of work (`tiny`, `mechanical`, `standard`, `backend`, `design`, `strategy`),
 at which efforts, with only the newest version of each family offered. It can also keep a provider to
 a model prefix (for example only `gemini` on Antigravity) and cap a model with its own usage window,
-such as Fable's weekly allowance. Run `rb workers config init` to start from
+such as Fable's weekly allowance. Brain reads Claude and Codex plan tiers and estimates Gemini
+capacity from completed work. Run `rb workers` to see the scheduling weights and their sources.
+Run `rb workers config init` to start from
 [the example](examples/workers.json), then `rb workers config validate`. Without the file, routing
 uses its built-in defaults. See [the policy file](docs/delegation.md#set-your-model-policy).
 See [worker selection and recovery](docs/delegation.md) for settings and command examples. In standalone sessions, `/orchestrate` and `/swarm` can reach another

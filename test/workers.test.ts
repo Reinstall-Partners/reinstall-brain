@@ -52,6 +52,21 @@ describe('local worker registry',()=>{
     expect(choose(input,rows).adapter).toBe('blocked');
     expect(workerState().suspended).toEqual(['shared']);
   });
+  it('rechecks plan metadata for each reservation and retains the Fable alias',()=>{
+    setup();
+    const policy = {models:{fable:{work:['strategy'],tier:'best',ceiling:60}}};
+    const spec = {...input,policy,work:'strategy',catalog:[
+      {...catalog[0],provider:'claude',model:'fable'}]};
+    const account = {provider:'Claude',account:'default',pool:'claude',week:61,plan:'max',
+      rateTier:'default_claude_max_20x',fable:28,fableReset:'2099-01-01'};
+    const choice = choose(spec,[account],true);
+    expect(choice.reason).toContain('plan weight 20');
+    transition(choice.id,'start',{handle:'sample'});
+    transition(choice.id,'finish',{state:'completed',served:{model:'claude-fable-5-2'}});
+    expect(workerState().suspended).toEqual([]);
+    expect(choose(spec,[{...account,rateTier:'default_claude_max_5x'}]).reason).toContain('plan weight 5');
+    expect(choose(spec,[{...account,fable:56}]).adapter).toBe('blocked');
+  });
   it('persists valid choices, rolls back invalid settings and keeps uncertain work',()=>{
     setup();
     preferences((p:object)=>({...p,mode:'conserve'}));

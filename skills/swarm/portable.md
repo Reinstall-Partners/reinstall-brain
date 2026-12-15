@@ -16,9 +16,13 @@ paths describe standalone Claude facilities only. Skip a facility when the host 
    PATH alone proves neither a model nor an account is usable. Do not infer T3 from installation.
 3. Before **each** eligible assignment run `rb workers reserve -` with JSON on stdin. Use
    `rb workers explain -` for a preview only. Include host (t3 or standalone), lead, role,
-   work (tiny, mechanical, standard or design), owner session alias, brain name and ref
+   work (tiny, mechanical, standard, backend, design or strategy), owner session alias, brain name and ref
    (plan:NNN or epic:NNN), applicable allowedProviders, requiredTools, adapters, native,
    background, isolated, risk, proof and review flags. Supply highReason for high effort.
+   Choose strategy for deep research, analysis and strategic tradeoffs, backend for server,
+   database and API implementation, design for frontend and UX, mechanical for explicit
+   procedures, tiny for utility lookups and standard for other bounded work. Split independent
+   backend and design assignments when useful. Only use Fable when the reservation selects it.
    Include all eligible providers. Never use the lead as an implicit provider or a skill's
    example model as a pin. Set pin for owner instructions and deliberate only for a real
    owner choice. For T3 pass capabilities directly, or catalog rows with provider, model,

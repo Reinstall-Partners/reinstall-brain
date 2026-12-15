@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 // @ts-ignore
+import { planBudget, beginBatch, endBatch } from '../tools/plan-budget.mjs';
+// @ts-ignore
 import { route } from '../tools/delegate.mjs';
 // @ts-ignore
 import { normalizePolicy, applyPolicy, loadPolicy } from '../tools/model-policy.mjs';
@@ -17,7 +19,7 @@ const row = (provider: string, instanceId: string, model: string, extra = {}) =>
 const catalog = (extra = {}) => [
   row('codex', 'codex', 'gpt-6.3-astra'), row('codex', 'codex', 'gpt-6.2-astra'),
   row('codex', 'codex', 'gpt-6.1-terra'),
-  row('claude', 'claudeAgent', 'claude-fable-5-2', extra), row('claude', 'claudeAgent', 'claude-opus-5-5'),
+  row('claude', 'claudeAgent', 'claude-fable-5-2', {fable:28, fableReset:reset, ...extra}), row('claude', 'claudeAgent', 'claude-opus-5-5'),
   row('claude', 'claudeAgent', 'claude-sonnet-5-5'), row('claude', 'claudeAgent', 'claude-haiku-5-5'),
   row('antigravity', 'antigravity', 'gemini-4-neon'), row('antigravity', 'antigravity', 'gemini-4-hydrogen'),
   row('antigravity', 'antigravity', 'claude-opus-5-5'), row('antigravity', 'antigravity', 'claude-sonnet-5-5'),
@@ -59,6 +61,60 @@ describe('model policy', () => {
   it('still needs a named reason before high effort', () => {
     expect(() => pick('standard', {}, {highReason: ' '})).not.toThrow();
     expect(pick('standard', {}, {highReason: 'proof of a race'}).effort).toBe('high');
+  });
+
+  it('keeps fresh strategy capacity first and fails closed on unknown or projected limits', () => {
+    expect(pick('strategy', {week:61, five:65}).model).toBe('claude-fable-5-2');
+    for (const data of [{stale:true}, {fable:null}, {fableReset:null}, {fableReset:'2000-01-01'},
+                         {fable:56}, {week:86}, {five:86}, {reserved:29}])
+      expect(pick('strategy', data, {estimate:4}).model).toBe('gpt-6.3-astra');
+  });
+
+  it('excludes older versions across accounts even when cheaper', () => {
+    const rows = [row('codex','one','gpt-6.9-astra',{account:'a',week:0}),
+                  row('codex','two','gpt-6.10-astra',{account:'b',week:80})];
+    expect(pick('standard', {}, {catalog:rows}).model).toBe('gpt-6.10-astra');
+  });
+
+  it('does not authorize escalation through automatic efforts', () => {
+    for (const level of ['high','xhigh','max','ultra','ultrathink'])
+      expect(() => normalizePolicy({...example, efforts:{default:[level]}})).toThrow(/low or medium/);
+  });
+
+  it('follows changes in reported plans and respects hard limits', () => {
+    const claude = (n:number) => planBudget({provider:'Claude',plan:'max',rateTier:'default_claude_max_'+n+'x'});
+    const codex = (plan:string) => planBudget({provider:'Codex',plan});
+    expect([claude(20).weight,claude(5).weight,codex('prolite').weight,codex('pro').weight,codex('plus').weight])
+      .toEqual([20,5,10,20,2]);
+    expect(codex('unknown')).toBeNull();
+    const select = (plan:string, week=30) => pick('standard', {}, {catalog:[
+      row('codex','one','gpt-6.3-astra',{budget:codex(plan),week}),
+      row('codex','two','gpt-6.3-astra',{budget:codex('prolite')})]});
+    expect(select('pro').instanceId).toBe('one');
+    expect(select('plus').instanceId).toBe('two');
+    expect(select('pro',91).instanceId).toBe('two');
+  });
+
+  it('counts shared Gemini usage once and adjusts after comparable batches', () => {
+    const g = {provider:'Antigravity',group:'Gemini',pool:'g',weekReset:reset,week:20};
+    const state:any = {active:[], budgets:{}};
+    const job = {pool:'g',state:'completed'};
+    const batch = (delta:number, weekReset=reset) => {
+      beginBatch(state,g,2);
+      state.active.push(job);
+      beginBatch(state,g,2);
+      endBatch(state,job,undefined);
+      state.active.pop();
+      endBatch(state,job,{week:20+delta,weekReset});
+    };
+    batch(2,'2100-01-01');
+    expect(state.budgets.g.rates).toEqual([]);
+    for (const delta of [4,4,4,2,2]) batch(delta);
+    expect(planBudget(g,state.budgets).weight).toBe(4);
+    batch(2);
+    expect(planBudget(g,state.budgets).weight).toBe(8);
+    for (const delta of [8,8,8]) batch(delta);
+    expect(planBudget(g,state.budgets).weight).toBe(2);
   });
 
   it('rejects typos and bad values with the field name', () => {

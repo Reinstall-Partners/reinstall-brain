@@ -10,6 +10,7 @@ import { normalizePreferences, learnPreferences, undoPreferences, t3Catalog } fr
 import { loadPolicy, configPath, initPolicy, normalizePolicy } from './model-policy.mjs';
 import { fileURLToPath } from 'node:url';
 import { ladder, keyOf } from './sub-switcher/core.mjs';
+import { planBudget, beginBatch, endBatch } from './plan-budget.mjs';
 import * as usage from '../hooks/usage.mjs';
 
 const require = createRequire(import.meta.url);
@@ -123,7 +124,7 @@ function enrich(input, rows, state, mappings) {
     }
     const reserved = active.reduce((n,a) => n + a.reserved,0);
     const blocked = state.suspended.includes(pool) || active.some(a => a.state === 'uncertain');
-    return {...c, provider, account, pool, mapping:mapped?.status, active:active.length, reserved,
+    return {...c, provider, account, pool, budget:planBudget(row,state.budgets), mapping:mapped?.status, active:active.length, reserved,
       five:row?.five ?? null, week:row?.week ?? null, fiveReset:row?.fiveReset, weekReset:row?.weekReset,
       fable:row?.fable ?? null, fableReset:row?.fableReset,
       stale:!row || row.stale, observedAt:row?.observedAt,
@@ -152,7 +153,9 @@ export function choose(input, rows, reserve=false, mappings=[]) {
     if (!pool) throw Error('missing worker pool');
     const id = randomUUID();
     const now = Date.now();
-    state.active.push({...snapshot(rows.find(r => r.pool === pool)),mapping:result.mapping,id,provider,model,effort,pool,account,instanceId,adapter,reason:bounded(reason),
+    const reading = rows.find(r => r.pool === pool);
+    beginBatch(state,reading,estimate);
+    state.active.push({...snapshot(reading), mapping:result.mapping,id,provider,model,effort,pool,account,instanceId,adapter,reason:bounded(reason),
       alternatives:result.alternatives?.slice(0,8).map(a=>({provider:bounded(a.provider),reason:bounded(a.reason)})),
       role:bounded(input.role),work:bounded(input.work) || 'standard',brain:bounded(input.brain),
       ref:bounded(input.ref),owner:bounded(input.owner),state:'reserved',reserved:estimate,
@@ -162,7 +165,7 @@ export function choose(input, rows, reserve=false, mappings=[]) {
   return reserve ? ledger(run) : run(ledger());
 }
 
-export function transition(id, action, data={}) {
+export function transition(id, action, data={}, reading) {
   return ledger(s => {
     const row = s.active.find(a => a.id === id);
     if (!row) {
@@ -188,7 +191,7 @@ export function transition(id, action, data={}) {
     const served = Object.fromEntries(['provider','model','effort','account'].map(k=>[k,bounded(data.served?.[k])]));
     if (served.provider) served.provider = providerName(served.provider);
     // Claude aliases and Gemini effort suffixes are resolved by the host.
-    if (served.model && row.provider === 'claude' && ['sonnet','haiku','opus'].includes(row.model) &&
+    if (served.model && row.provider === 'claude' && ['sonnet','haiku','opus','fable'].includes(row.model) &&
         served.model.startsWith('claude-'+row.model+'-')) served.model = row.model;
     if (row.provider === 'antigravity' && served.model === row.model+'-'+row.effort) served.model = row.model;
     const mismatch = Object.keys(served).some(k => served[k] && row[k] && served[k] !== row[k]);
@@ -201,6 +204,7 @@ export function transition(id, action, data={}) {
     Object.assign(row,{state:data.state,served,at:new Date(now).toISOString(),elapsedMs:now-row.started,
       failure,verified:typeof data.verified === 'boolean' ? !failure && data.verified : undefined,...counts});
     s.active = s.active.filter(a => a.id !== id);
+    endBatch(s,row,reading);
     s.recent = [row,...s.recent].slice(0,500);
     return row;
   });
@@ -231,13 +235,26 @@ export async function workersCommand(argv) {
   }
   if (cmd === 'resume' && arg) return print(ledger(s => s.suspended=s.suspended.filter(k=>k!==arg)));
   if (['start','renew','finish'].includes(cmd)) {
-    const result = transition(arg,cmd,parse(extra));
+    const data = parse(extra);
+    let reading;
+    if (cmd==='finish' && data.state==='completed') {
+      const state = ledger();
+      const job = state.active.find(a=>a.id===arg);
+      if (job && state.budgets?.[job.pool]?.batch && !state.active.some(a=>a.pool===job.pool && a!==job)) {
+        const figures = await usage.antigravityFigures({fresh:true}).catch(()=>null);
+        const group = figures?.groups?.find(g=>g.plan==='Gemini');
+        if (group && !figures.stale && process.env.REINSTALL_BRAIN_USAGE_OFFLINE!=='1')
+          reading = {week:group.weekly?.used,weekReset:group.weekly?.resets_at};
+      }
+    }
+    const result = transition(arg,cmd,data,reading);
     if (result.failure === 'quota') await usage.workerSubscriptions({fresh:true});
     return print(result);
   }
   if (cmd && !['explain','reserve','status','sync'].includes(cmd)) throw Error('use workers [status|sync|config|preferences|explain|reserve|start|renew|finish|resume]');
   if (cmd==='sync' && (!!arg !== !!extra)) throw Error('use workers sync [INSTANCE ACCOUNT]');
   const input = cmd==='reserve' || cmd==='explain' ? parse(arg) : null;
+  if (input && Object.hasOwn(input,'policy')) throw Error('set the model policy in workers.json');
   const fresh = argv.includes('--fresh');
   const {subscriptions:rows,mappings} = input && (input.host!=='t3' || input.remote===true)
     ? {subscriptions:await usage.workerSubscriptions({fresh}),mappings:[]}
@@ -257,7 +274,9 @@ export async function workersCommand(argv) {
       }
     }
   }
-  const state = workerState();
+  const {active,recent,suspended,budgets} = ledger();
+  const state = {active,recent,suspended};
+  for (const row of rows) row.budget = planBudget(row,budgets);
   if (argv.includes('--json')) return print(cmd==='sync' ? {mappings} : {subscriptions:rows,mappings,...state});
   if (cmd==='sync' && !mappings.length) console.log('No local T3 instances found.');
   for (const m of mappings) {
@@ -268,7 +287,7 @@ export async function workersCommand(argv) {
   if (cmd==='sync') return;
   console.log('Workers · '+preferences().mode);
   for (const r of rows) console.log([r.provider,r.nickname,r.group, r.five==null?'':r.five+'% 5h',
-    r.week==null?'':r.week+'% week',r.availability].filter(Boolean).join(' · '));
+    r.week==null?'':r.week+'% week',r.budget ? 'weight '+r.budget.weight+' ('+r.budget.source+')' : '',r.availability].filter(Boolean).join(' · '));
   for (const a of state.active) console.log([a.id,a.state,a.provider,a.model,a.effort,a.reason].join(' · '));
   for (const pool of state.suspended) console.log('Suspended after mismatch · '+pool);
 }

@@ -70,6 +70,9 @@ function pressure(c, input, ceiling) {
   const now = input.now ?? Date.now();
   const threshold = input.threshold ?? 90;
   const pending = (c.reserved ?? 0) + (input.estimate ?? 0);
+  if (c.family === 'fable' && (c.stale || !Number.isFinite(c.fable) || c.fable < 0 ||
+      c.fable > 100 || !(Date.parse(c.fableReset) > now)))
+    return {blocked:'fresh Fable weekly usage required'};
   const figures = [];
   // Fable has its own weekly allowance. The owner's policy may set a lower ceiling for it.
   const windows = [['five',5],['week',168],...(c.family === 'fable' ? [['fable',168]] : [])];
@@ -224,16 +227,26 @@ export function route(input) {
     const fit = own ? tierScore(own.tier, work) + 2*(allowedEfforts.length - allowedEfforts.indexOf(c.effort)) +
       (order.length - order.indexOf(c.family))*2
       : preferred.some(name => family.includes(name)) ? 3 : 0;
-    candidate.score = preference + fit + proven*(mode === 'quality' ? 45 : 20)
+    // A doubling of estimated plan capacity is worth four points. Usage
+    // pressure still wins near a limit. Never relax a hard window ceiling.
+    const budget = rules && c.budget;
+    const size = budget ? 4*Math.log2(budget.weight/10) : 0;
+    candidate.score = size + preference + fit + proven*(mode === 'quality' ? 45 : 20)
       - capacity.cost*(mode === 'quality' ? 0.2 : 1) - Math.min(10,c.active ?? 0)
       + (mode === 'conserve' && c.effort === 'low' ? 35 : 0)
       + (mode === 'use-up' ? 45*capacity.expiry : 0);
     candidate.tie = JSON.stringify([['codex','claude','antigravity'].indexOf(c.provider),
       String(c.modelRank ?? 999999).padStart(6,'0'),c.model,c.effort,String(ladder < 0 ? 999999 : ladder).padStart(6,'0'),c.account,c.instanceId,c.pool]);
     candidate.reason = [mode, saved || pin ? 'pinned' : resume ? 'resume' : idx >= 0 ? 'preference '+(idx+1) : '',
-      rank >= 0 ? learned[rank].reason : candidate.recommendation?.reason,capacity.note].filter(Boolean).join(' · ');
+      rank >= 0 ? learned[rank].reason : candidate.recommendation?.reason,
+      budget && 'plan weight '+budget.weight+' ('+budget.source+')',capacity.note].filter(Boolean).join(' · ');
   }
-  candidates.sort((a,b) => b.score-a.score || a.tie.localeCompare(b.tie));
+  // Strategy reserves first choice for the first listed best-tier family
+  // while both its scoped allowance and its shared windows have room.
+  const primary = work === 'strategy' && rules && !entries.length &&
+    Object.keys(rules.models).find(f => rules.models[f].tier==='best' && rules.models[f].work.includes(work));
+  const priority = x => Number(!!primary && x.c.family===primary && !x.c.stale);
+  candidates.sort((a,b) => priority(b)-priority(a) || b.score-a.score || a.tie.localeCompare(b.tie));
   const [winner,...others] = candidates;
   for (const other of others) alternatives.push({...concise(other.c),reason:other.reason});
   return {...result,...concise(winner.c),adapter:winner.adapter,reason:winner.reason,alternatives,

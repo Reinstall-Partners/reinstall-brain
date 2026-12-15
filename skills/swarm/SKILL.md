@@ -253,13 +253,8 @@ agents) uses the same ladder. Use the portable protocol for all hosts and provid
 for an explicit `model` on every dispatch too: the Agent tool sets a per-call effort only when a
 skill or the owner asks for one, and a call without `model` inherits the orchestrator's model.
 
-- **Claude models, by alias only: `haiku`, `sonnet`, `opus`.** An alias resolves to the newest public version the
-  running Claude Code knows. Never name a dated or versioned model id here, in an agent definition or
-  in a project override.
-- **Never a Fable subagent.**
-  Never pass `model: fable`, never dispatch `subagent_type: "fork"` (a fork always runs on the
-  orchestrator's model), and never leave `model` out (an omitted model inherits it). A subagent on
-  the orchestrator's own model is otherwise fine: an Opus orchestrator may dispatch Opus agents.
+- Use the reserved Claude alias (haiku, sonnet, opus or policy-enabled fable) for native
+  Claude calls. Never omit the model or use a fork that inherits the lead's model.
 - **Effort is independent of model.** Low for mechanical work, medium for normal work and
   most judgment. High needs a recorded, specific reasoning problem (for instance, a race that
   survives a medium attempt with the failing interleaving attached). Only explicit owner direction
@@ -268,18 +263,17 @@ skill or the owner asks for one, and a call without `model` inherits the orchest
 
 ### The ladder
 
-Both skills use **route.mjs** in the swarm skill folder. On either host you can query it with
-`node <swarm-skill>/route.mjs '{"work":"standard","scopeMatches":true,"proven":true}'`.
-It returns a proposed dispatch, Claude model alias, effort and review route. Use the equivalent
-model on another provider. Supply facts at setup, then update them after inspecting evidence.
-A host without tier controls uses its supported defaults and records unavailable values as unknown.
+Use `rb workers explain -` to preview and `rb workers reserve -` to select each worker.
+The compatibility helper `route.mjs` alone lacks account usage and the installed policy.
 
-| work | Choice when a handoff saves time |
+| work | When to choose it |
 |---|---|
-| tiny | Lead does known lookups and short sequential edits inline. For a necessary isolated lookup use Haiku low. |
-| mechanical | One Sonnet low worker for the whole explicit list. |
-| standard | Sonnet medium for a bounded feature, investigation or focused review. |
-| design | Opus medium when the approach itself requires judgment. |
+| tiny | Short utility lookup, normally inline |
+| mechanical | Explicit, repeatable procedure |
+| standard | Other bounded features and focused reviews |
+| backend | Server, API and database implementation |
+| design | Frontend, UI and UX decisions |
+| strategy | Deep research, analysis and strategic tradeoffs |
 
 Compare brief, startup, verification and merge time to the work saved. Group related edits.
 Split only independent, ready deliverables with disjoint territories within the machine budget.
@@ -331,7 +325,7 @@ fix cycle. Stop after two unsuccessful fixes, isolate the affected dependents an
 ### How a swarm dispatches a tier
 
 Every standalone Claude native swarm agent goes out as the **`swarm-agent`** type (`.claude/agents/swarm-agent.md`) with
-the pair passed on the call: `subagent_type: "swarm-agent"`, `model: "<haiku|sonnet|opus>"`,
+the pair passed on the call: `subagent_type: "swarm-agent"`, `model: "<haiku|sonnet|opus|fable>"`,
 `effort: "<low|medium|high>"`. The type holds what every swarm agent shares and the call cannot
 pass: the `disallowedTools` line, the Bash guard hook (`bash-guard.py`) and the protocol preamble.
 Its own `model: sonnet` and `effort: medium` are only the fallback when a call leaves them out.
@@ -410,7 +404,7 @@ take them from `/cross-model`'s `models.md` and probe a model once before a run 
 | 4 | opus · medium | gpt-6.2-astra · medium |
 | 5 | opus · high | gpt-6.2-astra · high |
 
-**Never a Fable worker** on any account: a Claude worker's `--model` is `haiku`, `sonnet` or `opus`.
+Use the exact reserved model on every account. Fable requires an eligible reservation.
 
 **Dispatching one.** The orchestrator makes the unit's worktree itself (no Agent `isolation`):
 `git worktree add -b swarm/<plan_id>-<unit_key> "$(~/.reinstall-brain/tools/wt-path swarm-<plan_id>-<unit_key>)" <integration sha>`.

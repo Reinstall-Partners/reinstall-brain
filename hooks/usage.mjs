@@ -552,6 +552,7 @@ function subscriptionRow(info, f, g, now, legacy) {
   const five = used(g?.five_hour), week = used(g?.weekly);
   return {
     provider: info.provider, account: info.account, aliases: [], nickname: info.nickname,
+    ...(info.rateTier && {rateTier:info.rateTier}),
     plan: g?.plan || info.plan || '', group: info.group, pool: g?.pool || info.pool,
     ...(g?.fable && { fable: used(g.fable), fableReset: reset(g.fable) }),
     five, week, fiveReset: reset(g?.five_hour), weekReset: reset(g?.weekly),
@@ -585,9 +586,12 @@ export async function workerSubscriptions(opts = {}) {
       ]);
       if (!f && !status?.signedIn && !tokens && !a.registered) return [];
       const claudeConfig = a.name === 'default' ? path.join(env.HOME || os.homedir(), '.claude.json') : path.join(a.dir, '.claude.json');
-      const identity = codex ? tokens?.account_id : readJson(claudeConfig)?.oauthAccount?.accountUuid;
+      const profile = codex ? null : readJson(claudeConfig)?.oauthAccount;
+      const identity = codex ? tokens?.account_id : profile?.accountUuid;
+      const rateTier = profile?.userRateLimitTier || profile?.organizationRateLimitTier;
       const info = {
         provider: codex ? 'Codex' : 'Claude', account: a.name,
+        ...(/^default_claude_max_\d+x$/.test(rateTier) && {rateTier}),
         nickname: a.label || (a.name === 'default' ? '' : a.name),
         plan: f?.plan || status?.plan || (tokens && subs.jwtIdentity(tokens.id_token).plan) || '',
         pool: poolKey(a.brand, identity || a.dir, codex ? 'codex' : 'Claude'),

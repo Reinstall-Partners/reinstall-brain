@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { efforts, providerName } from './preferences.mjs';
+import { providerName } from './preferences.mjs';
 
 export const tiers = ['best', 'better', 'good', 'utility'];
 export const workClasses = ['tiny', 'mechanical', 'standard', 'backend', 'design', 'strategy'];
@@ -19,8 +19,8 @@ export function configPath(env = process.env) {
 const fail = (path, message) => { throw Error('invalid ' + path + ': ' + message); };
 const isObject = v => v && typeof v === 'object' && !Array.isArray(v);
 const effortList = (path, v) => {
-  if (!Array.isArray(v) || !v.length || !v.every(e => efforts.includes(e)) || new Set(v).size !== v.length)
-    fail(path, 'use a non-empty list of efforts: ' + efforts.join(', '));
+  if (!Array.isArray(v) || !v.length || !v.every(e => ['low','medium'].includes(e)) || new Set(v).size !== v.length)
+    fail(path, 'automatic efforts must be low or medium');
   return v;
 };
 function onlyKeys(path, value, allowed) {
@@ -103,7 +103,7 @@ export function modelFamily(policy, id) {
 }
 
 // Keep only the rows the owner allows: right provider models, a listed family, and the
-// highest version of each family on each host instance. Returns the survivors with
+// highest version of each family across accounts and host instances. Returns the survivors with
 // their family and the reason each other row was dropped.
 export function applyPolicy(policy, catalog) {
   const dropped = [];
@@ -118,14 +118,14 @@ export function applyPolicy(policy, catalog) {
   }
   if (!policy.latest) return {rows: kept, dropped};
   const best = new Map();
-  const group = r => JSON.stringify([r.provider, r.instanceId ?? null, r.account ?? null, r.family]);
+  const group = r => r.family;
   for (const r of kept) {
     const prior = best.get(group(r));
     if (!prior || newer(r.model, prior.model)) best.set(group(r), r);
   }
   const rows = [];
   for (const r of kept) {
-    if (best.get(group(r)).model === r.model) rows.push(r);
+    if (!newer(best.get(group(r)).model, r.model)) rows.push(r);
     else dropped.push({row: r, reason: 'older version than ' + best.get(group(r)).model});
   }
   return {rows, dropped};
