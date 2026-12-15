@@ -15,7 +15,7 @@ Usage: `update` (uses the currently bound plan, or asks which plan)
 3. For each manifest entry whose plan item is `- [x]`, and each phase task whose phase is
    `**Status:** done`, if the task is not already done:
    ```bash
-   reinstall-brain done <id> --log "claude (for <owner>): completed in plan <plan_id>"
+   reinstall-brain done <id> --log "<agent> (for <owner>): completed in plan <plan_id>"
    ```
 4. For items still `- [ ]`: leave the brain task as-is.
 5. Report: which tasks marked done, which still open. The changed records are files under
@@ -42,18 +42,18 @@ Usage: `carry` (uses the currently bound plan, or asks which plan)
    - For existing tasks: clear the link and log the carry (an empty value removes a field):
      ```bash
      reinstall-brain set <id> meta.plan_id= meta.plan_path= meta.from_plan=<plan_id> \
-       --log "claude (for <owner>): carried out of plan <plan_id> unfinished; <where it stands>"
+       --log "<agent> (for <owner>): carried out of plan <plan_id> unfinished; <where it stands>"
      ```
    - For new tasks:
      ```bash
-     reinstall-brain new task "<title>" --tag <tag> --author "claude (for <owner>)" \
+     reinstall-brain new task "<title>" --tag <tag> --author "<agent> (for <owner>)" \
        --set meta.from_plan=<plan_id> --body-file - --json <<'EOF'
      <what needs doing, and what the plan learned about it>. Carried from plan <plan_id>
      (<plan path>).
      EOF
      ```
    - Phase tasks of phases that will not be finished: `reinstall-brain set <id> status=dropped
-     --log "claude (for <owner>): plan <plan_id> closed; work carried to <ids>"`.
+     --log "<agent> (for <owner>): plan <plan_id> closed; work carried to <ids>"`.
    - In the plan file: annotate carried items with the brain id they went to.
 
 ### Rules

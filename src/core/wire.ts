@@ -41,9 +41,16 @@ const BLOCK_END = '<!-- <<< reinstall-brain <<< -->';
 const IGNORE_BEGIN = '# >>> reinstall-brain (managed by reinstall-brain; edit outside this block) >>>';
 const IGNORE_END = '# <<< reinstall-brain <<<';
 const HOOK_MARK = 'reinstall-brain/hooks/session-start.mjs';
-const HOOK_MARK_RE = /reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/;
-const REMINDER_MARK_RE = /reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/;
-const PROGRESS_MARK_RE = /reinstall-brain[\\/]+hooks[\\/]+progress\.mjs/;
+/** Recognize our own installed path even under an arbitrary checkout name. Also
+ * migrate older ~/.reinstall-brain commands and sibling worktree installs.
+ * A similarly named script in an unrelated project belongs to its owner. */
+export function isBrainHook(command: string, script: string): boolean {
+  const normalized = command.replaceAll('\\', '/');
+  const pkg = escapeRe(packageRoot().replaceAll('\\', '/'));
+  const legacy = String.raw`(?:^|[/"'\s])\.?reinstall-brain(?:/\.claude/worktrees/[^/]+)?`;
+  return new RegExp(String.raw`(?:${pkg}|${legacy})/hooks/${escapeRe(script)}(?=$|["'\s;])`).test(normalized);
+}
+
 const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic|plan|orchestrate|swarm)$/;
 const AGENT_RE = /reinstall-brain[\\/]+agents[\\/]+[^\\/]+\.md$/;
 
@@ -238,12 +245,12 @@ function guideBlock(role: Role): string {
 // The reminder must never slow a spawn: Claude Code gives up on it after 5 seconds (it answers in 1.5). The
 // progress hooks answer in well under a second; 5 seconds bounds a slow disk.
 const HOOKS = [
-  { event: 'SessionStart', matcher: undefined as string | undefined, script: 'session-start.mjs', mark: HOOK_MARK_RE, label: 'SessionStart hook', timeout: undefined as number | undefined },
-  { event: 'PreToolUse', matcher: 'Agent|Task', script: 'usage-reminder.mjs', mark: REMINDER_MARK_RE, label: 'plan-usage reminder hook (PreToolUse)', timeout: 5 },
-  { event: 'SubagentStart', matcher: undefined, script: 'progress.mjs', mark: PROGRESS_MARK_RE, label: 'progress hook (SubagentStart)', timeout: 5 },
-  { event: 'SubagentStop', matcher: undefined, script: 'progress.mjs', mark: PROGRESS_MARK_RE, label: 'progress hook (SubagentStop)', timeout: 5 },
-  { event: 'Stop', matcher: undefined, script: 'progress.mjs', mark: PROGRESS_MARK_RE, label: 'progress hook (Stop)', timeout: 5 },
-  { event: 'SessionEnd', matcher: undefined, script: 'progress.mjs', mark: PROGRESS_MARK_RE, label: 'progress hook (SessionEnd)', timeout: 5 },
+  { event: 'SessionStart', matcher: undefined as string | undefined, script: 'session-start.mjs', label: 'SessionStart hook', timeout: undefined as number | undefined },
+  { event: 'PreToolUse', matcher: 'Agent|Task', script: 'usage-reminder.mjs', label: 'plan-usage reminder hook (PreToolUse)', timeout: 5 },
+  { event: 'SubagentStart', matcher: undefined, script: 'progress.mjs', label: 'progress hook (SubagentStart)', timeout: 5 },
+  { event: 'SubagentStop', matcher: undefined, script: 'progress.mjs', label: 'progress hook (SubagentStop)', timeout: 5 },
+  { event: 'Stop', matcher: undefined, script: 'progress.mjs', label: 'progress hook (Stop)', timeout: 5 },
+  { event: 'SessionEnd', matcher: undefined, script: 'progress.mjs', label: 'progress hook (SessionEnd)', timeout: 5 },
 ];
 
 /**
@@ -256,7 +263,7 @@ export function hookCommand(script: string): string {
 }
 
 /** Keep exactly one of our hook in cfg.hooks[event], with this command. True when cfg changed. */
-function upsertHook(cfg: any, event: string, mark: RegExp, command: string, matcher?: string, timeout?: number): boolean {
+function upsertHook(cfg: any, event: string, script: string, command: string, matcher?: string, timeout?: number): boolean {
   cfg.hooks ??= {};
   const groups: any[] = Array.isArray(cfg.hooks[event]) ? cfg.hooks[event] : [];
   let found = false;
@@ -265,7 +272,7 @@ function upsertHook(cfg: any, event: string, mark: RegExp, command: string, matc
     if (!Array.isArray(g.hooks)) continue;
     const before = g.hooks.length;
     g.hooks = g.hooks.filter((h: any) => {
-      if (!(typeof h.command === 'string' && mark.test(h.command))) return true;
+      if (!(typeof h.command === 'string' && isBrainHook(h.command, script))) return true;
       if (found) return false; // a duplicate of ours beyond the first
       found = true;
       if (h.command !== command) {
@@ -293,13 +300,13 @@ function upsertHook(cfg: any, event: string, mark: RegExp, command: string, matc
 }
 
 /** Drop our hook from cfg.hooks[event]. True when one was there. */
-function dropHook(cfg: any, event: string, mark: RegExp): boolean {
+function dropHook(cfg: any, event: string, script: string): boolean {
   const groups: any[] = Array.isArray(cfg?.hooks?.[event]) ? cfg.hooks[event] : [];
   let removed = false;
   for (const g of groups) {
     if (!Array.isArray(g.hooks)) continue;
     const before = g.hooks.length;
-    g.hooks = g.hooks.filter((h: any) => !(typeof h.command === 'string' && mark.test(h.command)));
+    g.hooks = g.hooks.filter((h: any) => !(typeof h.command === 'string' && isBrainHook(h.command, script)));
     if (g.hooks.length !== before) removed = true;
   }
   if (removed) {
@@ -324,7 +331,7 @@ function settingsHooks(root: string, src: { abs: string; shown: string; viaPoint
   for (const h of HOOKS) {
     const script = src.viaPointer ? `${src.shown}/hooks/${h.script}` : `"${path.join(src.abs, 'hooks', h.script)}"`;
     const command = hookCommand(script);
-    const c = upsertHook(cfg, h.event, h.mark, command, h.matcher, h.timeout);
+    const c = upsertHook(cfg, h.event, h.script, command, h.matcher, h.timeout);
     changed ||= c;
     out.push(c ? { kind: 'write', what: `.claude/settings.json ${h.label}`, note: command } : { kind: 'ok', what: `.claude/settings.json ${h.label}` });
   }
@@ -484,7 +491,7 @@ export function unwire(root: string, opts: { dryRun?: boolean } = {}): WireLine[
   if (existsSync(sp)) {
     try {
       const cfg = JSON.parse(readFileSync(sp, 'utf8'));
-      const gone = HOOKS.filter((h) => dropHook(cfg, h.event, h.mark));
+      const gone = HOOKS.filter((h) => dropHook(cfg, h.event, h.script));
       if (gone.length) {
         if (cfg.hooks && !Object.keys(cfg.hooks).length) delete cfg.hooks;
         if (!dryRun) {

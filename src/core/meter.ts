@@ -17,7 +17,8 @@ import { openBrain, locateBrain, type Brain } from './brain.js';
 import { connectPath } from './hub.js';
 import { parseFrontmatter } from './frontmatter.js';
 import { readSettings, getSetting } from './settings.js';
-import { readPlan, planFiles, planHandle, parseScopeRef, epicTagFor, fenceMask } from './next.js';
+import { readPlan, planMatches, planHandle, parseScopeRef, epicTagFor, fenceMask, readState, normPlan, planHeaderStatus, PLAN_CLOSED, type MeterState } from './plans.js';
+export { readState, normPlan, scopedPlanId, planHeaderStatus, PLAN_CLOSED, type MeterState } from './plans.js';
 import { createHash } from 'node:crypto';
 import { liveItems, progressLog, type LiveItem } from './progress.js';
 import { shownJobs, type Job } from './jobs.js';
@@ -26,7 +27,7 @@ import { realpathSync } from 'node:fs';
 // ---- the JSON contract ----
 
 /** The state words (D3). `waiting` carries who in `waiting_on`; `unread` is a cell no rule could read. */
-export type MeterState = 'done' | 'running' | 'open' | 'blocked' | 'waiting' | 'parked' | 'dropped' | 'unread';
+
 export type MeterSize = 'S' | 'M' | 'L';
 export type MeterKind = 'epic' | 'plan' | 'track' | 'phase' | 'slice' | 'unit';
 
@@ -310,43 +311,6 @@ export function itemColumns(header: string[]): Partial<Record<Col, number>> | nu
   return cols;
 }
 
-// ---- state words (D3) ----
-
-const STATE_WORDS: [Exclude<MeterState, 'waiting' | 'unread'>, RegExp][] = [
-  ['done', /^(done|on main|deployed|released|shipped|merged|passed|complete|completed|closed|finished|live)\b/],
-  ['running', /^(running|in review|in fixes|in progress|under review|started|building)\b/],
-  ['dropped', /^(dropped|moved to|superseded|cancell?ed|won'?t do|not needed)\b/],
-  ['parked', /^parked\b/],
-  ['blocked', /^blocked\b/],
-  ['open', /^(open|not started|to ?do|ready|planned)\b/],
-];
-
-/** After `needs` / `waiting on`: a step the work is going through, not a person. The item is in flight: running. */
-const PROCESS_WHO = /^(reviews?|ci|checks?|tests?|merge|deploy|build|qa)$/i;
-
-/**
- * A State cell (or a `**Status:**` line) read by its leading words: struck-through text (`~~…~~`), leading
- * marks and emoji (`✅ done`) and a leading date are skipped. `needs <Name>'s word` and `waits on <Name>` are
- * waiting on that name when it is a person-like word (a capitalised name: `Sam`, not `CI`) or `owner` (the
- * configured owner, `meter.owner`). `needs review`, `waiting on CI` and the like are running: the work is in
- * a review or a check, not waiting on someone's word. Anything else is unread.
- */
-export function readState(text: string | null | undefined, owner = DEFAULT_HOURS.owner): { state: MeterState; who: string | null } {
-  const lead = /^[^\p{L}\p{N}]+/u;
-  const raw = (text ?? '').replace(/~~[^~]*~~/g, ' ').replace(lead, '').replace(/^\d{4}-\d{2}-\d{2}\b[\s:,—–-]*/, '').replace(lead, '');
-  if (!raw) return { state: 'unread', who: null };
-  const wait = /^(?:needs|waits (?:on|for)|waiting (?:on|for))\s+(?:the\s+)?([\p{L}][\w-]*)(?:'s\b|\b)/iu.exec(raw);
-  if (wait) {
-    const who = wait[1];
-    if (PROCESS_WHO.test(who)) return { state: 'running', who: null };
-    if (who.toLowerCase() === owner.toLowerCase()) return { state: 'waiting', who: owner.toLowerCase() };
-    if (/^\p{Lu}\p{Ll}/u.test(who)) return { state: 'waiting', who: who.toLowerCase() };
-  }
-  const lower = raw.toLowerCase();
-  for (const [state, re] of STATE_WORDS) if (re.test(lower)) return { state, who: null };
-  return { state: 'unread', who: null };
-}
-
 /** A Size cell or `**Size:**` value: S, M or L at its start; anything else is no size. */
 export function readSize(text: string | null | undefined): MeterSize | null {
   const m = /^[\s*_`]*(S|M|L)\b/i.exec(text ?? '');
@@ -569,12 +533,6 @@ function rowsToItems(lines: string[], from: number, to: number, file: string, ki
   return { items, deps };
 }
 
-/** A plan number as one key: `12`, `012` and `0012` are the same plan (a letter suffix is kept, lower case). */
-export function normPlan(num: string): string {
-  const m = /^0*(\d+)([a-z]?)$/i.exec(num.trim());
-  return m ? `${m[1].padStart(3, '0')}${m[2].toLowerCase()}` : num.trim().toLowerCase();
-}
-
 type PlanDeps = Map<MeterNode, { plan: string; phase: string }[]>;
 
 /**
@@ -626,12 +584,11 @@ export function readPlanTree(text: string, file: string, hours: MeterHours, keyP
     const end = Math.min(sectionEnd(lines, start, level, fenced), nextPhase);
     const key = `${keyPrefix}phase:${ph.num}`;
     const n = node({ key, id: ph.num, kind: 'phase', title: ph.title, file, line: ph.line });
-    let status: string | null = null;
+    const status = ph.status;
+    if (ph.warning) n.notes.push(ph.warning);
     let sizeText: string | null = null;
     for (let j = start + 1; j < end; j++) {
       if (fenced[j]) continue;
-      const s = /^\s*\*\*Status:?\*\*:?\s*(.*)$/i.exec(lines[j]);
-      if (s && status === null) status = s[1].trim();
       const z = /^\s*\*\*Size:?\*\*:?\s*(.*)$/i.exec(lines[j]);
       if (z && sizeText === null) sizeText = z[1].trim();
     }
@@ -869,13 +826,11 @@ function cloneTree(n: MeterNode, prefix: string): MeterNode {
 function planByNumber(ctx: Ctx, num: string): { file: string; tree: MeterNode } | null {
   const want = normPlan(num);
   if (ctx.plans.has(want)) return ctx.plans.get(want)!;
-  const files = planFiles(ctx.root).filter((p) => planHandle(p, null) === want);
-  // A plan directory holds its plan as NNN_…/NNN_….md; prefer the shallowest file.
-  files.sort((a, b) => a.split('/').length - b.split('/').length);
-  const file = files[0];
+  const files = planMatches(ctx.root, want);
+  const file = files.length === 1 ? files[0] : undefined;
   const got = file ? { file, tree: readPlanTree(readFileSync(path.join(ctx.root, file), 'utf8'), file, ctx.hours) } : null;
   if (got) applyLive(got.tree, 'plan', path.resolve(ctx.root, file!), ctx.live);
-  if (files.length > 1) ctx.notes.push(`Plan ${want}: ${files.length} plan files carry that number; read ${file}`);
+  if (files.length > 1) ctx.notes.push(`Plan ${want}: ${files.length} plan files carry that number, cannot link: ${files.join(', ')}`);
   ctx.plans.set(want, got);
   return got;
 }
@@ -993,15 +948,6 @@ function measureLinked(s: MeterNode, hours: MeterHours, cycles: string[][], diff
   s.state_from = 'link';
   if (own.state !== s.state) s.notes.push(`its own State reads ${own.state}; its linked phase(s) read ${s.state}`);
 }
-
-/** A plan header's Status word (the first `**Status:**` before the first `## ` heading), or null. */
-export function planHeaderStatus(text: string): string | null {
-  const head = text.split(/\r?\n## /, 1)[0];
-  return /\*\*Status:?\*\*:?\s*([^\s·|*]+)/i.exec(head)?.[1] ?? null;
-}
-
-/** A plan header Status that closes the plan. */
-export const PLAN_CLOSED = /^(closed|done|complete|completed|shipped|dropped|abandoned|superseded|cancelled|canceled|finished)\b/i;
 
 /** Phase states that are work left: the ones a member plan's unsliced phases are taken in (parked counts, D9). */
 const OPEN_WORK: MeterState[] = ['open', 'running', 'blocked', 'parked'];
@@ -1139,36 +1085,8 @@ export function epicFiles(brain: Brain): string[] {
   return out.sort();
 }
 
-/** `<scope>-NNN`: the hub-style plan id tasks carry as `meta.plan_id` (`acme-004` is brain/plans/acme/004_*.md). */
-export function scopedPlanId(ref: string): { scope: string; num: string } | null {
-  const m = /^([a-z0-9][a-z0-9-]*?)-(\d{1,4}[a-z]?)$/i.exec(ref);
-  return m ? { scope: m[1], num: normPlan(m[2]) } : null;
-}
-
-/** The plan files of one brain a `<scope>-NNN` id names: the number inside plans/<scope>/. */
-function scopedPlanFiles(brain: Brain, ref: string): string[] {
-  const id = scopedPlanId(ref);
-  if (!id) return [];
-  return shallowest(planFiles(brain.root).filter((p) => p.split('/')[2] === id.scope && normPlan(planHandle(p, null)) === id.num)).map((p) => path.join(brain.root, p));
-}
-
-/** The shallowest wins only when it is alone at its depth. */
-function shallowest(hits: string[]): string[] {
-  hits.sort((a, b) => a.split('/').length - b.split('/').length);
-  const top = hits.filter((p) => p.split('/').length === hits[0]?.split('/').length);
-  return top.length === 1 ? top : hits;
-}
-
 function findIn(brain: Brain, kind: 'epic' | 'plan', ref: string): string[] {
-  if (kind === 'plan') {
-    const scoped = scopedPlanFiles(brain, ref);
-    if (scoped.length) return scoped;
-    const want = /^\d+$/.test(ref) ? ref.padStart(3, '0') : ref;
-    const files = planFiles(brain.root);
-    const exact = files.filter((p) => planHandle(p, null) === want || p === ref || p === `brain/plans/${ref}`);
-    const hits = exact.length ? exact : files.filter((p) => p.includes(ref));
-    return shallowest(hits).map((p) => path.join(brain.root, p));
-  }
+  if (kind === 'plan') return planMatches(brain.root, ref).map((file) => path.join(brain.root, file));
   const tag = epicTagFor(ref);
   const num = /^\d+$/.test(ref) ? ref.padStart(3, '0') : null;
   return epicFiles(brain).filter((f) => {
@@ -1186,11 +1104,9 @@ export function resolveMeterRef(scope: Brain, text: string): MeterTarget {
   const kind = m.kind;
   const hits: { brain: Brain; file: string }[] = [];
   const brains = brainsFor(scope, m.brain);
-  // A `<scope>-NNN` plan id resolves in the current brain first (the hub's own, in a hub), then the spokes.
-  const own = kind === 'plan' && !m.prefixed ? brains.find((b) => scopedPlanFiles(b, m.ref).length) : undefined;
-  for (const b of own ? [own] : brains) for (const f of findIn(b, kind, m.ref)) hits.push({ brain: b, file: f });
+  for (const b of brains) for (const file of findIn(b, kind, m.ref)) hits.push({ brain: b, file });
   if (!hits.length) throw new Error(`no ${kind} "${m.ref}"${m.brain ? ` in ${m.brain}` : ''}`);
-  if (hits.length > 1) throw new Error(`${kind}:${m.ref} names ${hits.length} files: ${hits.map((h) => `${h.brain.config.name}/${path.relative(h.brain.root, h.file)}`).join(', ')}; name one (a path, or <brain>/${kind}:…)`);
+  if (hits.length > 1) throw new Error(`${kind}:${m.ref} names ${hits.length} files: ${hits.map((h) => `${h.brain.config.name}/${kind}:${path.relative(h.brain.root, h.file)}`).join(', ')}; name one (a path, or <brain>/${kind}:…)`);
   return { brain: hits[0].brain, kind, file: hits[0].file };
 }
 

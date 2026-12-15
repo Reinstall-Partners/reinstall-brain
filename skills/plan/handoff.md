@@ -51,7 +51,7 @@ Put each finding where the next agent will look for it:
 
 - About one item -> on that item, as a note or sub-bullet.
 - Outlives this plan (a project-wide convention, a tool quirk) -> the brain as an `insight`
-  (`reinstall-brain new insight "<title>" --tag <tag> --author "claude (for <owner>)" --body-file -`),
+  (`reinstall-brain new insight "<title>" --tag <tag> --author "<agent> (for <owner>)" --body-file -`),
   not the plan.
 - A decision -> the Handoff section's **Decisions** (in PR mode, the **Decisions taken** table
   instead), and the brain as a `decision` record with `meta.plan_id` and `meta.plan_path` (the command is

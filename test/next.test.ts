@@ -1,7 +1,7 @@
 // `next` on fixture repos with real commits: the thread, plan files read for position, D17's weighting,
 // deadlines, confidence, and the same answers from a hub over the same repo.
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { realpathSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -244,7 +244,8 @@ describe('next', () => {
     createRecord(o, { type: 'task', title: 'Something else', extra: { created: '2019-01-01T09:00:00Z' } });
     o.db.close();
     commit(dir, 'tasks', 20 * DAY);
-    const first = await run(dir, { words: ['something'] });
+    expect((await run(dir, { words: ['something'] })).flag?.key).toBe(`acme/${late.id}`);
+    const first = await run(dir, { words: ['something'], record: true });
     expect(first.flag).toMatchObject({ key: `acme/${late.id}`, overdue: true });
     const second = await run(dir, { words: ['something'] });
     expect(second.flag).toMatchObject({ key: `acme/${soon.id}`, overdue: false });
@@ -328,8 +329,8 @@ describe('loop mode on an epic', () => {
       expect(keys).toEqual([`acme/${loose.id}`, `acme/plan:${a}`].sort());
       expect(r.within).toEqual({ scope: ref, open: 2, done: false });
     }
-    expect((await run(dir, { within: 'epic:002' })).within?.done).toBe(true);
-    await expect(run(dir, { within: 'epic:zzzz' })).rejects.toThrow(/no epic record/);
+    expect((await run(dir, { within: 'epic:002' })).state).toBe('missing');
+    expect((await run(dir, { within: 'epic:zzzz' })).state).toBe('missing');
   });
 });
 
@@ -344,5 +345,91 @@ describe('a banner past the first open phase', () => {
     commit(dir, 'plan', 3600);
     const r = await run(dir);
     expect(r.pick?.plan).toMatchObject({ phase: '2', item: 'Tally' });
+  });
+});
+
+describe('safe selection', () => {
+  it('resolves nested, scoped and custom paths consistently and refuses ambiguous numbers and fragments', async () => {
+    const dir = repo('acme');
+    writeFileSync(path.join(dir, 'brain/brain.yaml'), 'name: acme\nsettings:\n  plan:\n    roots: [brain/plans, "projects/*/plans"]\n');
+    const a = 'brain/plans/web/part/002_alpha/002_alpha.md';
+    const b = 'projects/ops/plans/002_beta.md';
+    for (const file of [a, b]) await addPlan(dir, file, file, [{ num: 1, title: 'A' }]);
+    const { resolveMeterRef } = await import('../src/core/meter.js');
+    const { resolvePlanKey } = await import('../src/core/hub.js');
+    const brain = openBrain(dir);
+    const db = await openHubDb(brain);
+    await indexHub(brain, db);
+    try {
+      for (const [ref, file] of [['web-part-002', a], ['ops-2', b], [a, a]]) {
+        expect(next(brain, db, { within: 'plan:' + ref }).pick?.file).toBe(realpathSync.native(path.join(dir, file)));
+        expect(resolveMeterRef(brain, 'plan:' + ref).file).toBe(path.join(dir, file));
+        expect(resolvePlanKey(db, 'acme/plan:' + ref)).toBe('acme/plan:' + file);
+      }
+      expect(next(brain, db, { within: 'plan:002' })).toMatchObject({ state: 'ambiguous', confident: false, within: { done: false } });
+      expect(() => resolveMeterRef(brain, 'plan:002')).toThrow(/names 2 files/);
+      expect(() => resolvePlanKey(db, 'acme/plan:002')).toThrow(/names 2 files/);
+      expect(next(brain, db, { within: 'plan:beta' })).toMatchObject({ state: 'missing', within: { done: false } });
+    } finally { db.close(); }
+  });
+
+  it('never invites execution for a blocked search, owner action or someone else’s claim', async () => {
+    const dir = repo('acme');
+    const o = await openFresh(openBrain(dir));
+    createRecord(o, { type: 'task', title: 'Blocked widget', status: 'blocked' });
+    createRecord(o, { type: 'task', title: 'Signature', extra: { assignee: 'Sam' } });
+    o.db.close();
+    const file = 'brain/plans/001_live.md';
+    await addPlan(dir, file, 'Live', [{ num: 1, title: 'A' }]);
+    const { appendEvent, progressLog } = await import('../src/core/progress.js');
+    appendEvent([progressLog(path.join(dir, 'brain'))], { session: 'a', ev: 'claim', file: path.join(dir, file), item: '1', kind: 'plan' });
+    expect(await run(dir, { words: ['widget'] })).toMatchObject({ state: 'blocked', pick: null, confident: false });
+    expect(await run(dir, { words: ['signature'] })).toMatchObject({ state: 'waiting', pick: null, confident: false });
+    expect(await run(dir, { session: 'b', within: 'plan:1' })).toMatchObject({ state: 'waiting', pick: null, within: { done: false } });
+    expect(await run(dir, { session: 'a', explain: true })).toMatchObject({ state: 'actionable', reason: 'session', explanation: expect.any(Array) });
+  });
+});
+
+describe('saved recommendation responses and loops', () => {
+  it('counts the latest twenty answered recommendations, excluding unknown replies', async () => {
+    const { feedback } = await import('../src/core/continuation.js');
+    const brain = openBrain(repo('acme'));
+    expect(feedback(brain)).toMatchObject({ accepted: 0, sample: 0, unknown: 0 });
+    feedback(brain, 'older', 'accepted');
+    for (let i = 0; i < 20; i++) feedback(brain, 'task-' + i, i < 4 ? 'redirected' : 'accepted');
+    feedback(brain, 'pending', 'unknown');
+    expect(() => feedback(brain, 'task', 'invented')).toThrow();
+    expect(feedback(openBrain(brain.root))).toMatchObject({ accepted: 16, sample: 20, unknown: 1 });
+  });
+
+  it('resumes the same item after interruption, accepts completion once and pauses repeated failures', async () => {
+    const { loop } = await import('../src/core/continuation.js');
+    const dir = repo('acme');
+    const file = 'brain/plans/001_alpha.md';
+    await addPlan(dir, file, 'Alpha', [{ num: 1, title: 'Import', items: [[false, 'Read'], [false, 'Map']] }]);
+    await addPlan(dir, 'brain/plans/002_beta.md', 'Beta', [{ num: 1, title: 'Unrelated' }]);
+    const brain = openBrain(dir);
+    const db = await openHubDb(brain);
+    await indexHub(brain, db);
+    try {
+      const stop = 'finish Alpha';
+      const first = loop(brain, db, ['start', 'plan:001'], stop);
+      if (!('current' in first) || !first.current) throw Error('expected a running item');
+      const token = first.current;
+      expect(loop(openBrain(dir), db, ['resume'])).toMatchObject({ stop, current: token, state: 'running' });
+      expect(() => loop(brain, db, ['done'], undefined, undefined, 'wrong item')).toThrow();
+      writeFileSync(path.join(dir, file), readFileSync(path.join(dir, file), 'utf8').replace('[ ]', '[x]'));
+      loop(brain, db, ['done'], undefined, undefined, token);
+      expect(loop(brain, db, ['done'], undefined, undefined, token)).toMatchObject({ completed: [token] });
+      const second = loop(openBrain(dir), db, ['resume']);
+      expect(second).toMatchObject({ pick: { plan: { item: 'Map' } }, scope: 'plan:001', stop });
+      if (!('current' in second) || !second.current) throw Error('expected the second item');
+      const fail = () => loop(brain, db, ['fail'], undefined, 'bad input', second.current);
+      expect(fail()).toMatchObject({ state: 'retry', failures: 1 });
+      expect(fail()).toMatchObject({ state: 'paused', failures: 2 });
+      expect(loop(brain, db, ['next'])).toMatchObject({ state: 'paused', blocker: 'bad input' });
+      loop(brain, db, ['stop']);
+      expect(loop(brain, db, ['start', 'plan:404'], stop)).toMatchObject({ state: 'paused', pick: null });
+    } finally { db.close(); }
   });
 });

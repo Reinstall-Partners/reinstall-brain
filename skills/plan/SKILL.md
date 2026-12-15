@@ -27,6 +27,30 @@ Generate a new plan or resume an existing one. Routing is based on the argument:
 - **`NNN issue <slice>`** or **`issue <topic>`** -> Issue mode (see **Issue Mode**): create or bring current one issue — a slice's as it starts, or a standalone one
 - **Topic, description, or no argument** -> Generate flow (research + brainstorm + write plan file)
 
+## Shared workflow
+
+Use the same commands from .agents/skills and .claude/skills. Substitute the current
+agent name for `<agent>`. Run `reinstall-brain working --json` before taking work.
+Keep active ownership with its session. Check stale claims against the real worktree.
+The CLI handles the following steps where available. Use the file instructions below
+for missing capabilities and older installations. Never create a second set of records.
+
+- After approval, `reinstall-brain plan new TITLE --phase TITLE --phase TITLE --agent NAME`
+  creates a starter file, a goal and tasks in one brain. Supply --scope, --goal, --measure
+  and --done-when as appropriate. Flesh out the plan and link sources. For cross-brain tasks
+  or custom plan roots use G3 directly.
+- Start R1 with `reinstall-brain plan resume REF --json`. Inspect fresh changes, open questions,
+  claims and the next step. Reuse unchanged evidence during R2. Compare the revision, inputs
+  and changed assumptions before relying on it. Reconcile every resume without repeating
+  an unchanged review. A session handoff also carries the phase number and remaining checks.
+- `reinstall-brain plan tick REF PHASE ITEM` takes a 1-based checklist number. Check the item
+  against the current file first. `reinstall-brain plan finish REF PHASE --proof TEXT --agent NAME`
+  closes the phase and local task when all items are complete and outstanding questions resolved.
+  For handoff run `reinstall-brain plan handoff REF PHASE --note TEXT` with checks, remaining
+  reviews, branch and next step. Clear the claim at transfer. Commit the printed paths.
+- Use `reinstall-brain check test PACKAGE` for named commands. Only reuse a result via
+  --inputs DIGEST when all covered inputs, environment and dependencies are identical.
+
 ## Input
 
 Optional argument: `$ARGUMENTS`
@@ -149,7 +173,7 @@ is its guide). Every brain read and write in this skill goes through the `reinst
 - **Ids are random 4-character strings** (`k3x9`), never numbers: don't compare them or order by
   them; order by `created`. An old integer id still resolves with `reinstall-brain show 512` (or
   `'#512'`), so `#NNN` references in older plans keep working.
-- **Author.** Writes pass `--author "claude (for <owner>)"`, and `--log` lines use the same
+- **Author.** Writes pass `--author "<agent> (for <owner>)"`, and `--log` lines use the same
   `who`, where `<owner>` is the person you work for (`git config user.name` when nothing says
   otherwise).
 - **Plan links** live in `meta.plan_id` (always a string: `'003'`, `'mvp-001'`) and
@@ -285,7 +309,7 @@ under the plan's title in G3 and add it with `/epic <ref> add <plan>`.
 3. Link each source task to the plan:
    ```bash
    reinstall-brain set <id> meta.plan_id=<plan_id> meta.plan_path=<repo-relative path to the plan file> \
-     --log "claude (for <owner>): linked to plan <plan_id>"
+     --log "<agent> (for <owner>): linked to plan <plan_id>"
    ```
    See **Plan Scopes** for how `plan_id` is derived. Always write `plan_path` as well — it is what
    Resume actually resolves against. The CLI keeps both as strings (`"003"` stays `"003"`).
@@ -296,13 +320,13 @@ under the plan's title in G3 and add it with `/epic <ref> add <plan>`.
    tag, or a short one for the plan's topic), if there is one:
    ```bash
    reinstall-brain new task "Plan <plan_id> Phase X: <phase title>" --tag <tag> \
-     --author "claude (for <owner>)" \
+     --author "<agent> (for <owner>)" \
      --set meta.plan_id=<plan_id> --set meta.plan_path=<path> --set docs=plans/<plan file> \
      --set serves=<the plan's goal id> --body-file - --json <<'EOF'
    <what the phase delivers; done when …>
 
    ## Log
-   - YYYY-MM-DD claude (for <owner>): created for plan <plan_id>
+   - YYYY-MM-DD <agent> (for <owner>): created for plan <plan_id>
    EOF
    ```
    It prints the new record, `id` and `path` included. `docs` is the plan's path relative to
@@ -314,7 +338,7 @@ under the plan's title in G3 and add it with `/epic <ref> add <plan>`.
    `name:` in brain.yaml), and no `serves`/`parent` pointing at this brain (they cannot resolve
    there: name the plan's goal in the body). The hub groups those tasks with their plan through
    `plan_brain`. A task already created in the wrong brain moves with
-   `reinstall-hub move <brain>/<id> <to-brain> --author "claude (for <owner>)"`.
+   `reinstall-hub move <brain>/<id> <to-brain> --author "<agent> (for <owner>)"`.
 5. Do **not** start implementation. The user will invoke `/plan <plan_id>` (e.g. `/plan 004` or
    `/plan mvp 001`) to resume and begin execution.
 
@@ -465,7 +489,7 @@ Every question that needs the owner lives in the plan's `## Open questions` sect
 - **Logging an answered question:**
   ```bash
   reinstall-brain new decision "Plan <plan_id> D<n>: <the decision, one line>" \
-    --author "claude (for <owner>)" \
+    --author "<agent> (for <owner>)" \
     --set meta.plan_id=<plan_id> --set meta.plan_path=<path> --set docs=plans/<plan file> \
     --body-file - --json <<'EOF'
   <what was decided>. **Why:** <the reason, the options considered, and what it rules out>.
@@ -474,7 +498,7 @@ Every question that needs the owner lives in the plan's `## Open questions` sect
   ```
   When the question also has a brain `question` record (PR mode registers one), pass
   `--parent <question id>` and close it:
-  `reinstall-brain done <question id> --log "claude (for <owner>): answered, see <decision id>"`.
+  `reinstall-brain done <question id> --log "<agent> (for <owner>): answered, see <decision id>"`.
   A decision that changes an earlier one never edits it: log the new one, then
   `reinstall-brain supersede <old id> <new id>`.
 - Questions are numbered once and never renumbered.
@@ -609,7 +633,7 @@ While working on a plan, follow these rules:
 - **Sync the brain.** When completing a plan item (or a phase) that has a linked brain task, mark
   the task done:
   ```bash
-  reinstall-brain done <task id> --log "claude (for <owner>): completed in plan <plan_id>"
+  reinstall-brain done <task id> --log "<agent> (for <owner>): completed in plan <plan_id>"
   ```
   It sets `status: done` and `completed`, and appends the log line. The record is a file under
   `brain/records/`: commit it with the plan. From a worktree the CLI writes the primary checkout's

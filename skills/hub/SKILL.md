@@ -66,7 +66,7 @@ reinstall-hub status --json                # spoke brains, record counts, proble
 reinstall-hub goals --json                 # ranked goals, then unranked open goals; open_tasks, measure, file
 reinstall-hub place-goal <key> --at N | --top | --bottom | --above <key> | --below <key>
 reinstall-hub cover <hub goal key> <key>   # a hub goal counts a project goal or task (uncover removes)
-reinstall-hub move <key> <to-brain> --author "claude (for <owner>)"   # a record belongs in another brain
+reinstall-hub move <key> <to-brain> --author "<agent> (for <owner>)"   # a record belongs in another brain
 reinstall-hub projects --json              # projects in rank order: open and pinned tasks each
 reinstall-hub place-project <name> --at N | --top | --bottom | --above <name> | --below <name> [--drop-pins]
 reinstall-hub priorities --json [--limit N] # every open task in order (pins first): rank, pinned, plan, goal, file
@@ -157,7 +157,7 @@ Goals are the outcomes everything else is for. Few is better: 3 to 5 hub goals.
 3. **Write each kept goal** in the hub's own brain (a goal that belongs to one project goes in that
    project's brain instead):
    ```bash
-   reinstall-brain new goal "<the outcome>" --author "claude (for <owner>)" --set done_when="<when it counts as reached>" --set measure="<how to read progress>" [--set due=YYYY-MM-DD] --body-file - --json <<'EOF'
+   reinstall-brain new goal "<the outcome>" --author "<agent> (for <owner>)" --set done_when="<when it counts as reached>" --set measure="<how to read progress>" [--set due=YYYY-MM-DD] --body-file - --json <<'EOF'
    <why it matters, in a line or two>
 
    ## Pace
@@ -169,7 +169,7 @@ Goals are the outcomes everything else is for. Few is better: 3 to 5 hub goals.
 5. **Tie project goals to hub goals:** for each goal in a project's brain not covered by a hub
    goal, one question offering the hub goals it could count toward, plus **Stands alone**:
    `reinstall-hub cover <hub goal key> <project goal key>`.
-6. **Check pace** (when asked, or weekly): `reinstall-hub pace --run --author "claude (for <owner>)"`
+6. **Check pace** (when asked, or weekly): `reinstall-hub pace --run --author "<agent> (for <owner>)"`
    runs each goal's `measure_cmd` and appends the reading to its Pace. For a goal with only a prose
    `measure`, read it by hand and append the line yourself (`## Pace`, `- YYYY-MM-DD: <reading>`);
    when a command could read it, offer to add `measure_cmd`. Then say in one line per goal whether it
@@ -202,8 +202,8 @@ project order and clearing dead work, with a pin only for the few tasks that mus
    plan or the owner says they finished), **Go one by one**, **Keep**. Dropping and finishing are
    writes to that project's brain, made only on those choices:
    ```bash
-   cd <repo> && reinstall-brain set <id> status=dropped --log "claude (for <owner>): dropped while prioritizing in hub <hub>"
-   cd <repo> && reinstall-brain done <id> --log "claude (for <owner>): finished (confirmed while prioritizing)"
+   cd <repo> && reinstall-brain set <id> status=dropped --log "<agent> (for <owner>): dropped while prioritizing in hub <hub>"
+   cd <repo> && reinstall-brain done <id> --log "<agent> (for <owner>): finished (confirmed while prioritizing)"
    ```
    Offer to skip this step with one question before starting it. Leave tasks with `managed_by` out of
    every cluster: the tool named there owns them (say so if the owner asks).
@@ -229,7 +229,7 @@ project order and clearing dead work, with a pin only for the few tasks that mus
    with the goal it moves and a few words on why. Prefer moving the top goal over spreading thin. Ask **Go with this** or **Swap something** (then which).
 4. Write the plan as a note in the hub's own brain:
    ```bash
-   reinstall-brain new note "Plan for YYYY-MM-DD" --author "claude (for <owner>)" --tag daily-plan --body-file - --json <<'EOF'
+   reinstall-brain new note "Plan for YYYY-MM-DD" --author "<agent> (for <owner>)" --tag daily-plan --body-file - --json <<'EOF'
    <the tasks, each a link and one line>
    EOF
    ```

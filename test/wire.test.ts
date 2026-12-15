@@ -11,7 +11,7 @@ import { openBrain } from '../src/core/brain.js';
 import {
   initHub, connectRepo, disconnectRepo, syncHub, locateHub, listHubs, saveHub, openHubDb, indexHub, inbox, forgetHub, hubsConnecting,
 } from '../src/core/hub.js';
-import { wire, unwire, packageRoot } from '../src/core/wire.js';
+import { wire, unwire, packageRoot, sourceRoot, isBrainHook } from '../src/core/wire.js';
 
 let saved: Record<string, string | undefined>;
 let base: string;
@@ -84,17 +84,19 @@ describe('wiring', () => {
     expect(readFileSync(path.join(r, '.gitignore'), 'utf8')).toContain('/.claude/agents/swarm-agent.md');
     expect(readFileSync(path.join(r, 'AGENTS.md'), 'utf8')).toContain('reinstall-brain context');
     const settings = JSON.parse(readFileSync(path.join(r, '.claude', 'settings.json'), 'utf8'));
-    expect(JSON.stringify(settings.hooks.SessionStart)).toMatch(/reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/);
+    const src = sourceRoot();
+    const hookPath = (name: string) => src.viaPointer ? '~/.reinstall-brain/hooks/' + name : path.join(src.abs, 'hooks', name);
+    expect(settings.hooks.SessionStart[0].hooks[0].command).toContain(hookPath('session-start.mjs'));
     // The plan-usage reminder, on subagent spawns only, with a short timeout.
     expect(settings.hooks.PreToolUse).toHaveLength(1);
     expect(settings.hooks.PreToolUse[0].matcher).toBe('Agent|Task');
-    expect(settings.hooks.PreToolUse[0].hooks[0].command).toMatch(/reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/);
+    expect(settings.hooks.PreToolUse[0].hooks[0].command).toContain(hookPath('usage-reminder.mjs'));
     expect(settings.hooks.PreToolUse[0].hooks[0].timeout).toBe(5);
     // The live-progress hooks: one script on four events, no matcher, a short timeout.
     for (const ev of ['SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd']) {
       expect(settings.hooks[ev], ev).toHaveLength(1);
       expect(settings.hooks[ev][0].matcher, ev).toBeUndefined();
-      expect(settings.hooks[ev][0].hooks[0].command, ev).toMatch(/reinstall-brain[\\/]+hooks[\\/]+progress\.mjs/);
+      expect(settings.hooks[ev][0].hooks[0].command, ev).toContain(hookPath('progress.mjs'));
       expect(settings.hooks[ev][0].hooks[0].timeout, ev).toBe(5);
     }
     const claude = readFileSync(path.join(r, 'CLAUDE.md'), 'utf8');
@@ -142,6 +144,15 @@ describe('wiring', () => {
     expect(JSON.parse(readFileSync(sp, 'utf8'))).toEqual({ hooks: { PreToolUse: [own] } });
   });
 
+  it('recognizes aliases and sibling worktrees without claiming unrelated scripts', () => {
+    const script = 'progress.mjs';
+    expect(isBrainHook('node ~/.reinstall-brain/hooks/progress.mjs', script)).toBe(true);
+    expect(isBrainHook('node "/tmp/reinstall-brain/.claude/worktrees/other branch/hooks/progress.mjs"', script)).toBe(true);
+    expect(isBrainHook('node "/tmp/project/hooks/progress.mjs"', script)).toBe(false);
+    expect(isBrainHook('node "/tmp/my-reinstall-brain/hooks/progress.mjs"', script)).toBe(false);
+    expect(isBrainHook('node "/tmp/reinstall-brain/hooks/progress.mjs.old"', script)).toBe(false);
+  });
+
   it('replaces the plain `node <script>` commands an older version wrote with the guarded form, never duplicating them', () => {
     const r = repo('sprockets');
     initBrain(r, 'sprockets');
@@ -154,7 +165,7 @@ describe('wiring', () => {
     const s = JSON.parse(readFileSync(sp, 'utf8'));
     expect(s.hooks.SessionStart).toHaveLength(1);
     expect(s.hooks.SessionStart[0].hooks).toHaveLength(1);
-    expect(s.hooks.SessionStart[0].hooks[0].command).toMatch(/^if \[ -f \S+session-start\.mjs\S* \]; then node \S+session-start\.mjs\S*; fi$/);
+    expect(s.hooks.SessionStart[0].hooks[0].command).toMatch(/^if \[ -f ("[^"]+session-start\.mjs"|\S+session-start\.mjs) \]; then node \1; fi$/);
     expect(s.hooks.Stop).toHaveLength(2);
     expect(s.hooks.Stop[0]).toEqual(own);
     expect(s.hooks.Stop[1].hooks[0].command).toMatch(/^if \[ -f .+progress\.mjs"? \]; then node .+progress\.mjs"?; fi$/);
@@ -425,8 +436,13 @@ describe('goals', () => {
     initBrain(r, 'lint-goals');
     const o = await openFresh(openBrain(r));
     const note = createRecord(o, { type: 'note', title: 'Not a goal' });
-    createRecord(o, { type: 'task', title: 'Bad serves', extra: { serves: note.id } });
-    createRecord(o, { type: 'goal', title: 'Bad covers', extra: { covers: ['not a key'] } });
+    // The CLI now rejects invalid links before writing. Hand-edited files still need lint.
+    const { writeRecordFile } = await import('../src/core/record.js');
+    const { refresh } = await import('../src/core/indexer.js');
+    const fields = { created: '2026-01-01', status: 'active' };
+    writeRecordFile(path.join(o.brain.dir, 'records/tasks/aaaa-bad.md'), { ...fields, id: 'aaaa', type: 'task', title: 'Bad serves', serves: note.id }, '');
+    writeRecordFile(path.join(o.brain.dir, 'records/goals/bbbb-bad.md'), { ...fields, id: 'bbbb', type: 'goal', title: 'Bad covers', covers: ['not a key'] }, '');
+    refresh(o.brain, o.db);
     const issues = lintBrain(o.brain, o.db).map((i) => i.message);
     o.db.close();
     expect(issues.some((m) => /serves ".*" is a note, not a goal/.test(m))).toBe(true);

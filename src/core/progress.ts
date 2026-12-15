@@ -20,6 +20,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 export type ProgressEventName = 'claim' | 'clear' | 'state' | 'moved' | 'agent_start' | 'agent_stop' | 'job_start' | 'job_sample' | 'job_stall' | 'job_end';
 
@@ -32,7 +33,12 @@ export interface ProgressEvent {
   ref?: string;
   /** Absolute path of the plan or epic file. */
   file?: string;
-  kind?: 'epic' | 'plan';
+  kind?: 'epic' | 'plan' | 'task';
+  host?: string;
+  worktree?: string;
+  revision?: string;
+  /** Parent phase for a unit, also when its item name is a bare U-number. */
+  phase?: string;
   /** Repository root of the brain that holds the file. */
   root?: string;
   /** The item as the file writes it: `S12`, `8` (a phase), `U4`, or `8/U4` when a unit id is not unique. */
@@ -72,6 +78,10 @@ export function readStateWord(text: string): string | null {
 export const CLAIM_STALE_MS = 24 * 3600_000;
 /** A subagent start with no stop after this long is taken as lost. */
 export const AGENT_STALE_MS = 12 * 3600_000;
+
+export function taskMark(file: string): string {
+  return createHash('sha256').update(readFileSync(file)).digest('hex');
+}
 
 export function progressLog(brainDir: string): string {
   return path.join(brainDir, '.local', 'progress.jsonl');
@@ -139,7 +149,12 @@ export interface Claim {
   session: string;
   ref: string;
   file: string;
-  kind: 'epic' | 'plan';
+  kind: 'epic' | 'plan' | 'task';
+  host?: string;
+  worktree?: string;
+  revision?: string;
+  /** Parent phase for a unit, also when its item name is a bare U-number. */
+  phase?: string;
   root: string;
   item: string;
   /** When it was claimed. */
@@ -172,12 +187,18 @@ export function activity(events: ProgressEvent[], now = Date.now()): SessionActi
   for (const e of events) {
     // A job's monitor writes for hours on its session's behalf: that is not the session at work.
     if (e.ev.startsWith('job_')) continue;
+    // Once a lease expires, unrelated activity must not revive it after another session takes over.
+    const previous = last.get(e.session);
+    if (previous && Date.parse(e.t) - Date.parse(previous) >= CLAIM_STALE_MS) {
+      for (const [key, c] of claims) if (c.session === e.session) claims.delete(key);
+    }
     last.set(e.session, e.t);
     if (e.ev === 'claim' && e.file && e.item) {
       const k = claimKey(e.session, e.file, e.item);
       if (claims.has(k)) continue;
       claims.set(k, {
-        session: e.session, ref: e.ref ?? '', file: e.file, kind: e.kind === 'plan' ? 'plan' : 'epic', root: e.root ?? '', item: e.item,
+        session: e.session, ref: e.ref ?? '', file: e.file, kind: e.kind ?? 'epic', root: e.root ?? '', item: e.item,
+        host: e.host, worktree: e.worktree, revision: e.revision, phase: e.phase,
         since: e.t, mark: e.mark ?? '', mark_at: e.t, word: null, word_at: null,
       });
     } else if (e.ev === 'clear') {

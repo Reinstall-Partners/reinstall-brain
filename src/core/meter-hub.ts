@@ -5,7 +5,8 @@ import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { Brain } from './brain.js';
 import { parseFrontmatter } from './frontmatter.js';
-import { planFiles, planHandle } from './next.js';
+import { planFiles, planRefId } from './plans.js';
+export { planRefId } from './plans.js';
 import { liveItems, progressLog } from './progress.js';
 import { shownJobs, type Job } from './jobs.js';
 import { brainsFor, epicFiles, meterFile, meterHours, planHeaderStatus, PLAN_CLOSED, type MeterReport } from './meter.js';
@@ -61,14 +62,6 @@ export { planHeaderStatus };
 const realOr = (p: string) => {
   try { return realpathSync.native(p); } catch { return path.resolve(p); }
 };
-
-/** `<scope>-NNN` for a plan inside brain/plans/<scope>/, else its number. */
-export function planRefId(rel: string): string {
-  const h = planHandle(rel, null);
-  const parts = rel.split('/');
-  const scope = parts[2];
-  return parts.length > 3 && !/^\d{3}[a-z]?_/.test(scope) ? `${scope}-${h}` : h;
-}
 
 function row(r: MeterReport, brain: string, ref: string, hub: boolean, sh: { done: number; running: number }, hours: MeterRow['hours']): MeterRow {
   const bySession: Record<string, number> = {};
@@ -141,12 +134,15 @@ function overviewInto(out: MeterOverview, b: Brain, hub: boolean): void {
       keep(meterFile(file, 'epic', { root: b.root, brain: name, ref, text, hours, live }), ref);
     } catch { unsized('epic', ref, file, String(data.title ?? titleOf(text, file))); }
   }
-  for (const rel of planFiles(b.root).sort()) {
+  const files = planFiles(b.root);
+  const handles = files.map(rel => planRefId(rel, b.root));
+  for (const [i, rel] of files.entries()) {
     const file = path.join(b.root, rel);
     const text = readFileSync(file, 'utf8');
     const status = planHeaderStatus(text);
     if (status && CLOSED.test(status)) { out.closed++; continue; }
-    const ref = `plan:${planRefId(rel)}`;
+    const id = handles[i];
+    const ref = `plan:${handles.indexOf(id) === handles.lastIndexOf(id) ? id : rel}`;
     try {
       keep(meterFile(file, 'plan', { root: b.root, brain: name, ref, text, hours, live }), ref);
     } catch { unsized('plan', ref, file, titleOf(text, file)); }

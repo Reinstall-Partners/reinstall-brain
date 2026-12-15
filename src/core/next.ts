@@ -11,7 +11,11 @@
 //      what the work needs (WEIGHTS: a phase in progress, then cleanup, then a phase not started), with
 //      a plan's open questions and review items weighing least (D17).
 
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readPlan, planFiles, planRefId, phaseId, planRoots, parseScopeRef, epicTagFor, readState, planHeaderStatus, PLAN_CLOSED, type PlanItem } from './plans.js';
+import { activity as sessionActivity, readEvents, progressLog, sessionId } from './progress.js';
+import { resolveMeterRef } from './meter.js';
+export * from './plans.js';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import type { Brain } from './brain.js';
@@ -28,125 +32,6 @@ export const DUE_SOON_DAYS = 3;
 /** A phase with this many unticked items or fewer, ticked ones before them, and no recent work is cleanup. */
 export const LOOSE_ITEMS = 2;
 
-// ---- reading a plan file ----
-
-export interface PlanItem { text: string; done: boolean; line: number }
-export interface PlanPhase { num: string; title: string; line: number; done: boolean; items: PlanItem[] }
-export interface ReviewItem { kind: string; text: string; holds: string | null }
-export interface PlanDoc {
-  title: string;
-  phases: PlanPhase[];
-  /** The RESUME WORK HERE banner: its line, the phase it sits in, and the item it points at. */
-  banner: { line: number; phase: string | null; item: string | null } | null;
-  open_questions: number;
-  review: ReviewItem[];
-  /** The first line of `## Work ahead`. */
-  work_ahead: string | null;
-  /** The `## Goal` block's finish line. */
-  done_when: string | null;
-}
-
-/** An item's short name: its bold lead (`**Add the parser.** …` -> `Add the parser`), else its first words. */
-export function itemName(text: string): string {
-  const bold = /^\*\*(.+?)\*\*/.exec(text.trim());
-  const t = (bold ? bold[1] : text.trim()).replace(/[.:]\s*$/, '').replace(/[`*]/g, '');
-  return t.length > 80 ? `${t.slice(0, 77)}…` : t;
-}
-
-/**
- * Which lines sit inside a fenced code block (``` or ~~~), the fence lines included: a heading, a table or
- * a checklist item shown as an example in a fence is not the file's own.
- */
-export function fenceMask(lines: string[]): boolean[] {
-  const out: boolean[] = new Array(lines.length).fill(false);
-  let open: { ch: string; len: number } | null = null;
-  lines.forEach((line, i) => {
-    const m = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (open) {
-      out[i] = true;
-      if (m && m[1][0] === open.ch && m[1].length >= open.len && !m[2].trim()) open = null;
-      return;
-    }
-    if (m && !(m[1][0] === '`' && m[2].includes('`'))) {
-      open = { ch: m[1][0], len: m[1].length };
-      out[i] = true;
-    }
-  });
-  return out;
-}
-
-/**
- * Read a plan file loosely: every marker is optional, so a plan written without any kit still reads.
- * Phases are headings `## Phase N …` (`###`, `####` too); a phase is done when a line under it starts
- * `**Status:** done`; items are `- [ ]` / `- [x]` lines under a phase.
- */
-export function readPlan(text: string): PlanDoc {
-  const doc: PlanDoc = { title: '', phases: [], banner: null, open_questions: 0, review: [], work_ahead: null, done_when: null };
-  let phase: PlanPhase | null = null;
-  let phaseLevel = 0;
-  let section = '';
-  const lines = text.split(/\r?\n/);
-  const fenced = fenceMask(lines);
-  lines.forEach((line, i) => {
-    if (fenced[i]) return;
-    const n = i + 1;
-    const h = /^(#{1,6})\s+(.*)$/.exec(line);
-    if (h) {
-      const level = h[1].length;
-      const ph = /^Phase\s+(\d+[a-z]?)\b[\s:—–-]*(.*)$/i.exec(h[2]);
-      if (level === 1 && !doc.title) doc.title = h[2].replace(/^Plan:\s*/i, '').trim();
-      if (ph && level >= 2 && level <= 4) {
-        phase = { num: ph[1].toLowerCase(), title: ph[2].trim(), line: n, done: false, items: [] };
-        phaseLevel = level;
-        doc.phases.push(phase);
-        section = 'phase';
-        return;
-      }
-      if (phase && level > phaseLevel) return; // a subsection inside a phase
-      phase = null;
-      section = level === 2 ? h[2].trim().toLowerCase() : section;
-      return;
-    }
-    // A banner starts its line (`> **RESUME WORK HERE:** …`, `**RESUME WORK HERE**`, `🔶 RESUME WORK HERE`); the
-    // phrase inside a sentence or in backticks is only a mention.
-    if (/^\s*(?:>\s*)?(?:[*_]{1,2}\s*)?(?:[^\w\s`*>]{1,4}\s*)?RESUME WORK HERE\b/.test(line)) {
-      const after = /RESUME WORK HERE[*:\s]*(.*)$/.exec(line)?.[1]?.replace(/\*+/g, '').trim() || null;
-      doc.banner = { line: n, phase: phase?.num ?? null, item: after };
-      return;
-    }
-    if (phase) {
-      if (/^\*\*Status:\*\*\s*done\b/i.test(line.trim())) phase.done = true;
-      const it = /^\s{0,3}[-*]\s+\[( |x|X)\]\s+(.*)$/.exec(line);
-      if (it) phase.items.push({ text: itemName(it[2]), done: it[1] !== ' ', line: n });
-      return;
-    }
-    if (section === 'open questions' && /\*\*Answer:\*\*\s*_?\(open\)_?/i.test(line)) doc.open_questions++;
-    if (section === 'review') {
-      const r = /^\s*[-*]\s+\[ \]\s+\*\*\d+\s*·\s*([a-z]+)\*\*\s*[—–-]?\s*(.*)$/i.exec(line);
-      if (r) doc.review.push({ kind: r[1].toLowerCase(), text: r[2].trim(), holds: null });
-      const holds = /Holds:\s*(.+?)\s*$/.exec(line);
-      if (holds && doc.review.length) doc.review[doc.review.length - 1].holds = holds[1];
-    }
-    if (section === 'work ahead' && !doc.work_ahead) {
-      const w = /^\s*1[.)]\s+(.*)$/.exec(line);
-      if (w) doc.work_ahead = w[1].trim();
-    }
-    if (section === 'goal') {
-      const d = /^\*\*Done when:\*\*\s*(.*)$/.exec(line.trim());
-      if (d) doc.done_when = d[1].trim();
-    }
-  });
-  // The banner points at the item its text names, else at the first item after it in its phase.
-  const b = doc.banner;
-  const ph = b && doc.phases.find((p) => p.num === b.phase);
-  if (b && ph) {
-    const said = (b.item ?? '').toLowerCase();
-    const named = said ? ph.items.find((it) => said.includes(it.text.toLowerCase())) : undefined;
-    b.item = (named ?? ph.items.find((it) => it.line > b.line))?.text ?? b.item;
-  }
-  return doc;
-}
-
 // ---- recent activity from git ----
 
 export interface Activity {
@@ -160,12 +45,13 @@ export interface Activity {
 }
 
 /** The plan file a changed path belongs to: itself (`NNN_…md`), or the plan in a plan directory (`NNN_…/`). */
-export function planOfPath(p: string): string | null {
-  if (!/^brain\/plans\/.+\.md$/.test(p)) return null;
+export function planOfPath(p: string, roots = ['brain/plans']): string | null {
+  const prefix = roots.find(root => p.startsWith(root + '/'));
+  if (!prefix || !p.endsWith('.md')) return null;
   const parts = p.split('/');
   const base = parts[parts.length - 1];
   if (/^\d{3}[a-z]?_/.test(base)) return p;
-  for (let i = parts.length - 2; i >= 2; i--) {
+  for (let i = parts.length - 2; i >= prefix.split('/').length; i--) {
     if (/^\d{3}[a-z]?_/.test(parts[i])) return [...parts.slice(0, i + 1), `${parts[i]}.md`].join('/');
   }
   return null;
@@ -182,6 +68,7 @@ export function gitActivity(root: string, brain: string, days = RECENT_DAYS): Ac
     return [];
   }
   const acts: Activity[] = [];
+  const dirs = planRoots(root);
   for (const chunk of out.split('\x1e')) {
     if (!chunk.trim()) continue;
     const [head, ...files] = chunk.split('\n');
@@ -190,7 +77,7 @@ export function gitActivity(root: string, brain: string, days = RECENT_DAYS): Ac
     const seen = new Set<string>();
     for (const f of files.map((x) => x.trim()).filter(Boolean)) {
       const rec = /^brain\/records\/[^/]+\/([a-z0-9]+)-[^/]*\.md$/.exec(f);
-      const plan = planOfPath(f);
+      const plan = planOfPath(f, dirs);
       const a: Activity | null = rec ? { time, brain, kind: 'record', ref: rec[1], subject } : plan ? { time, brain, kind: 'plan', ref: plan, subject } : null;
       if (a && !seen.has(`${a.kind}:${a.ref}`)) {
         seen.add(`${a.kind}:${a.ref}`);
@@ -241,6 +128,7 @@ export interface Candidate {
   /** Where the plan file and its tasks disagree; the plan wins for position. */
   differs: string[];
   blocked: boolean;
+  hold?: { state: 'blocked' | 'waiting'; reason: string };
   /** Unix seconds of the latest commit that touched it, in the recent window. */
   last_activity: number | null;
   /** Who the task is assigned to, when someone is: work for a person, not an agent, may be theirs. */
@@ -266,7 +154,10 @@ export interface Within {
 export interface NextResult {
   pick: Candidate | null;
   /** How the pick was made. */
-  reason: 'match' | 'thread' | 'order' | 'none';
+  reason: 'match' | 'session' | 'thread' | 'order' | 'none';
+  state: 'missing' | 'ambiguous' | 'blocked' | 'waiting' | 'complete' | 'actionable';
+  message?: string;
+  explanation?: string[];
   confident: boolean;
   flag: DeadlineFlag | null;
   alternatives: Candidate[];
@@ -280,25 +171,6 @@ function brainRoots(db: Db): Map<string, string> {
   return new Map(db.prepare('SELECT name, root FROM brains WHERE root IS NOT NULL ORDER BY ord').all().map((b) => [String(b.name), String(b.root)]));
 }
 
-/** Plan files under a brain's brain/plans/ (`NNN_…md`, at any depth), as paths from the repository root. */
-export function planFiles(root: string): string[] {
-  const out: string[] = [];
-  const walk = (rel: string) => {
-    const abs = path.join(root, rel);
-    let entries: string[] = [];
-    try { entries = readdirSync(abs); } catch { return; }
-    for (const e of entries) {
-      const r = `${rel}/${e}`;
-      let st;
-      try { st = statSync(path.join(root, r)); } catch { continue; }
-      if (st.isDirectory()) walk(r);
-      else if (/^\d{3}[a-z]?_.*\.md$/.test(e)) out.push(r);
-    }
-  };
-  walk('brain/plans');
-  return out;
-}
-
 function today(): string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -308,12 +180,6 @@ function addDays(day: string, n: number): string {
   const d = new Date(`${day}T12:00:00`);
   d.setDate(d.getDate() + n);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-/** A plan's handle for people: its tasks' plan_id, else its file's number. */
-export function planHandle(planPath: string, planId: string | null): string {
-  if (planId) return planId;
-  return /\/(\d{3}[a-z]?)_[^/]*$/.exec(planPath)?.[1] ?? path.basename(planPath, '.md');
 }
 
 /**
@@ -359,9 +225,11 @@ export function candidates(scope: Brain, db: Db, opts: { activity?: Activity[] }
       if (hasOpenTask) for (const t of p.tasks.filter((x) => OPEN.includes(String(x.status)))) out.push(taskCandidate(t));
       continue;
     }
-    const doc = readPlan(readFileSync(file, 'utf8'));
+    const text = readFileSync(file, 'utf8');
+    if (PLAN_CLOSED.test(planHeaderStatus(text) ?? '')) continue;
+    const doc = readPlan(text);
     if (!doc.phases.length && !hasOpenTask) continue; // not a phased plan, and nothing open points at it
-    const phaseTask = (num: string) => p.tasks.find((t) => /\bphase\s+(\d+[a-z]?)\b/i.exec(String(t.title))?.[1].toLowerCase() === num);
+    const phaseTask = (num: string) => p.tasks.find((t) => phaseId(String(t.title)) === num);
     const differs: string[] = [];
     for (const ph of doc.phases) {
       const t = phaseTask(ph.num);
@@ -369,18 +237,18 @@ export function candidates(scope: Brain, db: Db, opts: { activity?: Activity[] }
       if (ph.done && t && OPEN.includes(String(t.status))) differs.push(`Phase ${ph.num} is marked done in the plan; its task ${t.id} is open`);
       if (!finished && t && String(t.status) === 'done') differs.push(`Phase ${ph.num} has open items; its task ${t.id} is done`);
       if (!finished && !t && p.tasks.length) differs.push(`Phase ${ph.num} is open in the plan and has no task`);
-      if (!ph.done && ph.items.length > 0 && ph.items.every((i) => i.done)) differs.push(`Phase ${ph.num}: every item is ticked, but the phase is not marked done`);
+      if (ph.warning) differs.push(`Phase ${ph.num}: ${ph.warning}`);
     }
     if (!p.tasks.length && doc.phases.some((ph) => !ph.done)) differs.push('the plan has open phases and no tasks');
 
-    const openPhases = doc.phases.filter((ph) => !ph.done && !(ph.items.length > 0 && ph.items.every((i) => i.done)));
+    const openPhases = doc.phases.filter((ph) => !ph.done && readState(ph.status).state !== 'dropped');
     // The plan's own banner wins: an open phase it sits in is where the work resumes, even past an earlier open one.
     const first = openPhases.find((ph) => doc.banner && ph.num === doc.banner.phase) ?? openPhases[0] ?? null;
     const anyTask = p.tasks[0] ?? null;
     const t = first ? phaseTask(first.num) ?? null : null;
     const last = Math.max(lastFor(p.brain, 'plan', p.path) ?? 0, ...p.tasks.map((x) => lastFor(String(x.brain), 'record', String(x.id)) ?? 0));
     const recent = last > 0;
-    const handle = planHandle(p.path, anyTask?.plan_id ? String(anyTask.plan_id) : null);
+    const handle = planRefId(p.path, root);
     const goal = t ? goalOf(t) : anyTask ? goalOf(anyTask) : null;
 
     if (!first && !doc.phases.length && hasOpenTask) {
@@ -417,6 +285,15 @@ export function candidates(scope: Brain, db: Db, opts: { activity?: Activity[] }
       why = `${doc.open_questions} open question(s), ${doc.review.length} review item(s) left`;
     }
     const total = first?.items.length ?? 0;
+    const state = readState(first?.status).state;
+    let hold: Candidate['hold'];
+    if (state === 'waiting' || state === 'parked') hold = { state: 'waiting', reason: first!.status! };
+    if (state === 'blocked') hold = { state: 'blocked', reason: first!.status! };
+    if (first?.warning) {
+      group = 'cleanup';
+      why = 'reconcile phase status: ' + first.warning;
+      item = null;
+    }
     out.push({
       kind: 'plan',
       key: `${p.brain}/plan:${p.path}`,
@@ -428,7 +305,7 @@ export function candidates(scope: Brain, db: Db, opts: { activity?: Activity[] }
         done: first?.items.filter((i) => i.done).length ?? 0, total, open_phases: openPhases.length,
         open_questions: doc.open_questions, review: doc.review.length,
       },
-      differs, blocked, last_activity: last || null, assignee: t?.assignee ? String(t.assignee) : null,
+      differs, blocked: blocked || !!hold, hold, last_activity: last || null, assignee: t?.assignee ? String(t.assignee) : null,
     });
   }
 
@@ -486,17 +363,33 @@ function matchScore(c: Candidate, words: string[]): number {
   return hits === 0 ? 0 : hits + (hay.includes(words.join(' ')) ? words.length : 0);
 }
 
+function shownToday(scope: Brain) {
+  const day = today();
+  const stateFile = path.join(scope.dir, '.local', 'next-shown.json');
+  let shown: { day: string; keys: string[] } = { day, keys: [] };
+  try {
+    const s = JSON.parse(readFileSync(stateFile, 'utf8'));
+    if (s.day === day && Array.isArray(s.keys)) shown = s;
+  } catch { /* none yet */ }
+  return shown;
+}
+
+/** Only an actual presentation consumes the daily reminder. */
+export function acknowledgeDeadline(scope: Brain, key: string): void {
+  const shown = shownToday(scope);
+  if (shown.keys.includes(key)) return;
+  shown.keys.push(key);
+  const stateFile = path.join(scope.dir, '.local', 'next-shown.json');
+  mkdirSync(path.dirname(stateFile), { recursive: true });
+  writeFileSync(stateFile, JSON.stringify(shown));
+}
+
 /** The nearest open task or goal that is overdue or due within DUE_SOON_DAYS, other than the pick. An overdue one is shown once a day. */
 function deadline(scope: Brain, db: Db, pick: Candidate | null, record: boolean): DeadlineFlag | null {
   const day = today();
   const soon = addDays(day, DUE_SOON_DAYS);
   const rows = db.prepare("SELECT key, title, type, due, file, plan, plan_brain, brain FROM items WHERE type IN ('task','goal') AND status IN ('active','blocked') AND due IS NOT NULL AND due <= ? ORDER BY due").all(soon);
-  const stateFile = path.join(scope.dir, '.local', 'next-shown.json');
-  let shown: { day: string; keys: string[] } = { day, keys: [] };
-  try {
-    const s = JSON.parse(readFileSync(stateFile, 'utf8'));
-    if (s.day === day) shown = s;
-  } catch { /* none yet */ }
+  const shown = shownToday(scope);
   for (const r of rows) {
     const key = String(r.key);
     const due = String(r.due).slice(0, 10);
@@ -504,36 +397,10 @@ function deadline(scope: Brain, db: Db, pick: Candidate | null, record: boolean)
     if (inPick) continue;
     const overdue = due < day;
     if (overdue && shown.keys.includes(key)) continue;
-    if (overdue && record) {
-      shown.keys.push(key);
-      mkdirSync(path.dirname(stateFile), { recursive: true });
-      writeFileSync(stateFile, JSON.stringify(shown));
-    }
+    if (overdue && record) acknowledgeDeadline(scope, key);
     return { key, title: String(r.title), type: String(r.type), due, overdue, file: String(r.file) };
   }
   return null;
-}
-
-/** A scope ref as `--within` and `meter` take it: `[<brain>/](plan|goal|epic):<ref>`. */
-export interface ScopeRef {
-  /** The brain named by a `<brain>/` prefix; else this brain's own name, or null in a hub (any brain). */
-  brain: string | null;
-  /** True when the ref named its brain with a prefix. */
-  prefixed: boolean;
-  kind: 'plan' | 'goal' | 'epic';
-  ref: string;
-}
-
-export function parseScopeRef(scope: Brain, text: string): ScopeRef | null {
-  const m = /^(?:([a-z0-9-]+)\/)?(plan|goal|epic):(.+)$/.exec(text);
-  if (!m) return null;
-  return { brain: m[1] ?? (scope.config.hub ? null : scope.config.name), prefixed: !!m[1], kind: m[2] as ScopeRef['kind'], ref: m[3] };
-}
-
-/** The `epic-NNN` tag an epic number names (`001`, `1`, `<scope>-001`), or null when the ref is not a number. */
-export function epicTagFor(ref: string): string | null {
-  const num = /^(?:([a-z0-9-]+)-)?(\d+)$/.exec(ref);
-  return num ? `epic-${num[1] ? `${num[1]}-` : ''}${num[2].padStart(3, '0')}` : null;
 }
 
 /**
@@ -551,54 +418,85 @@ export function inScope(scope: Brain, db: Db, within: string): (c: Candidate) =>
   }
   const m = parseScopeRef(scope, within);
   if (!m) throw new Error(`--within takes plan:<id or path>, goal:<id>, epic:<number or id> or pins, not "${within}"`);
-  const brain = m.brain;
-  if (m.kind === 'epic') return epicScope(db, brain, m.ref);
+  if (m.kind === 'goal') {
+    const goals = db.prepare("SELECT key, covers FROM items WHERE type = 'goal' AND (id = ? OR key = ?)").all(m.ref, m.ref)
+      .filter(row => !m.brain || String(row.key).startsWith(m.brain + '/'));
+    if (!goals.length) throw new Error(`no goal "${m.ref}"`);
+    if (goals.length > 1) throw new Error(`${within} names ${goals.length} goals: ${goals.map(g => g.key).join(', ')}`);
+    const covered = new Set<string>(JSON.parse(String(goals[0].covers ?? '[]')));
+    return c => c.goal === goals[0].key || !!c.goal && covered.has(c.goal) || !!c.task && covered.has(c.task);
+  }
+  const target = resolveMeterRef(scope, within);
+  const brain = target.brain.config.name;
   if (m.kind === 'plan') {
-    const ref = m.ref;
-    return (c) => c.kind === 'plan' && !!c.plan && (c.plan.id === ref || c.plan.key.endsWith(`:${ref}`) || c.plan.key.split(':')[1]?.includes(ref)) && (!brain || c.key.startsWith(`${brain}/`));
+    const file = path.relative(target.brain.root, target.file).split(path.sep).join('/');
+    const tasks = new Set(db.prepare("SELECT key FROM items WHERE type='task' AND coalesce(plan_brain, brain) = ? AND plan = ?")
+      .all(brain, file).map(r => String(r.key)));
+    return c => c.key === brain + '/plan:' + file || tasks.has(c.key);
   }
-  const goal = brain ? `${brain}/${m.ref}` : m.ref;
-  return (c) => !!c.goal && (c.goal === goal || c.goal.endsWith(`/${goal}`));
-}
-
-/**
- * `epic:<ref>`: the open tasks tagged `epic-NNN` (the tag every slice's task carries, /epic), and the plans
- * those tasks belong to. `<ref>` is the epic's number (`001`, `1`, `<scope>-001`) or its record id, whose
- * own `epic-NNN` tag names it. A plan is in scope when any of its open tasks is tagged; `next` still names
- * the plan's next open phase, as it does for pins.
- */
-function epicScope(db: Db, brain: string | null, ref: string): (c: Candidate) => boolean {
-  const inBrain = (k: string) => !brain || k.startsWith(`${brain}/`);
   const tagsOf = (r: Row) => JSON.parse(String(r.tags ?? '[]')) as string[];
-  let tag = epicTagFor(ref);
-  if (!tag) {
-    const rec = db.prepare("SELECT key, tags FROM items WHERE type = 'epic' AND (id = ? OR key = ?)").all(ref, ref).filter((r) => inBrain(String(r.key)))[0];
-    if (!rec) throw new Error(`--within epic:${ref}: no epic record with that id${brain ? ` in ${brain}` : ''}`);
-    tag = tagsOf(rec).find((t) => /^epic-.+/.test(t)) ?? null;
-    if (!tag) throw new Error(`--within epic:${ref}: that epic carries no epic-NNN tag`);
-  }
+  const rec = db.prepare("SELECT tags FROM items WHERE type = 'epic' AND brain = ? AND file = ?").get(brain, realpathSync.native(target.file));
+  const tag = rec && tagsOf(rec).find(t => /^epic-.+/.test(t)) || epicTagFor(m.ref);
+  if (!tag) throw new Error(`${within}: that epic carries no epic-NNN tag`);
   const keys = new Set<string>();
   for (const r of db.prepare("SELECT key, brain, plan, plan_brain, tags FROM items WHERE type = 'task' AND status IN ('active','blocked')").all()) {
-    if (!inBrain(String(r.key)) || !tagsOf(r).includes(tag)) continue;
+    if (r.brain !== brain || !tagsOf(r).includes(tag)) continue;
     keys.add(String(r.key));
     if (r.plan) keys.add(`${r.plan_brain ?? r.brain}/plan:${r.plan}`);
   }
   return (c) => keys.has(c.key) || (!!c.task && keys.has(c.task));
 }
 
-export function next(scope: Brain, db: Db, opts: { words?: string[]; alternatives?: number; record?: boolean; days?: number; within?: string } = {}): NextResult {
+export function next(scope: Brain, db: Db, opts: { words?: string[]; alternatives?: number; record?: boolean; days?: number; within?: string; session?: string; resume?: string; explain?: boolean } = {}): NextResult {
   const roots = brainRoots(db);
   const activity = [...roots].flatMap(([name, root]) => gitActivity(root, name, opts.days ?? RECENT_DAYS)).sort((a, b) => b.time - a.time);
-  const fits = opts.within ? inScope(scope, db, opts.within) : () => true;
+  let fits: (candidate: Candidate) => boolean = () => true;
+  if (opts.within) {
+    try { fits = inScope(scope, db, opts.within); }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/^(no |spoke |.* names [0-9]+ )/.test(message)) throw error;
+      return { state: / names [0-9]+ /.test(message) ? 'ambiguous' : 'missing', message, pick: null,
+        reason: 'none', confident: false, flag: null, alternatives: [], within: { scope: opts.within, open: 0, done: false } };
+    }
+  }
   const all = candidates(scope, db, { activity }).filter(fits);
+  const current = opts.session ?? sessionId();
+  const claims = [...roots.values()].flatMap(root => sessionActivity(readEvents(progressLog(path.join(root, 'brain')))).claims)
+    .map(claim => ({ ...claim, file: existsSync(claim.file) ? realpathSync.native(claim.file) : claim.file }))
+    .sort((a, b) => b.since.localeCompare(a.since));
+  const taskFiles = new Map(db.prepare("SELECT key, file FROM items WHERE type = 'task'").all().map(r => [String(r.key), String(r.file)]));
+  const owned = new Map<string, string>();
+  for (const c of all) {
+    if (c.blocked) c.hold ??= { state: 'blocked', reason: 'blocked by task status, dependency or review hold' };
+    if (c.assignee && !/^(agent|codex|claude)$/i.test(c.assignee)) c.hold ??= { state: 'waiting', reason: 'assigned to ' + c.assignee };
+    for (const claim of claims) {
+      const taskMatch = c.task && taskFiles.get(c.task) === claim.file;
+      if (!taskMatch && c.file !== claim.file) continue;
+      if (!taskMatch && c.plan?.phase && claim.phase && claim.phase !== c.plan.phase) continue;
+      if (!taskMatch && c.plan?.phase && /^\d+[a-z]?(?:\/|$)/i.test(claim.item) && claim.item.split('/')[0] !== c.plan.phase) continue;
+      if (claim.session !== current) c.hold ??= { state: 'waiting', reason: 'claimed by session ' + claim.session.slice(0, 8) };
+      else if (claim.word && /^(waiting|parked|blocked)/.test(claim.word)) c.hold ??= { state: claim.word === 'blocked' ? 'blocked' : 'waiting', reason: claim.word };
+      else if (!owned.has(c.key)) owned.set(c.key, claim.since);
+    }
+    c.blocked = !!c.hold;
+  }
   const ranked = rankCandidates(scope, db, all);
   const words = (opts.words ?? []).map((w) => w.toLowerCase()).filter(Boolean);
 
+  const ready = ranked.filter(c => !c.blocked);
+  const explicit = opts.resume && ready.find(c => c.key === opts.resume || c.task === opts.resume);
+  const active = ready.filter(c => owned.has(c.key)).sort((a,b) => owned.get(b.key)!.localeCompare(owned.get(a.key)!))[0];
+  let held: Candidate | undefined;
   let pick: Candidate | null = null;
   let reason: NextResult['reason'] = 'none';
   if (words.length) {
     const best = ranked.map((c) => ({ c, s: matchScore(c, words) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s)[0];
-    if (best) { pick = best.c; reason = 'match'; }
+    if (best?.c.blocked) held = best.c;
+    else if (best) { pick = best.c; reason = 'match'; }
+  } else if (explicit || active) {
+    pick = { ...(explicit || active), why: 'resume work in this session' };
+    reason = 'session';
   } else {
     // The thread (D10): the most recent commit that touched a task or a plan. It wins unless finished or blocked.
     const planOfRecord = new Map(db.prepare("SELECT brain, id, plan, plan_brain FROM items WHERE type = 'task' AND plan IS NOT NULL").all().map((r) => [`${r.brain}/${r.id}`, `${r.plan_brain ?? r.brain}/plan:${r.plan}`]));
@@ -612,17 +510,25 @@ export function next(scope: Brain, db: Db, opts: { words?: string[]; alternative
     }
     if (pick) pick = { ...pick, why: pick.left_off ? 'picking up where you left off' : `picking up where you left off (${ago(pick.last_activity)})` };
     if (!pick) {
-      pick = ranked.find((c) => !c.blocked) ?? null;
+      pick = ready[0] ?? null;
+      if (!pick) held = ranked[0];
       if (pick) reason = 'order';
     }
   }
   const prio = readPrioritiesFile(scope);
   const spokeOrder = Number(db.prepare('SELECT count(*) AS n FROM spoke_order').get()?.n ?? 0);
-  const confident = reason === 'match' || reason === 'thread' || (reason === 'order' && (prio.goals.length > 0 || prio.tasks.length > 0 || spokeOrder > 0));
+  const confident = reason === 'session' || reason === 'match' || reason === 'thread' || (reason === 'order' && (prio.goals.length > 0 || prio.tasks.length > 0 || spokeOrder > 0));
   const alternatives = opts.alternatives ? ranked.filter((c) => c.key !== pick?.key && !c.blocked).slice(0, opts.alternatives) : [];
-  const open = all.filter((c) => c.group !== 'questions').length;
+  const open = all.length;
   const within = opts.within ? { scope: opts.within, open, done: open === 0 } : undefined;
-  return { pick, reason, confident: within ? true : confident, flag: deadline(scope, db, pick, opts.record !== false), alternatives, ...(within ? { within } : {}) };
+  const state = pick ? 'actionable' : held?.hold?.state ?? (words.length ? 'missing' : 'complete');
+  const message = held ? held.title + ': ' + held.hold!.reason : undefined;
+  const explanation = opts.explain ? [
+    pick ? `${reason}: ${pick.why}` : message ?? state,
+    ...ranked.map((c,i) => `${i+1}. ${c.key} — ${c.hold ? 'excluded: ' + c.hold.reason : 'goal rank ' + (c.goal_rank ?? 'unranked') + ', ' + c.group + ' weight ' + WEIGHTS[c.group]}`),
+  ] : undefined;
+  return { pick, reason, state, message, explanation, confident: !!pick && (!!within || confident),
+    flag: deadline(scope, db, pick, opts.record === true), alternatives, ...(within ? { within } : {}) };
 }
 
 function ago(t: number | null): string {

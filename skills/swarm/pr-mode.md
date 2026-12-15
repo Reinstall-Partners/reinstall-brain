@@ -23,7 +23,7 @@ when the parent merges. A stacked unit is not waiting on the owner and is never 
 
 | kind | means | ships |
 |---|---|---|
-| `invisible` | nothing a user can see changes: plumbing, a shared package, config | as soon as its checks and review pass |
+| `invisible` | nothing a user can see changes: plumbing, a shared package, config | when checks and any required pre-push review pass |
 | `fix` | restores intended behaviour, with no design choice in it | the same |
 | `user-facing` | a change a person will see or feel | the same, after the UI is verified by code, then headless, with anything unverifiable recorded |
 
@@ -90,13 +90,15 @@ them and asks (S3) only what they leave open:
    block, and the unverified ones also go into the PR notes.
 3. **Only a critical slice parks** (`status = 'parked'`, see above), with the reason in the
    review block, and so does every user-facing slice when `swarm.look` opts into `batch`.
-4. **The team's own review tool is the reviewer** when `swarm.review` names one — a review bot
+4. Apply **Evidence and review** before shipping. Reuse valid proof and record the
+   team's verdict once in `swarm_activity` when available. Keep required pre-push checks and
+   orders for independent review of risks the team tool does not cover.
+   **The team's own review tool is the reviewer** when `swarm.review` names one — a review bot
    whose verdict the team's merge honours. It runs against the pushed head and replaces the
    swarm's reviewer agent for that unit; a second review would be duplicate spend. A blocking
    finding is fixed and re-reviewed, two cycles at most, then `failed`.
    **When `swarm.review` is `"team"`**, the team's bot reviews every pull request by itself once it
-   is open, and its verdict is what the merge honours. Then no review runs before the push and no
-   reviewer agent is spawned for the unit: the unit ships as soon as its checks pass, and a blocking
+   is open, and its verdict is what the merge honours. For covered questions no local reviewer is needed. The unit ships as soon as its pre-push obligations pass, and a blocking
    verdict reaches **Landing** like a red CI group. The project's rules name any class of slice that
    still gets a review before it ships.
 5. **The build run ends at the push.** A shipping agent ends at the push and never waits on CI or

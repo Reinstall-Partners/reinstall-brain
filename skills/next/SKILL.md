@@ -21,6 +21,13 @@ It returns `pick` (or null), `reason` (`thread`, `order`, `match`), `confident`,
 plan and its tasks disagree) and, for plan work, `plan` (`phase`, `item` to resume at, `done` of `total`).
 In a repo it never looks at a hub; in a hub, `key` starts with the spoke's name.
 
+If state is blocked, waiting, missing or ambiguous, show the reason and stop. Only actionable
+picks can start. Use --explain when asked. After actually displaying a deadline, acknowledge its
+key with `reinstall-brain presented KEY`. Record the actual reply with `reinstall-brain response KEY
+OUTCOME` (accepted, redirected, rejected, already-done, wrong-continuation, blocked or unknown).
+Never infer acceptance from silence. Claim standalone work with `reinstall-brain claim task:ID`
+in the owning repo. Release it with --state done or --clear on handoff.
+
 ## 2. Say one thing
 
 Your whole reply is the line (or two) below, as plain text: no preface ("Not confident, so…", "Per the
@@ -70,7 +77,7 @@ Once the user agrees:
 When the piece of work is done, or the session must stop:
 
 1. Write where it stands on the task, one line, replacing the last:
-   `reinstall-brain set <task id> left_off="<where it stopped, what comes next>" --log "claude (for <owner>): <what was done>"`
+   `reinstall-brain set <task id> left_off="<where it stopped, what comes next>" --log "<agent> (for <owner>): <what was done>"`
    (`done` clears it when the task is finished). In a hub, run it in the task's repo.
 2. Report in a line or two: what was done, what is next.
 3. End the turn. Never ask "want me to keep going?" and never start a second piece of work on your own:
@@ -96,8 +103,12 @@ Only on the user's word: `/next loop`, or `/loop` around `/next`. Plain `/next` 
 
    Every loop also stops when the next item is the owner's (below). In a hub, prefix the spoke:
    `--within <spoke>/plan:<id>`.
-2. **Each round,** with no confirmation: `reinstall-brain next --within <scope> --json`; do that piece of
-   work (section 3); write its `left_off` line (section 4, step 1); check the stop condition.
+2. **Persist the agreement** with `reinstall-brain loop start SCOPE --stop TEXT --json`. After interruption
+   check `loop status`, verify claims and files and use `loop resume`. Check the agreed stop rule
+   before doing the returned pick. Update the file and task, then `loop done --item TOKEN` using the
+   returned current token. Use `loop fail --item TOKEN --note TEXT` on a failed attempt. Continue
+   with `loop next --json` only when ready. Stop at paused or complete. Use `loop stop` when the
+   agreed outcome is reached. Report blockers instead of treating them as completion.
 3. **Stop and report** when the condition is met, when `within.done` is true (the next candidate would be
    outside the scope), when the next item is the owner's (a task assigned to a person, or one only a person
    can do: approve, sign, send to a client, spend, decide), or when a failure repeats after two honest

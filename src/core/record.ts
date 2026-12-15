@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
+import { atomicWrite } from './write.js';
 import { randomInt } from 'node:crypto';
 import path from 'node:path';
 import { Document, parse } from 'yaml';
@@ -142,8 +143,7 @@ export function readRecordFile(file: string): BrainRecord {
 }
 
 export function writeRecordFile(file: string, fields: Fields, body: string): void {
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, formatRecord(fields, body));
+  atomicWrite(file, formatRecord(fields, body));
 }
 
 export interface Lint {

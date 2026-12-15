@@ -1,4 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { defineConfig } from 'vitest/config';
+
+// Hooks export the caller's Git directory. Fixtures initialize and commit in
+// disposable repos, so clear repository-local overrides before workers inherit them.
+for (const key of execFileSync('git', ['rev-parse', '--local-env-vars'], {encoding:'utf8'}).trim().split(/\s+/)) {
+  delete process.env[key];
+}
 
 export default defineConfig({
   test: {

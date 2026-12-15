@@ -65,3 +65,20 @@ CREATE TRIGGER IF NOT EXISTS swarm_unit_status_event AFTER UPDATE OF status ON s
 CREATE TRIGGER IF NOT EXISTS swarm_unit_insert_event AFTER INSERT ON swarm_units
   BEGIN INSERT INTO swarm_unit_events(run_id, unit_key, from_status, to_status)
         VALUES (NEW.run_id, NEW.unit_key, NULL, NEW.status); END;
+
+-- One event per dispatch, verdict or reopened defect. Shared reviews use their group key once.
+CREATE TABLE IF NOT EXISTS swarm_activity (
+  id INTEGER PRIMARY KEY,
+  run_id INTEGER NOT NULL REFERENCES swarm_runs(id),
+  unit_key TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('builder','fixer','reviewer')),
+  event TEXT NOT NULL CHECK (event IN ('dispatch','review','reopen')),
+  route TEXT CHECK (route IN ('direct','independent','shared','team')),
+  requested TEXT,
+  served TEXT,
+  reason TEXT,
+  outcome TEXT CHECK (outcome IN ('pass','fail','skipped')),
+  minutes REAL,
+  findings INTEGER,
+  at TEXT NOT NULL DEFAULT (replace(datetime('now'), ' ', 'T') || 'Z')
+);

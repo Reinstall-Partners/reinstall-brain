@@ -81,7 +81,7 @@ A member plan names its epic in its header, under the title: `**Epic:** [Epic 00
    choice of strategy (dropping a plan, changing what comes first across the business) is a
    discussion with the owner, not a call (`/orchestrate`, **A coworker**).
 5. **Write,** once the owner agrees the shape:
-   - `reinstall-brain new epic "Epic NNN: <title>" --tag epic --tag epic-NNN --author "claude (for <owner>)" --set meta.epic_id=NNN --body-file <body> --json`,
+   - `reinstall-brain new epic "Epic NNN: <title>" --tag epic --tag epic-NNN --author "<agent> (for <owner>)" --set meta.epic_id=NNN --body-file <body> --json`,
      then move the file it prints to `brain/epics/NNN_YYYY-MM-DD_<slug>.md` (the id in its front
      matter is what identifies it; the name is free). `epic` is a built-in type: nothing to register
      (an older brain.yaml that lists it under `types:` with `path: epics` is harmless);
@@ -91,6 +91,9 @@ A member plan names its epic in its header, under the title: `**Epic:** [Epic 00
      the plan headers, `brain/priorities.md` and the new records, path-limited.
 
 ## Show and reconcile
+
+Start with `reinstall-brain epic sync REF --json` for explicit Task cells. Inspect task links and
+drift, reconcile shared phase work from its own plan, and leave rankings to the owner.
 
 Never trust the epic's own states. Every `/epic <ref>`:
 1. Reads each member plan (phase status, Handoff, Review, Open questions) and its brain tasks, and
