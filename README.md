@@ -226,7 +226,7 @@ the two commands on the PATH (`npm link`), and, when Codex is installed, a sessi
 | | Claude Code | Codex | Cursor, Copilot, Gemini and others |
 |---|---|---|---|
 | Reads the guide block | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` |
-| `/brain`, `/next`, `/epic`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$next`, `$plan`…; `/orchestrate` and `/swarm` need Claude Code) | `.agents/skills/` |
+| `/brain`, `/next`, `/epic`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$next`, `$plan`…; `/orchestrate` and `/swarm` use a sequential fallback without native dispatch) | `.agents/skills/` |
 | Brain loaded at session start | hook in `.claude/settings.json` | hook in `~/.codex/hooks.json`, added by `setup.mjs` (trust it once: `/hooks`) | `reinstall-brain context`, which the guide block tells the agent to run |
 
 Codex is tested; the others read the same files by their docs. Whatever the agent, the brain is plain
@@ -386,6 +386,12 @@ asks and keep the rest, set `meter.stop_ask: off` under `settings:` in `brain/br
 - **Members.** An epic's `## Members` section links the plans it gathers. A slice whose Covers names plan phases
   (`Plan 012 Phases 1-2`) takes its hours from them, and the open phases of a member plan that no slice names are
   counted as one row, so nothing in the epic is missed.
+
+## Handing work between sessions
+
+Open [the workflow guide](docs/workflows.md) for plan commands, session ownership,
+handoffs, health reports and recoverable loops. Press **o** in the meter navigator for
+a snapshot of current work, completed items, blockers and review evidence.
 
 ## Commands
 

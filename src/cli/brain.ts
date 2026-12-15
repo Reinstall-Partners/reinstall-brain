@@ -9,6 +9,8 @@ import { orderCommand, orderHelp, ORDER_COMMANDS } from './order.js';
 import { draftFeedback, fileFeedback, privateHits, KINDS, type Kind } from '../core/feedback.js';
 import { openDb } from '../core/sqlite.js';
 import { doctor } from '../core/doctor.js';
+import { dashboard, showDashboard, working, showWorking, health } from '../core/overview.js';
+import { planCommand, syncEpic, runCheck } from './workflow.js';
 import { VERSION } from '../core/version.js';
 import { readSettings, getSetting, LEGACY_SETTINGS } from '../core/settings.js';
 import { meter } from '../core/meter.js';
@@ -39,7 +41,9 @@ Read
   sql "<SELECT ...>"                 read-only SQL over the index (table: records)
   goals [--all]                      goals (ranked ones first, in rank order), how many open tasks serve each,
                                      and tasks that serve none
-  meter [<plan:REF|epic:REF>] [--json] [--detail] [--once]
+  working                            current sessions, stale claims and jobs
+  health                             grouped findings for this brain
+  meter [<plan:REF|epic:REF>] [--overview] [--json] [--detail] [--once]
                                      how far a plan or epic has come: percent done by agent hours, agent hours
                                      and estimated session hours left (critical path), waiting, parked, unread
                                      states, claimed items (running · agents · time in); in a hub
@@ -53,6 +57,7 @@ Read
                                      meter.stop_ask: off turns off the Stop hook's state-word asks
 
 Live progress (events in brain/.local/progress.jsonl; the hooks wire adds record subagents, ask for state words and clear a session's claims when it ends)
+  claim task:<id> [--state WORD]     claim a standalone task in its own brain or use <brain>/task:<id>
   claim <plan|epic>:<ref> <item id>  this session works on that item (a slice S12, a phase 8, a unit U4 or 8/U4);
                                      a session may hold several. Alone: list this session's claims
   claim <plan|epic>:<ref> <item id> --state <done|running|blocked|waiting:WHO|parked>
@@ -78,6 +83,13 @@ Order (this brain's own: goals ranked and tasks pinned in brain/priorities.md, k
 a hub that connects this brain uses it for the goals the hub has not ranked)
 ${orderHelp(false)}
 Write
+  plan new TITLE --phase TITLE ... [--scope DIR] [--goal TEXT] [--measure TEXT] [--done-when TEXT] [--author WHO] [--agent NAME]
+  plan resume REF                    read phase items, handoff, claims and task state
+  plan tick REF PHASE ITEM           mark one checklist item (1-based)
+  plan finish REF PHASE --proof TEXT [--author WHO] [--agent NAME]
+  plan handoff REF PHASE --note TEXT save evidence, open reviews and next step
+  epic sync REF                      reconcile explicit task cells without moving pins
+  check [check|test|build] [package] [--inputs DIGEST]   run the project's configured command
   new <type> "<title>" [--body TEXT|--body-file F] [--tag X]... [--parent ID] [--scope P] [--author WHO] [--set field=value]...
                                      a goal takes --set done_when=... --set measure=...; a task --set serves=<goal id>
   set <id> [field=value...] [--log "who: what"] [--body TEXT|--body-file F]
@@ -102,7 +114,7 @@ Maintain
   index [--rebuild]                  refresh the index (every command does this first)
   lint [--fix] [--author WHO]        check every record; exit 1 on errors. --fix closes phase tasks
                                      whose plan file marks the phase done
-  context [--agent NAME]             print what the session hook loads (open tasks, questions, decisions,
+  context [--agent NAME] [--full] [--plan REF|--goal ID|--topic TEXT]             print what the session hook loads (open tasks, questions, decisions,
                                      goals; a hub's ranking), for agents with no session hook
   where                              print the brain this folder uses
   settings [<key>] [--json]          this project's settings for the brain's skills (rules.epic, swarm.maxAgents…):
@@ -256,6 +268,8 @@ async function main(argv: string[]): Promise<number> {
       // The same text the session hook gives agents that have one (Claude Code, Codex): one code path.
       const hook = path.join(packageRoot(), 'hooks', 'session-start.mjs');
       const args = [hook, '--text', '--agent', a.value('agent') ?? 'agent'];
+      for (const flag of ['plan','goal','topic']) if(a.value(flag)) args.push('--'+flag,a.value(flag)!);
+      if(a.flag('full')) args.push('--full');
       process.stdout.write(execFileSync(process.execPath, args, { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: '' } }));
       return 0;
     }
@@ -312,7 +326,18 @@ async function main(argv: string[]): Promise<number> {
       out({ root: brain.root, dir: brain.dir, name: brain.config.name }, () => console.log(brain.dir));
       return 0;
     }
+    case 'working': {
+      const w=working(requireBrain());
+      out(w,()=>console.log(showWorking(w)));
+      return 0;
+    }
     case 'meter': {
+      if(a.flag('overview')){
+        if(pos.length) throw Error('overview takes no reference');
+        const d=await dashboard(requireBrain(),!!process.stdout.isTTY&&!json);
+        out(d,()=>console.log(showDashboard(d)));
+        return 0;
+      }
       // Live on a terminal; once when piped (agents run it through a non-TTY Bash), with --json, or --once.
       // --watch (hidden) is an old name for the live view, and only on a terminal: piped, it would never end, so an
       // agent that tries it is refused at once rather than left hanging.
@@ -379,6 +404,19 @@ async function main(argv: string[]): Promise<number> {
   const opened = await openFresh(brain, cmd === 'index' && a.flag('rebuild'));
   try {
     switch (cmd) {
+      case 'health': {
+        const report=health(opened);
+        out(report,()=>console.log(report.issues.map(i=>i.group+' · '+i.path+' · '+i.message).join('\n')||'No findings'));
+        return 0;
+      }
+      case 'plan':
+      case 'epic':
+      case 'check': {
+        if(cmd==='epic' && pos[0]!=='sync') throw Error('epic sync <ref>');
+        const result=cmd==='plan'?planCommand(opened,pos,a):cmd==='epic'?syncEpic(opened,pos[1]):runCheck(opened,pos[0]??'check',pos[1],a);
+        out(result,()=>console.log(JSON.stringify(result,null,2)));
+        return 0;
+      }
       case 'index': {
         const r = opened.refreshed;
         out(r, () => {

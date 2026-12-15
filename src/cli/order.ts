@@ -5,18 +5,25 @@
 import type { Brain } from '../core/brain.js';
 import type { Db } from '../core/sqlite.js';
 import type { Args } from './args.js';
-import { next, type Candidate } from '../core/next.js';
+import { feedback, loop } from '../core/continuation.js';
+import {sessionId} from '../core/progress.js';
+import { next, acknowledgeDeadline, type Candidate } from '../core/next.js';
 import {
   priorities, inbox, inboxByPlan, place, unrank, placeGoal, unrankGoal, pace, qualifyKey, type Position,
 } from '../core/hub.js';
 
-export const ORDER_COMMANDS = ['next', 'priorities', 'inbox', 'place', 'unrank', 'place-goal', 'unrank-goal', 'pace'] as const;
+export const ORDER_COMMANDS = ['next','loop','response','explain','presented', 'priorities', 'inbox', 'place', 'unrank', 'place-goal', 'unrank-goal', 'pace'] as const;
 
 /** The help lines for the ordering commands, as a hub (`<brain/id>`) or a single brain (`<id>`) names records. */
 export function orderHelp(hub: boolean): string {
   const key = hub ? '<brain/id>' : '<id>';
   const plan = hub ? '<brain>/plan:<id|path>' : 'plan:<id|path>';
-  return `  next [words] [--alternatives N] [--within SCOPE]   what to work on now, and why: the thread you were on,
+  return `  explain [words] [--within SCOPE]   show ranking and exclusion reasons
+  response [KEY OUTCOME]             log actual reply or show recent acceptance
+  presented KEY                      acknowledge a displayed deadline
+  loop start SCOPE --stop TEXT       persist the agreed loop
+  loop next|status|resume|done|fail|pause|stop [--item TOKEN] [--note TEXT]
+  next [words] [--explain] [--alternatives N] [--within SCOPE]   what to work on now, and why: the thread you were on,
                                    else the top of the order (a plan's next batch, or a task); words pick the
                                    best match; --within plan:<id>|goal:<id>|epic:<NNN or id>|pins keeps to a
                                    loop's scope (epic: the tasks tagged epic-NNN and their plans) and says
@@ -69,17 +76,29 @@ export async function orderCommand(cmd: string, pos: string[], a: Args, scope: B
   const keyWord = scope.config.hub ? '<brain/id>' : '<id>';
   const pad = scope.config.hub ? 30 : 8;
   switch (cmd) {
+    case 'response':
+    case 'loop':
+    case 'presented': {
+      if(cmd==='presented'&&!pos[0]) throw Error('presented KEY');
+      const value=cmd==='loop'?loop(scope,db,pos,a.value('stop'),a.value('note'),a.value('item')):
+        cmd==='response'?feedback(scope,pos[0],pos[1]):(acknowledgeDeadline(scope,ks.qualify(pos[0])),{presented:pos[0]});
+      out(value,()=>console.log(JSON.stringify(value,null,2)));
+      return 0;
+    }
+    case 'explain':
     case 'next': {
       const n = Number(a.value('alternatives') ?? 0);
       const within = a.value('within');
-      const r = next(scope, db, { words: pos, alternatives: Number.isFinite(n) ? n : 0, within });
+      const r = next(scope, db, { words: pos, session:sessionId(), record:false, explain:cmd==='explain'||a.flag('explain'), alternatives: Number.isFinite(n) ? n : 0, within });
       const line = (c: Candidate) => {
         const where = c.plan?.item ? `, from "${c.plan.item}"` : '';
         const count = c.plan?.total ? ` (${c.plan.done} of ${c.plan.total} done)` : '';
         return `${c.title}${where}${count}: ${c.why}`;
       };
       out(r, () => {
-        if (r.within?.done) console.log(`nothing open left within ${r.within.scope}`);
+        if(r.explanation) console.log(r.explanation.join('\n'));
+        if (r.message && !r.pick) console.log(r.message);
+        else if (r.within?.done) console.log(`nothing open left within ${r.within.scope}`);
         else if (!r.pick) console.log(pos.length ? `nothing open matches "${pos.join(' ')}"` : '(nothing open)');
         else {
           console.log(line(r.pick));
@@ -88,7 +107,7 @@ export async function orderCommand(cmd: string, pos: string[], a: Args, scope: B
           for (const d of r.pick.differs) console.log(`  differs: ${d}`);
         }
         if (r.flag) console.log(`heads-up: ${r.flag.title} ${r.flag.overdue ? 'was due' : 'is due'} ${r.flag.due}`);
-        if (!r.confident) console.log('(no recent work and nothing ranked: ask what is top priority right now)');
+        if (!r.confident && !r.message) console.log('(no recent work and nothing ranked: ask what is top priority right now)');
         for (const c of r.alternatives) console.log(`  or: ${line(c)}`);
       });
       return 0;

@@ -7,7 +7,7 @@ All project knowledge lives in `brain/`: one markdown file per record, committed
   ..."` (table `records`), with `--json`. Writes: `new`, `set`, `done`, `supersede`. Never write to
   `brain/.local/`: the index there is rebuilt from the files, so a write to it is lost. Without the CLI,
   edit the record files as `brain/README.md` says.
-- **Author every write** as `claude (for <owner>)`, where `<owner>` is the repo's `git config
+- **Author every write** as `<agent> (for <owner>)`, where `<owner>` is the repo's `git config
   user.name` (`--author`, and the same form in `--log` lines).
 - **Record types:** note, decision, question, insight, task, milestone, goal, epic (files under
   `brain/epics/`), plus any registered in `brain/brain.yaml`.

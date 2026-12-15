@@ -38,6 +38,9 @@ Optional argument: `$ARGUMENTS`
 
 Dispatch on the first word:
 
+- `health` or `maintenance` — run `reinstall-brain health --json`. Group related findings by cause.
+  Separate proven errors from candidates to inspect. Propose cleanup in small rounds and preserve
+  intentional exceptions. Never change records or rankings from a diagnostic alone.
 - `setup` — **Setup**: create or repair this repo's brain and its wiring
 - (empty) — **Review**: the "what's going on" view
 - `update` — **Update**: make the brain match what just happened this session
@@ -68,9 +71,9 @@ reinstall-brain list [--type T] [--status S] [--tag X] [--limit N] --json   # ne
 reinstall-brain search "<words>" [--limit N] --json                         # FTS: a b | a OR b | "a phrase" | pre*
 reinstall-brain show <id> --json                                             # also takes a legacy number: 512 or '#512'
 reinstall-brain sql "<SELECT ...>" --json                                    # read-only, table: records
-reinstall-brain new <type> "<title>" --author "claude (for <owner>)" [--tag x]... [--parent id] [--body-file -|F] [--set field=value]... --json
-reinstall-brain set <id> field=value... [--log "claude (for <owner>): what happened"]
-reinstall-brain done <id> [--log "claude (for <owner>): what happened"]
+reinstall-brain new <type> "<title>" --author "<agent> (for <owner>)" [--tag x]... [--parent id] [--body-file -|F] [--set field=value]... --json
+reinstall-brain set <id> field=value... [--log "<agent> (for <owner>): what happened"]
+reinstall-brain done <id> [--log "<agent> (for <owner>): what happened"]
 reinstall-brain supersede <old-id> <new-id>
 reinstall-brain lint
 ```
@@ -150,7 +153,7 @@ reinstall-brain goals --json          # each active goal with open_tasks and don
 3. **Tasks serving no goal:** put them to the user in rounds of up to 4 (your question tool if you have one, otherwise a short numbered list). For each,
    offer the active goals that fit (recommendation first) and **No goal: drop it** or **No goal: keep**.
    Record a choice with `reinstall-brain set <task id> serves=<goal id>`, or drop it (see **Done**).
-4. **A goal reached:** `reinstall-brain done <goal id> --log "claude (for <owner>): <the reading that met done_when>"`.
+4. **A goal reached:** `reinstall-brain done <goal id> --log "<agent> (for <owner>): <the reading that met done_when>"`.
 
 ---
 
@@ -168,7 +171,7 @@ happened?"
    ```
    For each one the work completed:
    ```bash
-   reinstall-brain done <id> --log "claude (for <owner>): <what was accomplished>"
+   reinstall-brain done <id> --log "<agent> (for <owner>): <what was accomplished>"
    ```
    `done` sets `completed` and appends the log line.
 3. **Decisions made but not logged.** Architectural choices, direction changes or settled
@@ -294,7 +297,7 @@ replacement).
 ### 9. Log the audit
 
 ```bash
-reinstall-brain new milestone "Audit — <YYYY-MM-DD>" --author "claude (for <owner>)" --tag audit --body-file - --json <<'EOF'
+reinstall-brain new milestone "Audit — <YYYY-MM-DD>" --author "<agent> (for <owner>)" --tag audit --body-file - --json <<'EOF'
 <what moved; what was proposed for dropping, unblocking or resolving and what the user chose;
 decisions given their reasoning; brain health notes>
 EOF
@@ -322,7 +325,7 @@ Usage: `add <type>` where type is `note`, `decision`, `question`, `insight`, `ta
 3. Present what you will write and wait for confirmation.
 4. Write it, with the body on stdin so quotes and newlines survive:
    ```bash
-   reinstall-brain new <type> "<title>" --author "claude (for <owner>)" --tag <tag> [--parent <id>] [--set importance=7] [--set due=YYYY-MM-DD] --body-file - --json <<'EOF'
+   reinstall-brain new <type> "<title>" --author "<agent> (for <owner>)" --tag <tag> [--parent <id>] [--set importance=7] [--set due=YYYY-MM-DD] --body-file - --json <<'EOF'
    <body>
    EOF
    ```
@@ -335,7 +338,7 @@ Usage: `add <type>` where type is `note`, `decision`, `question`, `insight`, `ta
 `done <id>` finishes a task:
 
 ```bash
-reinstall-brain done <id> --log "claude (for <owner>): <what was accomplished>"
+reinstall-brain done <id> --log "<agent> (for <owner>): <what was accomplished>"
 ```
 
 `done` with no id closes the session: run **Update**, then tell the user in two or three lines
@@ -344,7 +347,7 @@ what changed in the brain.
 To drop a task instead (abandoned, not finished), never delete the file:
 
 ```bash
-reinstall-brain set <id> status=dropped --log "claude (for <owner>): <why>"
+reinstall-brain set <id> status=dropped --log "<agent> (for <owner>): <why>"
 ```
 
 ---
@@ -384,7 +387,7 @@ Answer an open question with a linked decision. Usage: `resolve <question id>`
 2. Ask for the answer, or infer it from the conversation and confirm.
 3. Write the decision as the question's child:
    ```bash
-   reinstall-brain new decision "<the answer, as a decision>" --author "claude (for <owner>)" --parent <question id> --tag <tag> --body-file - --json <<'EOF'
+   reinstall-brain new decision "<the answer, as a decision>" --author "<agent> (for <owner>)" --parent <question id> --tag <tag> --body-file - --json <<'EOF'
    <what was decided>
 
    **Why:** <the reasoning>
@@ -392,7 +395,7 @@ Answer an open question with a linked decision. Usage: `resolve <question id>`
    ```
 4. Close the question, pointing at the answer:
    ```bash
-   reinstall-brain done <question id> --log "claude (for <owner>): resolved by decision <new id>"
+   reinstall-brain done <question id> --log "<agent> (for <owner>): resolved by decision <new id>"
    ```
 5. Confirm both.
 
@@ -418,7 +421,7 @@ Mark that a task waits on another record (a decision, question or task). Usage: 
 1. Read the task's current `blocked_by` with `reinstall-brain show <id> --json`.
 2. Set the full list (it replaces, so include the existing ids):
    ```bash
-   reinstall-brain set <id> blocked_by=<existing>,<other id> status=blocked --log "claude (for <owner>): waits on <other id>"
+   reinstall-brain set <id> blocked_by=<existing>,<other id> status=blocked --log "<agent> (for <owner>): waits on <other id>"
    ```
    Use `status=blocked` only if the task truly can't move until then; otherwise leave the status.
 3. Confirm: "<id> now waits on <other id>: <title>".
@@ -455,10 +458,10 @@ misspelled status, an unsorted tag list) by editing the file; ask about anything
   files, so a write there would be lost.
 - **Bodies are edited in the file.** There is no CLI command for body text: open the record at
   its `path` and edit it. Progress goes on a new line at the end of its `## Log` section
-  (`- YYYY-MM-DD claude (for <owner>): what happened`); append, never rewrite earlier lines.
+  (`- YYYY-MM-DD <agent> (for <owner>): what happened`); append, never rewrite earlier lines.
   `set ... --log` and `done --log` append that line for you.
-- **Authorship.** Every write passes `--author "claude (for <owner>)"`, and every log line reads
-  `claude (for <owner>): ...`. `<owner>` is the person you are working for; default to
+- **Authorship.** Every write passes `--author "<agent> (for <owner>)"`, and every log line reads
+  `<agent> (for <owner>): ...`. `<owner>` is the person you are working for; default to
   `git config user.name`.
 - **Decisions are permanent.** Supersede, never rewrite.
 - **Never delete a record.** Set `status=dropped`.

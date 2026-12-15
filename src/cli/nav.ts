@@ -1,3 +1,4 @@
+import {dashboard,showDashboard} from '../core/overview.js';
 // Bare `meter` on a terminal: the arrow-key navigator (machine > hub > brain > one epic or plan's live meter).
 // The model, keys and frame are in core/meter-nav.ts; this file owns the terminal (alternate screen, raw
 // mode, restored on every exit) and the live redraws, in the manner of live.ts.
@@ -37,6 +38,8 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
   let lastFrame = '';
   let tick: NodeJS.Timeout | null = null;
   let alt = false;
+  let summary:string[]|null=null;
+  let scroll=0;
   let rawOn = false;
 
   const rewatch = (files: Set<string>) => {
@@ -99,6 +102,8 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
     const frame = frameFor(tree, state, body);
     const stamp = new Date().toLocaleTimeString([], { hour12: false });
     const lines = renderFrame(frame, { width: Math.min(120, Math.max(80, process.stdout.columns || 100)), height: process.stdout.rows || 30, color: !process.env.NO_COLOR }, stamp);
+    if(summary) lines.splice(0,lines.length,'Overview · ↑↓ scroll · o/Esc back · q quit',...summary.slice(scroll,scroll+Math.max(1,(process.stdout.rows||30)-2)));
+    else if(lines.length) lines[lines.length-1]=(lines.at(-1)??'')+'  o overview';
     rewatch(files);
     const text = lines.join('\n');
     if (!force && text === lastFrame) return;
@@ -152,6 +157,17 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
     const onSignal = () => finish(0);
     const onKey = (str: string | undefined, k: { name?: string; ctrl?: boolean } = {}) => {
       try {
+        if(summary&&!k.ctrl&&k.name!=='q'){
+          if(k.name==='escape'||k.name==='o'||k.name==='left') summary=null;
+          else scroll=Math.max(0,Math.min(summary.length-1,scroll+(k.name==='up'?-1:k.name==='down'?1:0)));
+          draw(true);return;
+        }
+        if(k.name==='o'){
+          const {at}=resolve(tree,state.path);
+          const root=at.item?.brain.root??at.brain?.root??at.hub?.root??locateBrain(cwd);
+          if(root) void dashboard(openBrain(root),true).then(d=>{if(!finished){summary=showDashboard(d).split('\n');scroll=0;draw(true)}}).catch(err=>finish(1,err));
+          return;
+        }
         const action = keyAction(str, k);
         if (!action) return;
         const res = step(tree, state, action, Math.max(1, (process.stdout.rows || 30) - 6));

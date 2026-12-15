@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BRAIN_CLI = path.join(PKG, 'dist', 'cli', 'brain.js');
 const HUB_CLI = path.join(PKG, 'dist', 'cli', 'hub.js');
-const LIMITS = { tasks: 40, questions: 20, decisions: 8, ranked: 10 };
+
 
 const notices = [];
 const sections = [];
@@ -39,6 +39,10 @@ const guard = (label, fn) => {
 // hook); --agent <name> names the agent in the author line (claude by default; codex from Codex's hook).
 const argv = process.argv.slice(2);
 const TEXT = argv.includes('--text');
+const FULL = argv.includes('--full');
+const LIMITS = FULL ? {tasks: Infinity,questions: Infinity,decisions: Infinity,ranked: Infinity} : {tasks: 6,questions: 4,decisions: 4,ranked: 4};
+const option = key => argv.includes(key) ? argv[argv.indexOf(key)+1] : undefined;
+
 const AGENT = (() => {
   const i = argv.indexOf('--agent');
   return i >= 0 && argv[i + 1] ? argv[i + 1] : 'claude';
@@ -100,25 +104,30 @@ await (async () => { try { await (async () => {
   const lines = f.staleLines();
   if (lines.length) notice(`🔄 ${lines.join(' ')} Tell the user in one line, and offer to run it.`);
 })(); } catch (e) { notice(`⚠️ reinstall-brain session-start (freshness) failed: ${String((e && e.message) || e).split('\n')[0]}`); } })();
+// A stale build can lack the helper until the next update. Other upkeep still runs.
+const isBrainHook = AGENT === 'claude'
+  ? await import(new URL('../dist/core/wire.js', import.meta.url)).then(m => m.isBrainHook).catch(() => undefined)
+  : undefined;
 guard('wiring', () => {
   const want = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'sub-switcher', ...(isHub ? ['hub'] : [])];
   const agents = (() => { try { return fs.readdirSync(path.join(PKG, 'agents')).filter((n) => n.endsWith('.md')); } catch { return []; } })();
   // The plan-usage reminder and progress hooks, in a folder whose own settings.json carries our session hook (a
   // folder wired before they existed); a session hook wired some other way is left as it is.
   const hookGap = () => {
-    if (AGENT !== 'claude') return [];
+    if (!isBrainHook) return [];
     try {
-      const s = fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8');
-      if (!/reinstall-brain[\\/]+hooks[\\/]+session-start\.mjs/.test(s)) return [];
+      const cfg = JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8'));
+      const commands = (event) => (cfg?.hooks?.[event] ?? [])
+        .flatMap(g => Array.isArray(g?.hooks) ? g.hooks : [])
+        .map(h => typeof h?.command === 'string' ? h.command : '');
+      const has = (event, script) => commands(event).some(c => isBrainHook(c, script));
+      if (!has('SessionStart', 'session-start.mjs')) return [];
       const out = [];
-      if (!/reinstall-brain[\\/]+hooks[\\/]+usage-reminder\.mjs/.test(s)) out.push('the plan-usage reminder hook');
-      const cfg = JSON.parse(s);
-      const has = (ev) => JSON.stringify(cfg?.hooks?.[ev] ?? []).match(/reinstall-brain[\\/]+hooks[\\/]+progress\.mjs/);
-      if (!['SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd'].every(has)) out.push('the progress hooks');
-      // A command from before they ran their script only when it is there (`if [ -f ... ]`): a teammate without
-      // reinstall-brain would get a hook error from the committed settings.json.
-      const ours = Object.values(cfg?.hooks ?? {}).flat().flatMap((g) => (Array.isArray(g?.hooks) ? g.hooks : []))
-        .map((h) => (typeof h?.command === 'string' ? h.command : '')).filter((c) => /reinstall-brain[\\/]+hooks[\\/]+(session-start|usage-reminder|progress)\.mjs/.test(c));
+      if (!has('PreToolUse', 'usage-reminder.mjs')) out.push('the plan-usage reminder hook');
+      if (!['SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd'].every(ev => has(ev, 'progress.mjs'))) out.push('the progress hooks');
+      // Upgrade older plain node commands to guards on machines without the script.
+      const ours = Object.keys(cfg.hooks).flatMap(commands)
+        .filter(c => ['session-start.mjs', 'usage-reminder.mjs', 'progress.mjs'].some(script => isBrainHook(c, script)));
       if (ours.some((c) => !c.startsWith('if [ -f '))) out.push('the fail-silent hook commands');
       return out;
     } catch {
@@ -166,13 +175,38 @@ const usageLine = AGENT !== 'claude' ? '' : await (async () => {
 
 // ---- the brain ----
 guard('brain', () => {
-  const active = cli(BRAIN_CLI, ['list', '--status', 'active', '--json']);
+  const all = cli(BRAIN_CLI, ['list', '--status', 'active', '--json']);
   const blocked = cli(BRAIN_CLI, ['list', '--status', 'blocked', '--json']);
+  const plan=option('--plan'), goal=option('--goal'), topic=option('--topic');
+  const matches=new Set();
+  if (topic) for(const r of cli(BRAIN_CLI,['search',topic,'--limit','100','--json'])) {
+    matches.add(r.id);
+    let current=r;
+    const seen=new Set();
+    while(current.status==='superseded'&&current.fields?.superseded_by&&!seen.has(current.id)){
+      seen.add(current.id);
+      current=cli(BRAIN_CLI,['show',String(current.fields.superseded_by),'--json']);
+      matches.add(current.id);
+    }
+  }
+  if(plan || goal) for(const r of [...all,...blocked]) {
+    const f=r.fields??{}, m=f.meta??{};
+    if ((plan && [m.plan_id,m.plan_path].includes(plan)) || (goal && [r.id,f.serves].includes(goal))) matches.add(r.id);
+  }
+  if(plan || goal || topic) {
+    for(const r of all) if(matches.has(r.id)) {
+      for(const id of [r.fields?.serves,r.fields?.parent,...(r.fields?.blocked_by??[])]) if(id) matches.add(id);
+    }
+    for(const r of all) if(matches.has(r.fields?.parent)) matches.add(r.id);
+  }
+  const active=(plan||goal||topic)?all.filter(r=>matches.has(r.id)):all;
+  active.sort((a,b)=>Number(!!b.fields?.left_off)-Number(!!a.fields?.left_off)||String(a.fields?.due??'9999').localeCompare(String(b.fields?.due??'9999')));
+
   const line = (r, extra = '') => {
     const f = r.fields || {};
     const who = f.assignee ? ` @${f.assignee}` : '';
     const legacy = f.legacy_id ? ` (#${f.legacy_id})` : '';
-    return `- ${r.id}${legacy} ${r.title}${who}${extra} · ${r.path}`;
+    return `- ${r.id}${legacy} ${r.title}${f.left_off?' · '+f.left_off:''}${who}${extra} · ${r.path}`;
   };
   const capped = (rows, n, more, fmt = (r) => line(r)) => {
     const out = rows.slice(0, n).map(fmt);
@@ -180,7 +214,7 @@ guard('brain', () => {
     return out.join('\n');
   };
   const tasks = active.filter((r) => r.type === 'task');
-  const blockedTasks = blocked.filter((r) => r.type === 'task');
+  const blockedTasks = blocked.filter((r) => r.type === 'task' && (!(topic||plan||goal) || matches.has(r.id) || goal && r.fields?.serves===goal || plan && r.fields?.meta?.plan_id===plan));
   const questions = active.filter((r) => r.type === 'question');
   const decisions = active.filter((r) => r.type === 'decision');
   const goals = active.filter((r) => r.type === 'goal');
@@ -188,7 +222,7 @@ guard('brain', () => {
   const owner = git(['config', 'user.name'], root);
   if (owner) s += ` Write as \`--author "${AGENT} (for ${owner})"\`.`;
   if (goals.length) {
-    s += `\n\n### Goals\n${goals.map((g) => {
+    s += `\n\n### Goals\n${goals.slice(0,LIMITS.ranked).map((g) => {
       const f = g.fields || {};
       return `- ${g.id} ${g.title}${f.due ? ` (due ${f.due})` : ''}${f.measure ? `; measure: ${f.measure}` : ''} · ${g.path}`;
     }).join('\n')}\nA task names the goal it serves with \`serves: <goal id>\`.`;
@@ -202,7 +236,13 @@ guard('brain', () => {
   }
   if (questions.length) s += `\n\n### Open questions\n${capped(questions, LIMITS.questions, 'reinstall-brain list --type question --status active')}`;
   if (decisions.length) s += `\n\n### Recent decisions\n${capped(decisions, LIMITS.decisions, 'reinstall-brain list --type decision --status active')}`;
+  if(!FULL) s+='\n\nMore: rb context --full | --topic | --goal | --plan';
   sections.push(s);
+});
+guard('activity',()=>{
+  const w=cli(BRAIN_CLI,['working','--json']);
+  const lines=[...w.claims.filter(c=>c.status==='live').map(c=>c.ref+' '+c.item+' · '+c.session.slice(0,8)+' · '+(c.word??'working')),...w.jobs.map(j=>j.name+' · '+j.state)];
+  if(lines.length) sections.push('### Concurrent work\n'+lines.slice(0,LIMITS.tasks).join('\n'));
 });
 
 // ---- a brain's own order (parity): when it ranks goals or pins tasks in its own priorities.md ----
@@ -247,7 +287,7 @@ if (isHub) {
 }
 
 const guide = guard('guide', () => fs.readFileSync(path.join(PKG, 'guide', 'session.md'), 'utf8').trim());
-if (guide) sections.push(guide);
+if (guide) sections.push(guide.replaceAll('<agent>', () => AGENT));
 emit([notices.join('\n\n'), usageLine, ...sections].filter(Boolean).join('\n\n'));
 
 function emit(ctx) {
