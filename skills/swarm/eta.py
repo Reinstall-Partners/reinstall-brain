@@ -13,6 +13,8 @@ the current run count double, because this run's CI, repo and slice sizes are th
 Stages (status names from the swarm schema):
   build = entering `working` -> leaving it (to review, shipped, parked or merged)
   land  = entering `review` or `shipped` -> `merged`
+Direct local units have no separate landing stage. A shared review starts after its last member
+is ready, and contributes a single duration sample. PR shipping retains its CI wait.
 `parked` time is waiting on the owner and is never counted as work. A parked unit and everything
 that depends on it get no estimate: the display says what they wait on instead.
 The exception is a STACKED park (`result` begins "stacked on"): a unit built on a branch that has
@@ -72,6 +74,8 @@ def kitdb(sql):
 def samples(all_units, events, run):
     """Per-(stage, kind) duration samples in hours; current-run samples are listed twice."""
     kinds = {f"{u['unit_key']}@{u['run_id']}": u["kind"] or "" for u in all_units}
+    routes = {(u["run_id"], u["unit_key"]): u.get("route") or "" for u in all_units}
+    groups = {}
     ev = {}
     for e in events:
         ev.setdefault((e["run_id"], e["unit_key"]), []).append((e["to_status"], ts(e["at"])))
@@ -88,7 +92,15 @@ def samples(all_units, events, run):
             if to in LANDING and "land" not in start:
                 start["land"] = t
             elif to == "merged" and "land" in start:
-                out.setdefault(("land", kind), []).extend([hours(start.pop("land"), t)] * w)
+                begin = start.pop("land")
+                route = routes.get((r, u), "")
+                if route.startswith("shared:"):
+                    groups.setdefault((r, route), []).append((begin, t))
+                else:
+                    out.setdefault(("land", kind), []).extend([hours(begin, t)] * w)
+    for (r, _), times in groups.items():
+        duration = hours(max(a for a, _ in times), max(b for _, b in times))
+        out.setdefault(("land", "shared"), []).extend([duration] * (2 if r == run else 1))
     return out
 
 
@@ -127,6 +139,28 @@ def simulate(units, model, now_state, slots, stack, scale=1.0):
     state = dict(now_state)   # key -> (status, elapsed_h)
     blocked = set()
 
+    groups, ready = {}, {}
+    for k, u in units.items():
+        if u.get("route", "").startswith("shared:") and state[k][0] not in DONE:
+            groups.setdefault(u["route"], []).append(k)
+
+    def land(k, at):
+        route = units[k].get("route", "")
+        if route.startswith("shared:") and state[k][0] != "shipped":
+            ready[k] = at
+            members = groups[route]
+            if all(m in ready for m in members):
+                duration = model.est("land", "shared") * scale
+                end = max(max(ready[m] for m in members) + duration, duration * 0.1)
+                for m in members:
+                    finish[m] = shipped_at[m] = end
+            return
+        shipped_at[k] = max(at, 0)
+        duration = model.est("land", units[k]["kind"]) * scale
+        if route == "direct" and state[k][0] not in LANDING:
+            duration = 0.0
+        finish[k] = max(at + duration, duration * 0.1)
+
     for k, (st, el) in state.items():
         u = units[k]
         if st in DONE:
@@ -138,9 +172,7 @@ def simulate(units, model, now_state, slots, stack, scale=1.0):
             done = max(b - el, 0.1 * b)
             heapq.heappush(running, (done, k))
         elif st in LANDING:
-            l = model.est("land", u["kind"]) * scale
-            shipped_at[k] = 0.0
-            finish[k] = max(l - el, 0.1 * l)
+            land(k, -el)
 
     def blocked_by(k, seen=None):
         seen = seen or set()
@@ -191,13 +223,13 @@ def simulate(units, model, now_state, slots, stack, scale=1.0):
                 t = min(future)
                 continue
             t, k = heapq.heappop(running)
-            shipped_at[k] = t
-            finish[k] = t + model.est("land", units[k]["kind"]) * scale
+            land(k, t)
         else:
             future = [r for r in (ready_time(k) for k in pending) if r is not None and r > t]
             if not future:
                 break      # remaining pending units wait on something that never finishes
             t = min(future)
+    blocked.update(set(units) - set(finish))
     return {k: finish.get(k) for k in units}, blocked
 
 
@@ -211,17 +243,17 @@ def main():
 
     now = datetime.now(timezone.utc)
     all_units = kitdb("SELECT run_id, unit_key, coalesce(lane,'') AS lane, coalesce(kind,'') AS kind, status, "
-                      "coalesce(depends_on,'') AS deps, updated_at, coalesce(result,'') AS result FROM swarm_units")
+                      "coalesce(depends_on,'') AS deps, updated_at, coalesce(result,'') AS result, coalesce(reviewer_model,'') AS route FROM swarm_units")
     events = kitdb("SELECT run_id, unit_key, to_status, at FROM swarm_unit_events ORDER BY at")
-    rows = [(u["unit_key"], u["lane"], u["kind"], u["status"], u["deps"], u["updated_at"], u["result"])
+    rows = [(u["unit_key"], u["lane"], u["kind"], u["status"], u["deps"], u["updated_at"], u["result"], u["route"])
             for u in all_units if u["run_id"] == a.run]
     units, state = {}, {}
     last_change = {}
     for e in events:
         if e["run_id"] == a.run:
             last_change[e["unit_key"]] = ts(e["at"])
-    for key, lane, kind, st, deps, upd, result in rows:
-        units[key] = {"lane": lane or "-", "kind": kind, "deps": [d.strip() for d in deps.split(",") if d.strip()],
+    for key, lane, kind, st, deps, upd, result, route in rows:
+        units[key] = {"route": route, "lane": lane or "-", "kind": kind, "deps": [d.strip() for d in deps.split(",") if d.strip()],
                       "stacked": st == "parked" and result.lower().startswith("stacked on")}
         since = last_change.get(key) or (ts(upd) if upd else now)
         state[key] = (st, max(0.0, hours(since, now)))
@@ -234,7 +266,7 @@ def main():
     open_units = [k for k in units if state[k][0] not in DONE]
     est_open = [fin[k] for k in open_units if fin[k] is not None]
     nb, nl = model.n("build"), model.n("land")
-    print(f"  ESTIMATE  build {fmt_h(model.est('build', '')).strip()} · land {fmt_h(model.est('land', '')).strip()} per unit"
+    print(f"  ESTIMATE  build {fmt_h(model.est('build', '')).strip()} · land {fmt_h(model.est('land', '')).strip()} when reviewed or shipped"
           f"  (from {nb} build and {nl} land samples; sharpens as units finish)")
     if not open_units:
         print("  overall   all units finished")
@@ -260,6 +292,10 @@ def main():
         for k in sorted(live, key=lambda k: units[k]["lane"]):
             st, el = state[k]
             stage = "build" if st == "working" else "land"
+            if st == "review" and units[k]["route"].startswith("shared:"):
+                print(f"    {k:<6} {units[k]['lane'][:13]:<13} {units[k]['route']}  "
+                      f"finish {fmt_clock(now, fin[k]) if fin[k] is not None else '--'}")
+                continue
             e = model.est(stage, units[k]["kind"])
             left = e - el
             flag = "  OVERDUE" if left < 0 else ""

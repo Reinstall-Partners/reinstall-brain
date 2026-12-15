@@ -4,8 +4,14 @@ description: Prep a plan for autonomous parallel execution, then run it with an 
 argument-hint: "[plan ref | scope NNN | status | abort | report | land [plan ref] | review [plan ref] | prune [report] [path]]"
 ---
 
-> **Claude Code only.** A swarm runs on Claude Code's background agents and worktrees. In another agent
-> (Codex, Cursor…), run the plan with `/plan` instead.
+Check `reinstall-brain working --json` before assigning work and after interruption. Skip
+claimed items, reconcile stale sessions with the branch and resume from verified evidence.
+
+> **Host support.** Claude Code uses the background swarm runner. Codex or another host without
+> those tools reads **Model tiers** below, then uses the installed plan skill and CLI on the same
+> plan. Use available workers where supported or work sequentially. Keep the same evidence,
+> review and owner boundaries. If an independent review is needed and unavailable, leave the
+> affected item pending and continue unrelated work. No Claude-only hooks are required for this path.
 
 ## Swarm State
 !`reinstall-brain kitdb swarm "SELECT id, plan_id, status, substr(created_at,1,10) AS created FROM swarm_runs ORDER BY id DESC LIMIT 8" 2>/dev/null | grep . || echo "No swarm runs on this machine yet"`
@@ -159,6 +165,14 @@ The tables (`schema.sql` holds the exact DDL):
   `territory`, `model`, `model_reason`, `reviewer_model`, `status` (`pending`, `working`, `review`,
   `parked`, `shipped`, `merged`, `failed`, `skipped`), `branch`, `updated_at`, `result`, `lane`,
   `kind`, `pr`.
+- `swarm_activity` — the lead logs one row with kitdb for each dispatch (builder, fixer or reviewer),
+  review outcome (including skipped), and reopened defect. Store run_id, unit_key, role, event,
+  route (direct, independent, shared or team), requested and served pairs (unknown when unavailable),
+  reason and, for a review, outcome (pass, fail or skipped), minutes and actionable findings count.
+  Use NULL for unmeasured figures. For a shared review use the group key once per event, and
+  preserve its members in SWARM.md. Keep reason generic, without prompts or private data.
+  Check prior events on resume. Append only new activity. Example for a proven direct acceptance:
+  `reinstall-brain kitdb swarm "INSERT INTO swarm_activity(run_id,unit_key,role,event,route,outcome) VALUES(3,'U2','reviewer','review','direct','skipped')"`
 - `swarm_holds` — shared state a review session has borrowed from a live run.
 - `swarm_unit_events` — every unit status change, with its UTC time.
 
@@ -179,7 +193,7 @@ is empty.
 `sonnet/medium`; a row from before 2026-12-04 may hold an old agent type name such as
 `swarm-sonnet-medium`, read as the same pair, **Model tiers**), and `model_reason` holds the signals
 behind it and any difference between what was asked for and what was served. `reviewer_model` holds
-the reviewer's tier in the same form.
+the reviewer's tier in the same form, or the review route (direct, team or shared:<key>).
 Setup writes the proposal and the orchestrator overwrites them when it dispatches, so the row always
 records what actually ran and why.
 
@@ -204,7 +218,7 @@ record at `brain/swarm/<id>-<slug>.md` and prints its `id` and `path`:
 
 ```bash
 reinstall-brain new swarm-run "Swarm <plan_id>: <one-line outcome>" --body-file <tmp>/run.md \
-  --tag swarm --author "claude (for <owner>)" \
+  --tag swarm --author "<agent> (for <owner>)" \
   --set meta.plan_id=<plan_id> --set meta.plan_path=<plan path> \
   --set meta.swarm.verdict=<done|aborted> --set meta.swarm.merge_target=<branch or "left for review"> \
   --set meta.swarm.started=<started_at> --set meta.swarm.ended=<completed_at> \
@@ -227,108 +241,93 @@ database:
 Then store the id (`UPDATE swarm_runs SET record = '<id>' WHERE id = <run>`), run
 `reinstall-brain lint` (it must report 0 errors), and commit the record's path with the rest of the
 bookkeeping. Landing appends to the record when it ends: `reinstall-brain set <id>
-meta.swarm.merged=<n> --log "claude (for <owner>): landing done, <n> merged, <n> failed"`.
+meta.swarm.merged=<n> --log "<agent> (for <owner>): landing done, <n> merged, <n> failed"`.
 
 ## Model tiers
 
 The one home for which model and reasoning effort a subagent gets. `/swarm` uses it for every
 builder, fixer and reviewer it dispatches, and `/orchestrate` (or any session handing work to
-agents) uses the same ladder. The tables come first and hold for any session; what a swarm run
-records and checks follows them.
+agents) uses the same ladder. The routing rules apply to both hosts. Recording and checks follow.
 
-**A tier is a (model, effort) pair, chosen per Agent call.** The Agent tool takes `model` and
+**Claude dispatch.** A tier is a (model, effort) pair. The Agent tool takes `model` and
 `effort` on each call. **This skill explicitly asks for a per-call `effort` on every dispatch**, and
 for an explicit `model` on every dispatch too: the Agent tool sets a per-call effort only when a
 skill or the owner asks for one, and a call without `model` inherits the orchestrator's model.
 
-- **Models, by alias only: `haiku`, `sonnet`, `opus`.** "project should always use latest public
-  version for all models" (Tyler, 2026-12-04): an alias resolves to the newest public version the
+- **Claude models, by alias only: `haiku`, `sonnet`, `opus`.** An alias resolves to the newest public version the
   running Claude Code knows. Never name a dated or versioned model id here, in an agent definition or
   in a project override.
-- **Never a Fable subagent.** "we really just don't want fable subagents ever" (Tyler, 2026-12-04).
+- **Never a Fable subagent.**
   Never pass `model: fable`, never dispatch `subagent_type: "fork"` (a fork always runs on the
   orchestrator's model), and never leave `model` out (an omitted model inherits it). A subagent on
   the orchestrator's own model is otherwise fine: an Opus orchestrator may dispatch Opus agents.
-- **Effort: medium by default.** "medium reasoning effort is typically all that is required for most
-  tasks" (Tyler, 2026-12-04). Medium is the default on every model. Low is for mechanical work. High
-  needs a reason you can name: judgment whose failure cascades, a gate, the final integration review.
-  `xhigh` and `max` are not used unless the owner asks for them.
+- **Effort is independent of model.** Low for mechanical work, medium for normal work and
+  most judgment. High needs a recorded, specific reasoning problem (for instance, a race that
+  survives a medium attempt with the failing interleaving attached). Only explicit owner direction
+  permits `xhigh` or `max`. Keep pins throughout retries and account changes. If a host cannot
+  honor a pin, report it and leave that dispatch pending.
 
 ### The ladder
 
-| Rung | Model · effort | For a task that is… |
-|---|---|---|
-| 1 | haiku · low | **mechanical**: a lookup, a search, fetching or gathering pages and files, a mechanical edit from an exact list (a rename, a string swap), a grep-level check |
-| 2 | sonnet · low | **very simple**: a copy or label sweep, config plumbing, an explicit item list in one or two files |
-| 3 | sonnet · medium | **typical and well defined** (the default): the brief names the files and items, the territory is one module or follows an existing pattern, verification is concrete |
-| 4 | opus · medium | **two notches above average**: exactly one unstarred signal from the table below, or a narrow ★ task that has no pattern to copy |
-| 5 | opus · high | **three notches above average**: a ★ signal with reach (dependents, several packages, an open fork), or two or more signals |
+Both skills use **route.mjs** in the swarm skill folder. On either host you can query it with
+`node <swarm-skill>/route.mjs '{"work":"standard","scopeMatches":true,"proven":true}'`.
+It returns a proposed dispatch, Claude model alias, effort and review route. Use the equivalent
+model on another provider. Supply facts at setup, then update them after inspecting evidence.
+A host without tier controls uses its supported defaults and records unavailable values as unknown.
 
-Other pairs are allowed when the reason is named, and are recorded with it: `haiku · medium` for
-mechanical work that must read and condense (summarising fetched pages), `sonnet · high` as the
-effort step for a Sonnet task that failed on thoroughness (**Escalation**). "One rung up" means the
-next row of the ladder.
-
-A brief that is self-contained and fully specified (objective, the items copied in, territory, what
-not to touch, how to verify) is narrow, pre-specified work, and Sonnet does it well. So **`sonnet ·
-medium` is the default**, Haiku takes work with no judgment in it, and a task goes to Opus only when
-a signal applies. Lean toward the cheaper, faster rung: when a task sits on the line between two
-rungs, pick the lower one and let review and **Escalation** catch a miss. A wrong low pick costs one
-review cycle, while a wrong high pick costs time and tokens on every task it touches.
-
-| Signal | Why it needs Opus |
+| work | Choice when a handoff saves time |
 |---|---|
-| ★ Touches state outside git (a live database, a deploy; a swarm unit's resource tag) | A mistake there is not undone by reverting a branch |
-| ★ Is a gate | Everything after it trusts its result |
-| ★ Algorithm, scoring, concurrency, auth, permissions or security work | Correctness depends on reasoning, not on following a pattern |
-| Two or more tasks depend on it | A weak result spreads to every task after it |
-| Its territory spans modules and the codebase has no pattern to copy | The design is being invented, not repeated |
-| The brief leaves a genuine fork open ("decide X") | The call is the work |
-| Builds on an upstream call marked `uncertain`, or on a conflict the orchestrator resolved | Its footing moved after the brief was written |
-| A retry of a task whose earlier attempt failed (a remainder-run unit) | It has already beaten one attempt |
+| tiny | Lead does known lookups and short sequential edits inline. For a necessary isolated lookup use Haiku low. |
+| mechanical | One Sonnet low worker for the whole explicit list. |
+| standard | Sonnet medium for a bounded feature, investigation or focused review. |
+| design | Opus medium when the approach itself requires judgment. |
 
-Do not move a task up a rung out of general caution. Each step up, on either axis, needs a reason
-you can name.
+Compare brief, startup, verification and merge time to the work saved. Group related edits.
+Split only independent, ready deliverables with disjoint territories within the machine budget.
+A registered isolated unit keeps its worktree. Fold tiny steps into its brief at setup.
 
-**Narrow ★ tasks build on Sonnet, reviewed by Opus.** A ★ signal is about what's at stake, not
-always about how hard the work is. When a ★ task is **narrow** (one clause, one function, or one
-file) and **copies a pattern the codebase already has** (the brief names the precedent), and it has
-no other signal (no dependents, no open fork, nothing outside git), build it on `sonnet · medium`
-and give it an `opus · high` reviewer. The builder follows the pattern, and the Opus reviewer judges
-whether the result is safe. Record `narrow ★, pattern <precedent>` with the pick. A narrow ★ task
-with no pattern to copy goes to `opus · medium`. Work outside git and gates never take this route:
-they stay on Opus.
+**Handoff.** Include owner, outcome, base SHA, allowed paths, exclusions, precedent, known facts,
+exact checks and stop conditions. Return changed paths and revision, decisive output, open calls,
+remaining risk and next step. Save these with each unit for resume. The decision to launch a
+worker is separate from whether the result needs review.
 
-**Reviewers** use the same pairs. A reviewer is never the agent that built the work.
+### Evidence and review
 
-| Model · effort | Reviews |
-|---|---|
-| opus · high | Gates, tasks whose failure cascades, a narrow ★ task built on Sonnet, and the final integration review (R3), which is always this pair |
-| opus · medium | A task built below Opus that reports an `uncertain` call, and a task that asked for Opus but ran lower |
-| sonnet · medium | **Default reviewer** |
-| sonnet · low | A checklist review of a rung 1 or rung 2 task: files changed match the territory, grep-level checks, the project's checks pass |
+- The lead inspects the relevant diff and proof. Set `scopeMatches` and `proven` only when the
+  scope and acceptance criteria including required checks are satisfied. Missing evidence goes
+  back to the worker for only that proof. Park critical owner actions (`critical`). Never merge
+  an out-of-scope change, failed check or unresolved blocker.
+- Use `direct` for routine proven work. No separate review. Record `reviewer_model='direct'`
+  and transition working → merged on local integration. Keep PR checks and shipping rules.
+- Mark `risk` for money, destructive data changes, permissions, concurrency or a consequential
+  shared contract with an unresolved failure mode. Require independent scrutiny of that question.
+  Use `requiredReview` for a mandatory separate project or pre-push review. Use `teamReview`
+  when a configured team review covers the question (record `reviewer_model='team'`). Honor
+  that verdict once. An additional required pre-push review still applies. Never silently skip
+  a required review because of cost, host limits or a worker's claim.
+- For one combined interface risk on independent local units, use `shared` and assign one
+  review key. Record `reviewer_model='shared:<key>'` on each member. Keep members in review
+  once ready. Inspect their combined diff in a disposable integration worktree, including
+  consumers. One independent verdict covers the group before merging any member or releasing
+  dependents. Do not group units that depend on each other, share exclusive resources or
+  need separate checks. Record reviewer pair, members and verdict once under the key.
+- Independent reviewers did not build the affected work. Give one concrete question, relevant
+  diff and existing proof. Return PASS with evidence or FAIL with a blocking defect, reproduction
+  and affected paths. List unrelated improvements separately. Reuse a passing check only when
+  covered code, dependencies, configuration and environment match. Check changed inputs only.
+  Record mandatory team CI separately. An owner walkthrough remains available.
 
-**Escalation.** A pick that turns out too low costs a review cycle, not a stalled run. Each step goes
-along the axis the failure points at:
-- **Judgment** (the wrong approach, a missed edge case, a misread of the brief) → **the model axis**.
-  The first fix runs at least on `opus · medium`, or one rung above the task's if that is higher. A
-  weaker model does not reason its way out by thinking longer.
-- **Thoroughness** (items on the list missed, a check not run, verification skipped or shallow, work
-  stopped early) → **the effort axis**: the same model, one effort up (low → medium → high). The
-  model understood the task and did not finish it.
-- **Mechanical** (lint, one failing check with an obvious cause) → the same pair.
-- **Second fix cycle:** always `opus · high`, whatever the findings.
-- **A hung or dead agent re-dispatched** (the swarm's watchdog): one rung up the ladder.
-- **Run-level:** when two tasks built below Opus fail review on judgment in one run, the picks are
-  too loose for this work. From then on, every task not yet dispatched and not pinned by the owner
-  goes out one rung higher. Record this as an amendment.
+### Escalation
 
-**The orchestrator itself** runs on whatever model and effort its session was started with. It
-makes the tier calls and resolves every merge conflict, so it should be Opus or above: a Fable
-orchestrator leading Opus, Sonnet and Haiku agents is the intended shape. On a session below Opus
-(Sonnet or Haiku), the run says so in its dispatch message (R1), names that its own tier calls and
-conflict resolutions run on that model, and notes it in REPORT.md; the owner restarts on Opus or
-Fable if they want to. Its agents still follow the ladder, so it may dispatch above its own model.
+Reuse the same worker for a correction (`failure: "fix"`). Send a replacement only the handoff
+and delta. Fix a missing label or broken import at low even on cycle two. Clarify a bad brief or
+supply missing evidence before increasing effort. Change model for a design mistake. Use
+`highReason` only when more reasoning addresses a named unresolved problem, and log it. A gate,
+number of dependents, tier mismatch, retry count, another unit's failure or final integration never
+raises effort by itself. Preserve explicit `pin` (model and effort), record `ownerEffort` for
+an explicit owner request. For timeout, transport or account loss use `failure: "infrastructure"`
+with the `previous` pair and original reason. Resume at the last verified step without burning a
+fix cycle. Stop after two unsuccessful fixes, isolate the affected dependents and continue elsewhere.
 
 ### How a swarm dispatches a tier
 
@@ -348,7 +347,7 @@ called with `model: haiku, effort: high`, was served `claude-haiku-…` at high 
 refused a `cd … && git` call, and its disallowed tools were absent. A per-call pair overrides the
 definition's, and the definition's restrictions and hook still apply.
 
-**Recording.** `swarm_units.model` and `reviewer_model` hold the pair as `<model>/<effort>`
+**Recording.** `swarm_units.model` and individual reviewer entries in `reviewer_model` hold the pair as `<model>/<effort>`
 (`sonnet/medium`), and `model_reason` the signals behind it and any difference between what was
 asked for and what was served. A row written before 2026-12-04 holds an old agent type name
 (`swarm-<model>-<effort>`, such as `swarm-sonnet-medium`): read it as that pair (`sonnet/medium`)
@@ -357,7 +356,7 @@ and write the new form when the unit is next dispatched.
 **Who decides.** Setup proposes (S2) and the owner can pin (S3). The orchestrator makes the final
 call when it dispatches (R2): it re-runs the tables with what the run has shown so far, and records
 the pair and the signals that decided it. It may move an unpinned unit either way. A pinned unit
-keeps its pair at dispatch. Escalation after a failure applies to every unit, pinned or not.
+keeps its pair at dispatch. Keep owner pins on retries.
 
 **When the tiers are missing.** Agent definitions load when a session starts.
 - **No `swarm-agent` type** (the Agent tool answers "Agent type not found": a session started
@@ -372,8 +371,7 @@ keeps its pair at dispatch. Escalation after a failure applies to every unit, pi
   after that one).
 - **The Agent tool takes no `effort`** (an older Claude Code). Pass `model` only. The work then runs
   at the definition's medium (`swarm-agent`) or at the orchestrator's effort (`general-purpose`).
-  Record the served effort; a unit that wanted high is reviewed one rung higher than planned
-  (**Checking what was served**), and a unit that wanted low simply costs a little more.
+  Record the served effort or unknown. Apply the same evidence rules.
 - **`model` cannot be set either.** A `general-purpose` agent would inherit the orchestrator's model,
   which may be Fable. Dispatch only through a type that names its own model (`swarm-agent`, or a
   retired swarm type), and if there is none, say so and stop dispatching until the owner restarts.
@@ -388,10 +386,9 @@ keeps its pair at dispatch. Escalation after a failure applies to every unit, pi
   `jq -r 'select(.type=="assistant") | "\(.message.model) \(.effort)"' <output_file> | sort | uniq -c`.
   A pair is honoured when the served model's family matches (`claude-sonnet-…` for `sonnet`) and
   the effort matches. That file's format is internal to Claude Code: extract only those fields, never
-  read the whole file, and if they cannot be parsed, record the served pair as `unverified`.
-- **When it differs.** A unit that ran above its pair costs more and needs nothing else. A unit that
-  asked for Opus and ran lower gets an `opus · medium` reviewer or higher (R2 step 3). One that ran
-  at a lower effort than asked is reviewed one rung higher than planned.
+  read the whole file, and if they cannot be parsed, record the served pair as `unknown`.
+- **When it differs.** Record requested and served pairs for each call, including fixes and
+  reviews. Record only observable values. Reassess evidence using the same criteria.
 
 ### Other accounts
 
@@ -408,7 +405,7 @@ them). The Agent tool always runs on the lead's own account, so work for another
 - **On request.** The owner or the plan names an account or a brand for a unit or a role ("run the
   front-end units on ChatGPT", "use the work account"). SWARM.md records it per unit as `account:`.
 
-**The ChatGPT column.** A unit that goes to a ChatGPT account takes the rung's equivalent. Model names change:
+**The ChatGPT column.** A unit that goes to a ChatGPT account takes the equivalent model and the independently selected effort. The rows show typical pairs. Model names change:
 take them from `/cross-model`'s `models.md` and probe a model once before a run relies on it.
 
 | Rung | Claude | ChatGPT (Codex) |
@@ -437,7 +434,7 @@ node ~/.reinstall-brain/skills/cross-model/scripts/peer.mjs --provider anthropic
 - Its completion arrives as the background command's notification. `run.json` says which account and model
   ran (`account`, `resolved_model`), the exit and, when a sign-in expired, `auth` with the command the owner
   runs; `output.md` is the unit's report in the protocol's shape.
-- Review it like any unit (R2 step 3). The reviewer goes through the Agent tool on the lead's account, unless
+- Review it like any unit (R2 step 3). A needed reviewer goes through the Agent tool on the lead's account, unless
   the lead is past the threshold too; then it is a headless worker as well, read-only (`--sandbox read`).
 - A headless Claude worker has no `swarm-agent` Bash guard: the protocol's **Never make the owner approve a
   command** rule leads its brief. A Codex worker runs in its `workspace-write` sandbox, which keeps it inside
@@ -466,11 +463,11 @@ A run cut off by the account's plan limit leaves half-done units in worktrees. `
 - **Read it at each wave boundary**: in R2 before dispatching a new round, and at Resume before re-entering the loop. Not between.
 - **Under the threshold**, or no figure: carry on and say nothing about usage.
 - **At or past it, with another account that has room** (`room` in the JSON, or `reinstall-brain sub usage`): keep going on it (**Model tiers**, **Other accounts**: down the ladder). Say so in one line.
-- **At or past it, and no account has room**: dispatch nothing new. Units in flight finish, are reviewed and merged as usual. Then pause: the run stays `running` so Resume picks it up; REPORT.md and the `swarm-run` record name the units left and when the window resets. Tell the owner that time.
+- **At or past it, and no account has room**: dispatch nothing new. Units in flight finish and follow the evidence rules. Save outstanding review work for resume. Then pause: the run stays `running` so Resume picks it up; REPORT.md and the `swarm-run` record name the units left and when the window resets. Tell the owner that time.
 
 ## Project overrides
 
-The project's settings (`reinstall-brain settings`) — `swarm.maxAgents` (default 4) caps how many units build at once (**Machine budget**); `swarm.checks` is the project's verification command list (reviewers run these verbatim; when absent, setup records the project's named `commands.check` and `commands.test` in SWARM.md, `/plan` **Checks**); `rules."swarm"` applies as an additional instruction. For PR-mode plans (see **Team repositories**):
+The project's settings (`reinstall-brain settings`) — `swarm.maxAgents` (default 4) caps how many units build at once (**Machine budget**); `swarm.checks` is the project's verification command list (run these verbatim once per covered input; when absent, setup records the project's named `commands.check` and `commands.test` in SWARM.md, `/plan` **Checks**); `rules."swarm"` applies as an additional instruction. For PR-mode plans (see **Team repositories**):
 
 | Key | What it holds |
 |---|---|

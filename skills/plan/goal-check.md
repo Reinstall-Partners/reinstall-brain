@@ -31,7 +31,7 @@ Every plan carries `## Goal` directly under its title and banners, before `## Ha
   (`serves: <goal id>`). Find it with
   `reinstall-brain sql "SELECT id, path FROM records WHERE type = 'goal' AND json_extract(meta, '$.plan_path') = '<plan path>'" --json`.
   ```bash
-  reinstall-brain new goal "<the Goal line>" --author "claude (for <owner>)" --set done_when="<Done when>" --set measure="<Measure>" \
+  reinstall-brain new goal "<the Goal line>" --author "<agent> (for <owner>)" --set done_when="<Done when>" --set measure="<Measure>" \
     --set meta.plan_id=<plan_id> --set meta.plan_path=<path> --set docs=plans/<plan file> --body-file - --json <<'EOF'
   <one line on why, from the plan's Context>
 
@@ -56,7 +56,12 @@ Never more than once in four hours except at a milestone or when asked.
 
 ## How it runs
 
-Spawn a fresh agent, **never a fork** (a fork inherits the session's reasoning, which is the thing to
+Limit the question to progress against the goal since the last check. Reuse the independent
+outcome assessment at a coincident milestone. Do not commission another diff review. Use low
+or medium effort and follow the shared routing policy. Without dispatch, check the evidence
+directly, identify the limitation and leave any required independent review open.
+
+Where supported, spawn a fresh agent, **never a fork** (a fork inherits the session's reasoning, which is the thing to
 leave out): the Agent tool, general-purpose, foreground. Give it only the brief below, filled in. Do not
 add your own view of what has gone well or badly; it reads the record.
 

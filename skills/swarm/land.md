@@ -17,18 +17,17 @@ safe to start a new build run for another plan while it goes on.
   - **Merged** → set `merged`, tick its plan items, close out its issue if the project does that.
     Then, for each unit stacked on it: lease a slot, replay its own commits onto the default branch,
     run the ship command, set `shipped`.
-  - **A CI group red, or the team's review tool blocked it** → one fix agent on the unit's branch
-    with the failing output, dispatched as `swarm-agent` with `model` and `effort` picked by **Model tiers**, **Escalation**. Push the fix as soon as it is
-    ready. Two fix cycles at most, then `failed`, and whatever is stacked on it becomes `skipped`.
+  - **A CI group red, or the team's review tool blocked it** → resume the builder or send a replacement the handoff and delta on the unit's branch
+    with the failing output, dispatched as `swarm-agent` with `model` and `effort` picked by **Model tiers**, **Escalation**. Keep owner pins, record dispatch and verdict, and check only affected inputs before pushing. Two fix cycles at most, then `failed`, and whatever is stacked on it becomes `skipped`.
     An infrastructure red is left to the project's rerun (`swarm.watch`) unless it repeats on the
-    same head.
+    same head. Recover infrastructure failures at the same pair without consuming a fix cycle.
   - **Conflicting with the default branch** → re-sync it (merge the default branch in) and push.
   - **Closed without merging** → `failed`, with who closed it in `result`.
 - **Nothing here waits on the owner** except a critical park, which was already recorded at build time.
 - **It ends when no unit is `shipped` or stacked.** Then: append a **Landing** section to the run's
   `REPORT.md` (merged, failed, fix cycles, the time from push to merge per unit), update the run's
   `swarm-run` record (`reinstall-brain set <record> meta.swarm.merged=<n> meta.swarm.failed=<n> --log
-  "claude (for <owner>): landing done, …"`; **Brain schema**), log the retro entries R4 would have
+  "<agent> (for <owner>): landing done, …"`; **Brain schema**), log the retro entries R4 would have
   logged about CI and review, and send one push notification with the outcome. Commit those paths
   as R4 does.
 - **A stalled pull request is a finding, not a wait.** One with no state change for a long time

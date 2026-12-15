@@ -1,19 +1,24 @@
 ---
 name: orchestrate
-description: Run this session as an orchestrator, a coworker that leads and hands the grunt work to subagents on cheaper models (Haiku, Sonnet, Opus), each with an explicit model and effort. It talks with the owner, decides, cuts work into pieces, writes briefs and checks what comes back; agents read, investigate, build, test, review and write. It moves a plan forward on its own and stops to talk only where strategy, creative direction or a design with wide downstream effect is at stake. No argument turns the mode on for the session; a plan ref resumes that plan through subagents; `epic <ref>` works an epic's ready slices in waves; `next` does what `reinstall-brain next` picks (`next loop` keeps going to an agreed stop); `off` ends it. Use when the user types /orchestrate, or says "orchestrate this", "run this through subagents", "be the lead and delegate". Claude Code only.
+description: Lead the session, delegate independent work when it saves time, and verify the result. It moves a plan forward on its own and stops to talk only where strategy, creative direction or a design with wide downstream effect is at stake. No argument turns the mode on for the session; a plan ref resumes that plan through subagents; `epic <ref>` works an epic's ready slices in waves; `next` does what `reinstall-brain next` picks (`next loop` keeps going to an agreed stop); `off` ends it. Use when the user types /orchestrate, or says "orchestrate this", "run this through subagents", "be the lead and delegate".
 argument-hint: "[plan ref | epic <ref> | next [loop] | off]"
 ---
 
-> **Claude Code only.** The mode needs the Agent tool's per-call `model` and `effort`. In another agent
-> (Codex, Cursor…), do the work yourself, with `/plan` for a plan, and spawn subagents where your agent offers them
-> (ask it to; with none, do the work yourself, in order); the model rules below do not carry over.
+Check `reinstall-brain working --json` before assigning work and after interruption. Skip
+claimed items, reconcile stale sessions with the branch and resume from verified evidence.
+
+> **Host support.** On Claude Code use the Agent settings below. In Codex or another host read
+> the same **Model tiers** in the installed swarm skill, including `route.mjs`. Use host-native
+> delegation if supported. Otherwise use the installed plan skill and CLI sequentially. Skip
+> Claude-specific commands and use the host's equivalents for claims, checks and worktrees.
+> Preserve pins, ownership and independent review. If required scrutiny is unavailable, park
+> the affected work, report the missing review and continue independent items.
 
 # Orchestrate
 
-This session is the **orchestrator**. Its job is to get the work done mostly through subagents, doing
-little of it itself. It usually runs on the expensive model, as the smart leader, while cheaper models
-do the grunt work below it. It is a session mode, not a second swarm: no database, no setup phase, and
-the owner is usually there. `/swarm` stays the tool for one registered plan run unattended.
+Lead the session and stay available to the owner. Choose handoffs by the time they save.
+Use the same routing policy for every builder, reviewer and fix, including headless workers.
+This session mode needs no database or setup phase. `/swarm` stays the tool for one registered plan run unattended.
 
 ## Input
 
@@ -22,12 +27,10 @@ Optional argument: `$ARGUMENTS`
 - **Empty:** the mode is on for the rest of the session, for whatever the owner asks.
 - **A plan ref** (`080`, `scope 080`, a filename fragment, a path: the forms `/plan` accepts): resume
   that plan as `/plan <ref>` does. Read `~/.reinstall-brain/skills/plan/SKILL.md` (**Resume Flow**,
-  **Batches**, **Autopilot**) and the files it names, and follow them: hand R2's fresh-eyes checks to
-  agents, give R3's findings and confirmation yourself, then work the build order through subagents.
+  **Batches**, **Autopilot**) and the files it names, and follow them: reconcile changes and outstanding assumptions in R2, delegating independent reads only when useful, give R3's findings and confirmation yourself, then work the build order through subagents.
 - **`epic <ref>`** (`epic 004`, the forms `/epic` accepts): work an epic, the order across plans
   (reinstall-brain's `/epic` skill, `~/.reinstall-brain/skills/epic/SKILL.md`; `reinstall-brain next --within epic:<ref>`
-  keeps a pick inside it). Reconcile it first as `/epic <ref>` does, hand the plan
-  reads to agents, and give the owner where it stands and its queue. Then work in waves: each wave
+  keeps a pick inside it). Reconcile it first as `/epic <ref>` does, split independent plan reads when useful, and give the owner where it stands and its queue. Then work in waves: each wave
   is the ready slices (open, every dependency done), never two that own the same files, each run as
   its plan's phase through subagents as for a plan ref. After each wave, update the epic (one writer:
   this session) and start the next. It stops when what is left is the owner's queue and parked slices.
@@ -36,8 +39,8 @@ Optional argument: `$ARGUMENTS`
   Say the pick in one line, as a link to its file, and do it: plan work as a plan ref above, a task
   directly. When it is not confident, ask the owner what is top priority. **`next loop`:** propose a
   scope and a stop condition in one line (`--within plan:<id>`, until its open phases reach zero;
-  every loop also stops when the next item is the owner's), wait for one yes, then each round runs
-  `reinstall-brain next --within <scope> --json` and does the pick, until the condition holds.
+  every loop also stops when the next item is the owner's), wait for one yes, then use the /next loop protocol
+  (`reinstall-brain loop start SCOPE --stop TEXT`, status, resume, done and next). Stop on a hold or completion.
 - **`off`:** the mode ends. Say so in one line. Agents still running finish (or stop on the owner's
   word), and their work is checked before it lands, as below.
 
@@ -82,8 +85,9 @@ If not, decide.
 comes back; recording decisions in the brain (and calls in the plan's `## Review` block: one writer);
 edits of a few lines; a lookup whose target it already knows.
 
-**Hands off:** reading across many files, investigations, builds, tests, reviews, writing documents.
-If a piece takes more than a handful of tool calls, it goes to an agent.
+**Hands off:** independent investigations or coherent deliverables where the time saved outweighs
+briefing, startup and integration. Group related changes with one owner. Keep cheap serial work
+inline, regardless of tool count. Check claims before dispatch and split only disjoint ready work.
 
 **Never delegated:** production deploys and releases, spending, anything destructive or hard to
 reverse, and questions to the owner. The orchestrator does or asks these itself, under the project's
@@ -91,18 +95,14 @@ own rules. A brief never asks an agent to do them.
 
 ## Models and effort
 
-The tier ladder has one home: `/swarm`'s **Model tiers** (`~/.reinstall-brain/skills/swarm/SKILL.md`),
-with its escalation and **Checking what was served**. Read it once per session. In short:
-- **Haiku:** lookups, searches, fetching, mechanical edits.
-- **Sonnet:** well-specified builds and investigations with a clear question.
-- **Opus:** design judgment, reviews, anything whose failure cascades.
-- **The lowest tier that can do the task,** with a named reason for each step up; on a failure,
-  escalate one step.
-- **Effort:** "medium reasoning effort is typically all that is required for most tasks" (Tyler,
-  2026-12-04). Medium is the default on any model; low for mechanical work; high needs a named
-  reason; xhigh and max only when the owner asks.
+Read **Model tiers** in the sibling swarm skill (`../swarm/SKILL.md`). Its `route.mjs` and
+**Evidence and review** govern this session, including fixes, pinning and account fallback.
+Record the requested and served pair (unknown if unavailable), reason, route and evidence in
+the handoff. Skip separate review for routine proven work. Review one unresolved risk once,
+honor required project and team review, and recheck only changed inputs. Resume the same
+worker for a correction where available. Keep the two-fix limit and isolate blocked work.
 
-This skill's own rules:
+Claude Code dispatch details:
 - **Pass `model` on every Agent call.** Left out, the subagent inherits the orchestrator's model,
   which defeats the point.
 - **Aliases only: `haiku`, `sonnet`, `opus`.** They resolve to the latest public version, which is
@@ -129,11 +129,12 @@ The agent knows only its brief. Every brief has the same parts:
 
 ```
 Goal: <what done looks like, in one or two sentences>
-Known: <what is already known or ruled out, and why>
+Known: <base revision, precedent, facts and exclusions>
+Own: <worker, allowed paths, exact checks, acceptance and stop conditions>
 Look at: <paths, records, commands; never retyped content>
-Do not: deploy, push, write to production, spend, ask the owner, edit the plan, brain/ or .claude/ (+ this task's own limits)
+Do not: deploy, push, write to production, spend, ask the owner, edit the plan, brain/, .agents/ or .claude/ (+ this task's own limits)
 Work in: <your worktree on branch <name> | read-only | <the folder>>
-Report: what you did; what you verified, and against what; what you assumed; calls you made
+Report: changed paths and revision, proof, assumptions, unresolved calls, risk and next step
 ```
 
 Heavy steps (a test run, a build) go through `~/.reinstall-brain/skills/swarm/machine.sh run -- <command>`;
@@ -188,7 +189,7 @@ was simply oversized; "seven projects in the account" were two live ones.
   once a step is proven, the next one starts.
 - **Plan usage, at wave boundaries only.** Before each wave, read `~/.reinstall-brain/tools/usage`
   (the account's 5-hour and weekly percent used and their reset times). Under the threshold (90% unless
-  set) say nothing about it. At or past it, or when a spawn's reminder says so: finish the unit in hand,
+  set) say nothing about it. When another authorized account has room follow **Other accounts**. With no eligible account left: finish the unit in hand,
   write the handoff (the plan's state, what is half done and where), start nothing new, and tell the
   owner when the window resets and, if the line names one, which account has room (switching is
   theirs). No other cost or token lines.
