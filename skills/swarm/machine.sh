@@ -128,7 +128,13 @@ read_pressure() { # returns 0 when there is room, 1 when memory is short
       fi
     fi
   fi
-  [ -n "$level" ] && [ "$level" -ge 2 ] && short=1
+  # A warning alone can persist with ample headroom. Relax only a known warning
+  # with complete readings. Keep the configured floor and swap guard below.
+  if [ "$level" = 2 ]; then
+    if [ -z "$free" ] || [ "$free" -lt 20 ] || [ -z "$swap" ]; then short=1; fi
+  elif [ -n "$level" ] && [ "$level" -gt 2 ]; then
+    short=1
+  fi
   [ -n "$free" ] && [ "$free" -lt "$min_free" ] && short=1
   [ "$grew" -ge 512 ] && short=1
   mem_state="free=${free:-?}% level=${level:-?} swap=${swap:-?}M(+${grew})"
@@ -140,7 +146,7 @@ cmd_pressure() {
     echo "ok    $mem_state"
     return 0
   fi
-  echo "short $mem_state   (short: level 2 or more, free under ${min_free}%, or swap grew 512M+ since the last reading)"
+  echo "short $mem_state   (short: critical pressure, level 2 with under 20% free or missing data, free under ${min_free}%, or swap grew 512M+ since the last reading)"
   return 1
 }
 
