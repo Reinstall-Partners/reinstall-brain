@@ -436,6 +436,17 @@ describe('antigravity / gemini', () => {
     expect(rows).toContainEqual({ provider: 'Antigravity', nickname: '', plan: 'Claude/GPT', five: 10, week: 40 });
   });
 
+  it('Antigravity output that cannot be read keeps the last good figures', async () => {
+    const agyBin = path.join(base, 'bin', 'agy');
+    writeFileSync(agyBin, `#!/bin/sh\necho '${sampleAgyJson}'\n`);
+    chmodSync(agyBin, 0o755);
+    const liveEnv = { ...env, AGY_BIN: agyBin, REINSTALL_BRAIN_USAGE_OFFLINE: '0' };
+    await usage.antigravityFigures({ env: liveEnv });
+    writeFileSync(agyBin, `#!/bin/sh\necho 'not json'\n`);
+    const f = await usage.antigravityFigures({ env: liveEnv, fresh: true, staleMs: 300000 });
+    expect(f).toMatchObject({ five_hour: { used: 3 }, weekly: { used: 13 } });
+  });
+
   it('session-start --agent antigravity emits injectSteps JSON using workspacePaths', () => {
     const agyBin = path.join(base, 'bin', 'agy');
     writeFileSync(agyBin, `#!/bin/sh\necho '${sampleAgyJson}'\n`);

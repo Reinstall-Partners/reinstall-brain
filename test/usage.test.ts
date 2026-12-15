@@ -128,6 +128,38 @@ describe('plan usage: reading the figures', () => {
     expect(await usage.figures(account(), { env: { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' }, fresh: true, staleMs: HOUR })).toMatchObject({ weekly: { used: 61 } });
   });
 
+  it('a failed lookup or a briefly missing sign-in keeps the last good figures instead of overwriting them', async () => {
+    const dir = path.join(home, '.claude');
+    const at = Date.now() - 5 * 60_000;
+    plant(dir, 61, null, at);
+    const base = { env, fresh: true, staleMs: 30 * 60_000 };
+    const ok = { platform: 'darwin', exec: async () => creds() };
+    for (const fetch of [fakeFetch(429, {}), fakeFetch(503, {}), async () => { throw new Error('offline'); }]) {
+      expect((await usage.figures(account(), { ...base, deps: { ...ok, fetch } }))!.weekly!.used).toBe(61);
+    }
+    // No sign-in right now: still the old figure, and the cache is not turned into "none".
+    expect((await usage.figures(account(), { ...base, deps: { platform: 'darwin', exec: async () => null, fetch: fakeFetch(200, body(1)) } }))!.weekly!.used).toBe(61);
+    expect(usage.readCache(account(), env).none).toBeUndefined();
+    // Recovery: the next good answer replaces it.
+    expect((await usage.figures(account(), { ...base, deps: { ...ok, fetch: fakeFetch(200, body(70)) } }))!.weekly!.used).toBe(70);
+  });
+
+  it('an expired sign-in answers from the last figures for hours, with a reset window shown empty', async () => {
+    const dir = path.join(home, '.claude');
+    const f = usage.cacheFile(account(), { REINSTALL_BRAIN_USAGE_DIR: cache });
+    mkdirSync(path.dirname(f), { recursive: true });
+    const at = Date.now() - 6 * HOUR;
+    writeFileSync(f, JSON.stringify({ account: 'default', at,
+      five_hour: { used: 80, resets_at: new Date(at + HOUR).toISOString() },
+      weekly: { used: 40, resets_at: new Date(Date.now() + 40 * HOUR).toISOString() } }));
+    const expired = { platform: 'darwin', exec: async () => creds(Date.now() - 1000), fetch: fakeFetch(200, body(1)) };
+    const r = await usage.figures(account(dir), { env, fresh: true, staleMs: 300000, deps: expired });
+    expect(r).toMatchObject({ five_hour: { used: 0 }, weekly: { used: 40 } });
+    // Past twelve hours it is not trusted any more.
+    writeFileSync(f, JSON.stringify({ account: 'default', at: Date.now() - 13 * HOUR, five_hour: null, weekly: { used: 40, resets_at: null } }));
+    expect(await usage.figures(account(dir), { env, fresh: true, staleMs: 300000, deps: expired })).toBe(null);
+  });
+
   it('finds the other accounts: every ~/.claude-<name> folder with settings, or the list in usage.json', () => {
     for (const n of ['.claude-work', '.claude-chrome-cache']) mkdirSync(path.join(home, n));
     writeFileSync(path.join(home, '.claude-work', 'settings.json'), '{}');

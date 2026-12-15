@@ -206,11 +206,11 @@ async function ask(token, deps) {
       redirect: 'error',
       signal: ac.signal,
     });
-    if (r.status !== 200) return { none: true };
+    if (r.status !== 200) return { failed: true }; // a refusal or outage is not "no figure": keep what we had
     const figures = parse(await r.json());
     return figures ? { figures } : { none: true };
   } catch (e) {
-    return ac.signal.aborted ? { timeout: true } : { none: true };
+    return ac.signal.aborted ? { timeout: true } : { failed: true };
   } finally {
     clearTimeout(t);
   }
@@ -237,6 +237,11 @@ export function readCache(account, env = process.env) {
  *   - when that is too slow, a cache younger than opts.staleMs answers, and opts.background starts a
  *     refresh that outlives this process, for the next read.
  */
+const SIGNIN_STALE_MS = 12 * 3600_000;
+/** A cached window that has reset since it was read starts again from nothing. */
+function rolled(w, now) {
+  return w && w.resets_at && Date.parse(w.resets_at) <= now ? { used: 0, resets_at: null } : w;
+}
 export async function figures(account, opts = {}) {
   const env = opts.env || process.env;
   const now = opts.now ?? Date.now();
@@ -247,7 +252,7 @@ export async function figures(account, opts = {}) {
   const budget = opts.budgetMs ?? 4000;
   const live = (async () => {
     const token = await readToken(account, { ...opts.deps, env, now, timeoutMs: budget });
-    if (!token) return { none: true };
+    if (!token) return { noToken: true };
     return ask(token, { ...opts.deps, timeoutMs: budget });
   })();
   const timer = new Promise((r) => {
@@ -260,8 +265,19 @@ export async function figures(account, opts = {}) {
     writeCache(account, data, env);
     return { account: account.name, ...data };
   }
+  if (got.noToken) {
+    // No usable sign-in (an account Claude Code hasn't run lately has an expired token it alone refreshes):
+    // keep answering from the last good figures for hours, with any window that reset since shown as empty.
+    if (cached && !cached.none && now >= cached.at && now - cached.at < Math.max(opts.staleMs ?? 0, SIGNIN_STALE_MS)) {
+      return { account: account.name, at: cached.at, five_hour: rolled(cached.five_hour, now), weekly: rolled(cached.weekly, now) };
+    }
+    if (!cached || cached.none) writeCache(account, { at: now, none: true }, env);
+    return null;
+  }
   if (got.none) {
-    writeCache(account, { at: now, none: true }, env);
+    // Never let a "none" replace the last good figures: a missing or just-expired sign-in is often brief.
+    if (!cached || cached.none) writeCache(account, { at: now, none: true }, env);
+    else return stale();
     return null;
   }
   if (opts.background) refreshInBackground(env);
@@ -420,6 +436,7 @@ export async function antigravityFigures(opts = {}) {
     writeAgyCache(data, env);
     return { account: 'antigravity', ...data };
   }
+  if (cached && !cached.none) return stale(); // unreadable output must not replace the last good figures
   writeAgyCache({ at: now, none: true }, env);
   return null;
 }
