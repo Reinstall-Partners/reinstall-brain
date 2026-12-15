@@ -371,8 +371,9 @@ A VS Code profile's own account stands in its terminal unless a pin says otherwi
 `[work] ` when the shell is off the default, for your prompt.
 
 **Usage, and agents on other accounts.** `reinstall-brain sub usage` shows each account's 5-hour and weekly
-use: Claude's from Anthropic's usage endpoint, ChatGPT's from Codex's own session logs (as fresh as that
-account's last run). In standalone sessions, `/orchestrate` and `/swarm` can reach another
+use from Claude, Codex app-server and Antigravity. `reinstall-brain workers` shows active assignments.
+Open Worker preferences in `rb subs` to choose models and reasoning levels by role.
+See [worker selection and recovery](docs/delegation.md) for settings and command examples. In standalone sessions, `/orchestrate` and `/swarm` can reach another
 Claude or ChatGPT account through `peer.mjs --account <name>|auto`. Antigravity uses its
 current default account. In T3, the host determines which provider instances are available.
 
@@ -449,8 +450,8 @@ Page Up and Page Down to move a screen, and Home or End to jump. Direct live vie
 
 **Subs.** Each text view shows the percentage used for each connected Claude, Codex or Antigravity/Gemini
 subscription. The label includes the provider's plan and your sub-switcher label or named profile. Live
-views refresh every minute. Claude reads its usage service. Codex reads the latest local session, so usage
-from another machine may take a session here to appear. Antigravity reads `agy usage --json` (Gemini and
+views refresh every minute. Claude reads its usage service. Codex reads live limits and labels session fallback data stale.
+Press `s` for worker details, reservation estimates, reset times and routing reasons. Antigravity reads `agy usage --json` (Gemini and
 Claude/GPT quota groups). Missing readings show as unavailable. JSON stays unchanged.
 
 **Jobs.** A long background job (an import, a render, a batch) can show in `meter` too:
