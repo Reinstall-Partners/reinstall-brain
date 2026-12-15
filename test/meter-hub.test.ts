@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { initBrain } from '../src/core/ops.js';
 import { openBrain } from '../src/core/brain.js';
-import { resolveMeterRef } from '../src/core/meter.js';
+import { meter, resolveMeterRef } from '../src/core/meter.js';
 import { meterOverview, overviewJson, planHeaderStatus, planRefId } from '../src/core/meter-hub.js';
 import { renderOverview } from '../src/core/meter-render.js';
 
@@ -68,4 +68,37 @@ describe('overview', () => {
     expect(planRefId('brain/plans/004_x.md')).toBe('004');
     expect(planRefId('brain/plans/004_x/004_x.md')).toBe('004');
   });
+});
+
+it('follows swarm reviews after handoff and retires only claims predating a merge', async () => {
+  const { acme, hub } = fixture();
+  const { openDb } = await import('../src/core/sqlite.js');
+  const local = path.join(acme.dir, '.local');
+  mkdirSync(local, { recursive: true });
+  const db = await openDb(path.join(local, 'swarm.db'));
+  const rel = 'brain/plans/001_2026-01-01_gadgets.md';
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60000).toISOString();
+  const claim = (session: string, minutes: number) => JSON.stringify({
+    ev: 'claim', session, t: ago(minutes), file: path.join(acme.root, rel), item: 'U1', kind: 'plan',
+  });
+  try {
+    db.exec(`CREATE TABLE swarm_runs(id,plan_path,status);
+      CREATE TABLE swarm_units(run_id,unit_key,status);
+      CREATE TABLE swarm_unit_events(id INTEGER PRIMARY KEY,run_id,unit_key,to_status,at);
+      INSERT INTO swarm_runs VALUES(1,'${rel}','running');
+      INSERT INTO swarm_units VALUES(1,'U1','review');
+      INSERT INTO swarm_unit_events VALUES(1,1,'U1','review','${ago(6)}');`);
+    expect(meter(acme, 'plan:001').live).toMatchObject([{ id: 'U1', word: 'review', agents: 0 }]);
+    expect(meterOverview(hub).rows.find(r => r.ref === 'acme/plan:001')?.live.claims).toBe(1);
+    const log = path.join(local, 'progress.jsonl');
+    writeFileSync(log, claim('old', 9) + '\n');
+    expect(meter(acme, 'plan:001').live).toMatchObject([{ word: 'review', sessions: 1 }]);
+    db.exec(`UPDATE swarm_units SET status='merged';
+      INSERT INTO swarm_unit_events VALUES(2,1,'U1','merged','${ago(3)}');`);
+    expect(meter(acme, 'plan:001').live).toEqual([]);
+    writeFileSync(log, claim('old', 9) + '\n' + claim('new', 1) + '\n');
+    expect(meter(acme, 'plan:001').live).toMatchObject([{ word: 'running', sessions: 1 }]);
+  } finally {
+    db.close();
+  }
 });

@@ -7,7 +7,8 @@ import type { Brain } from './brain.js';
 import { parseFrontmatter } from './frontmatter.js';
 import { planFiles, planRefId } from './plans.js';
 export { planRefId } from './plans.js';
-import { liveItems, progressLog } from './progress.js';
+import { progressLog } from './progress.js';
+import { meterLive } from './meter-swarm.js';
 import { shownJobs, type Job } from './jobs.js';
 import { brainsFor, epicFiles, meterFile, meterHours, planHeaderStatus, PLAN_CLOSED, type MeterReport } from './meter.js';
 
@@ -102,7 +103,7 @@ export function brainOverview(b: Brain): MeterOverview {
 function overviewInto(out: MeterOverview, b: Brain, hub: boolean): void {
   const name = b.config.name;
   const hours = meterHours(b);
-  const live = liveItems(progressLog(b.dir));
+  const live = meterLive(b);
   // A job shows in the brain of its item (or where it was started): a hub's job for a spoke's item is in both logs.
   const here = realOr(b.root);
   for (const j of shownJobs(progressLog(b.dir))) if (realOr(j.root) === here && !out.jobs.some((x) => x.id === j.id)) out.jobs.push({ ...j, brain: name });

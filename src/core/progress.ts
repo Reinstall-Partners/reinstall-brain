@@ -270,10 +270,11 @@ export interface LiveItem {
   word: string;
 }
 
-export function liveItems(log: string, now = Date.now()): LiveItem[] {
+export function liveItems(log: string, now = Date.now(), include?: (claim: Claim) => boolean): LiveItem[] {
   const act = activity(readEvents(log), now);
   const by = new Map<string, LiveItem & { _sessions: Set<string>; _word_at: string }>();
   for (const c of act.claims) {
+    if (include && !include(c)) continue;
     const k = `${c.file}\u0000${c.item}`;
     let x = by.get(k);
     if (!x) {

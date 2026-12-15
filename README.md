@@ -557,7 +557,11 @@ only for a session that holds a claim:
   until the item moves in its file. It never asks while it is itself in a stop hook, so it cannot loop.
 - `SessionEnd` clears the session's claims, so a closed session no longer reads as running.
 
-Everything goes to `brain/.local/progress.jsonl`, one event per line (git-ignored, local to the machine). To stop the
+During a swarm, the meter also reads recent unit transitions from `brain/.local/swarm.db`. Working and review units
+stay visible across session handoffs for up to 24 hours since their last transition. A merge, shipment, skip or
+failure hides older claims for that unit. The meter leaves the plan and session history untouched.
+
+Session events go to `brain/.local/progress.jsonl`, one event per line (git-ignored, local to the machine). To stop the
 asks and keep the rest, set `meter.stop_ask: off` under `settings:` in `brain/brain.yaml`.
 
 ### What plans and epics need

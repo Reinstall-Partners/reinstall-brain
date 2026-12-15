@@ -20,7 +20,8 @@ import { readSettings, getSetting } from './settings.js';
 import { readPlan, planMatches, planHandle, parseScopeRef, epicTagFor, fenceMask, readState, normPlan, planHeaderStatus, PLAN_CLOSED, type MeterState } from './plans.js';
 export { readState, normPlan, scopedPlanId, planHeaderStatus, PLAN_CLOSED, type MeterState } from './plans.js';
 import { createHash } from 'node:crypto';
-import { liveItems, progressLog, type LiveItem } from './progress.js';
+import { progressLog, type LiveItem } from './progress.js';
+import { meterLive } from './meter-swarm.js';
 import { shownJobs, type Job } from './jobs.js';
 import { realpathSync } from 'node:fs';
 
@@ -1249,7 +1250,7 @@ export function meter(scope: Brain, text: string): MeterReport {
   const t = resolveMeterRef(scope, text);
   const hours = meterHours(t.brain);
   const log = progressLog(t.brain.dir);
-  return meterFile(t.file, t.kind, { root: t.brain.root, brain: t.brain.config.name, ref: text, hours, live: liveItems(log), jobs: shownJobs(log) });
+  return meterFile(t.file, t.kind, { root: t.brain.root, brain: t.brain.config.name, ref: text, hours, live: meterLive(t.brain), jobs: shownJobs(log) });
 }
 
 const realOr = (p: string) => {
@@ -1352,7 +1353,7 @@ function applyLive(root: MeterNode, kind: 'epic' | 'plan', fileAbs: string, live
     if (l.word === 'blocked' || l.word === 'parked' || l.word.startsWith('waiting')) {
       n.state = l.word === 'blocked' || l.word === 'parked' ? l.word : 'waiting';
       n.waiting_on = l.word.split(':')[1] ?? null;
-    } else if (n.state === 'open' && l.word === 'running') {
+    } else if (n.state === 'open' && (l.word === 'running' || l.word === 'review')) {
       n.state = 'running';
       n.notes.push(`claimed ${l.minutes} min ago: read as running`);
     }

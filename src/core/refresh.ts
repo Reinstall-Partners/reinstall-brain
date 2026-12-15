@@ -11,7 +11,8 @@ import { listRecords, type Opened, type RecordRow } from './ops.js';
 import { planDrift } from './indexer.js';
 import { readPlan, planFiles, planHeaderStatus, PLAN_CLOSED, planRefId, normPlan, planHandle, phaseId } from './plans.js';
 import { meterFile, meterHours, resolveMeterRef, findItem, epicFiles, epicMembers, type MeterNode, type MeterReport } from './meter.js';
-import { activity, liveItems, progressLog, readEvents, sessionId, CLAIM_STALE_MS, type Claim } from './progress.js';
+import { activity, progressLog, readEvents, sessionId, CLAIM_STALE_MS, type Claim } from './progress.js';
+import { meterLive } from './meter-swarm.js';
 import { jobsFrom, processAlive, shownJobs, type Job } from './jobs.js';
 import type { Brain } from './brain.js';
 import { readRecordFile } from './record.js';
@@ -88,7 +89,7 @@ function planView(o: Opened, file: string, tasks: RecordRow[], findings: Finding
   const status = planHeaderStatus(text);
   const closed = PLAN_CLOSED.test(status ?? '');
   const report = meterFile(file, 'plan', { root, hours: meterHours(o.brain),
-    live: liveItems(progressLog(o.brain.dir)), jobs: shownJobs(progressLog(o.brain.dir)) });
+    live: meterLive(o.brain), jobs: shownJobs(progressLog(o.brain.dir)) });
   const linked = tasks.filter((t) => (t.fields.meta as Record<string, unknown> | undefined)?.plan_path === r &&
     !(t.fields.meta as Record<string, unknown> | undefined)?.plan_brain);
   const handoffs = [...text.matchAll(/^## Session handoff (\S+)[^\n]*\n(?!\s*Superseded\b)/gm)].map((m) => m[1]);
@@ -188,7 +189,7 @@ export function monitorOf(j: Job): string {
 /** An epic's meter report, as `meter` gives it, read by file (a repo-wide refresh has no ref to give). */
 function epicMeter(brain: Brain, file: string, ref: string): MeterReport {
   const log = progressLog(brain.dir);
-  return meterFile(file, 'epic', { root: brain.root, brain: brain.config.name, ref, hours: meterHours(brain), live: liveItems(log), jobs: shownJobs(log) });
+  return meterFile(file, 'epic', { root: brain.root, brain: brain.config.name, ref, hours: meterHours(brain), live: meterLive(brain), jobs: shownJobs(log) });
 }
 
 /** Gather everything for one scope: `epic:REF`, `plan:REF`, or null for the whole repository. */
