@@ -141,8 +141,10 @@ folder went to the Trash.
 reinstall-brain sub usage
 ```
 
-Claude figures are live (5-hour and weekly percent, reset times). ChatGPT figures come from the account's
-newest Codex session, so they are as fresh as its last run and say how old they are.
+Claude, Codex app-server and Antigravity provide live usage. A dated Codex rollout is a
+stale fallback. Use `rb workers --json` for active reservations, freshness and quota groups.
+In `rb subs` choose Worker preferences to set a mode, rank or pin model/effort pairs by role,
+disable choices or undo learning. Personal choices stay local.
 
 ## Other accounts for agents
 

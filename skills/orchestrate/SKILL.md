@@ -121,11 +121,8 @@ Standalone Claude Code native dispatch details only:
 - **Never a Fable subagent.** Never pass `model: fable`, and never `subagent_type: "fork"` (a fork
   always runs on the orchestrator's model). A subagent on the orchestrator's own model is otherwise
   fine: an Opus orchestrator may start Opus agents.
-- **Other subscription accounts.** Subagents run on the lead's own account. When plan usage passes the
-  threshold and another account has room, or the owner names an account or a brand ("give the UI work to
-  ChatGPT"), a piece goes to a **headless worker** on that account instead: down the owner's priority ladder
-  (`reinstall-brain sub next`), the ChatGPT column for a ChatGPT account, never Fable. How, and what to record: `/swarm`'s **Model tiers**, **Other
-  accounts**. Name the account in the dispatch line (`→ sonnet · medium on claude/work`).
+- **Other subscription accounts.** Follow the portable reservation result from the first wave.
+  A native call runs on the lead's account. Use a standalone peer for another account.
 - **Start every Agent call's `description` with the item id it works on:** the epic slice (`S128`), or
   the plan and unit or phase (`P085 U7`, `P085 Ph8`), so time can be matched to work.
 - **Pass `effort` on every Agent call,** chosen for the task. This skill asks for it explicitly, which
@@ -198,10 +195,6 @@ was simply oversized; "seven projects in the account" were two live ones.
 
 - **No waiting periods.** Ship when it is proven; never wait for measurements. That binds the mode:
   once a step is proven, the next one starts.
-- **Plan usage, at wave boundaries only.** Before each wave, read `~/.reinstall-brain/tools/usage`
-  (the account's 5-hour and weekly percent used and their reset times). Under the threshold (90% unless
-  set) say nothing about it. When another authorized account has room follow **Other accounts**. With no eligible account left: finish the unit in hand,
-  write the handoff (the plan's state, what is half done and where), start nothing new, and tell the
-  owner when the window resets and, if the line names one, which account has room (switching is
-  theirs). No other cost or token lines.
+- **Plan usage.** Run the portable worker selection for every handoff. If all eligible pools
+  are full, checkpoint work in flight and report the next local reset. Never switch the lead.
 - **Status notes stay short and in plain words.** Name records and plans by file link, never by a bare id.

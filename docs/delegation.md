@@ -4,15 +4,38 @@ Orchestrate, swarm and cross-model share [one policy](../tools/delegate.mjs). Th
 
 ## Choose a route
 
-Use the local skill path. This example only selects a route. Replace the sample catalog with the current host's offered combinations, in preference order.
+Run `rb workers` to inspect connected subscriptions, or `rb workers --json` for the normalized inventory, active assignments and recent results. `--fresh` requests a new reading. A stale Codex session is a fallback when app-server is unavailable. Antigravity groups may have different limits. Only bind a T3 instance to a local alias after confirming the actual account. The lead's login alone proves no such binding.
+
+Open **Worker preferences** in `rb subs` or use these commands. Settings live under the user's Brain config directory, outside project repos. Installation and upgrades use the existing Brain setup. No migration or separate service is required.
 
 ```sh
-reinstall-brain ci stats --json | node ~/.reinstall-brain/skills/swarm/route.mjs '{"host":"standalone","lead":"codex","provider":"claude","work":"standard","catalog":[{"provider":"claude","model":"sonnet","efforts":["low","medium"]}]}' --ci
+rb workers preferences
+rb workers preferences set '{"mode":"balanced","stacks":{"review":[{"provider":"claude","model":"sonnet","effort":"medium"}]}}'
+rb workers preferences undo
+rb workers preferences set '{"learning":false}'
 ```
 
-Omit the pipe and `--ci` to skip historical evidence. Work classes are tiny, mechanical, standard and design. Use `pin` for an explicit provider, account alias, model or effort. Set `highReason` to the unresolved problem for high and supply `ownerEffort` for explicit higher levels. Record unknown served values as null. Set `failure:"infrastructure"` with the previous pair to preserve an interrupted assignment. Never substitute for a missing named participant.
+Setting stacks replaces all explicit stacks. Use exact host model names. Add `pin:true` for a required choice or `disabled:true` to exclude one. Stack keys resolve from role:work to role, work, then default. Modes are balanced, quality, conserve and use-up. `preferences reset` restores defaults. The existing subscription ladder breaks ties between accounts.
 
-Use `reinstall-brain sub ladder` and current usage readings for account order and capacity. Mark known exhausted entries `capacity:false`, disabled providers `enabled:false` and signed-out accounts `authenticated:false`. Omit unavailable combinations. Never pass credentials. An absent measurement does not establish success. Antigravity CLI supports only its current default account here.
+Supply the complete permitted catalog with current sign-in, tools and isolation constraints. This preview makes no reservation.
+
+```sh
+rb workers explain '{"host":"standalone","lead":"codex","role":"review","work":"standard","catalog":[{"provider":"claude","account":"default","model":"sonnet","efforts":["low","medium"]},{"provider":"codex","account":"default","model":"example","efforts":["medium"]}]}'
+```
+
+Use `rb workers reserve -` with JSON on stdin for a real assignment. Include brain, ref and owner for attribution. T3 accepts the host's `capabilities` object instead of catalog, plus optional `verifiedAccounts` keyed by provider instance ID. An unmapped instance has unknown capacity. Never pass tokens, prompts or full provider logs. For project restrictions pass allowedProviders, requiredTools and allowed adapters. Only list authenticated standalone routes. Use pin for explicit choices and previous with failure infrastructure for exact resumes.
+
+The result contains the chosen adapter, reason and alternatives. Start only a returned worker. Record the reservation ID privately, then use:
+
+```sh
+rb workers start ID '{"handle":"host-handle"}'
+rb workers renew ID
+rb workers finish ID '{"state":"completed","served":{"provider":"claude","model":"sonnet","effort":"medium"},"verified":true,"interventions":0,"rework":0}'
+```
+
+Use the observed values only. Finish confirmed cancelled, failed or unstarted attempts with those states. A quota failure refreshes usage. Check host evidence for an uncertain worker before renewing or finishing it. A served mismatch suspends the affected pool. Correct the binding and use `rb workers resume POOL` only after confirming it. Missing or stale quota is penalized. A known ceiling blocks dispatch. The default estimates are one percentage point for mechanical work, four for design and two otherwise. An observed increase can reduce outstanding estimates once per pool. They are approximate when other sessions consume the same quota.
+
+Press `s` in meter for live details, or use `rb meter plan:001 --once --detail`. Unscoped views aggregate workers. The registry retains the last 500 terminal receipts. Use `rb workers --json` to inspect failures and suspended pools.
 
 Set `native:true` only when the host can serve the selected model and effort natively. Mark other candidates `native:false`. Supply `adapters` to restrict available paths, or `allowed:false` when delegation is unavailable. Set `isolated`, `background` or `userSettings` when the assignment requires them. Host instructions always win.
 
@@ -29,4 +52,4 @@ Use the same event ID when updating or reimporting a result. Include the worker 
 reinstall-brain ci observe "Routine edits" --key edits --event run-a-unit-1 --kind success --evidence "Acceptance tests passed on first attempt" --author "agent (for owner)" --work mechanical --provider claude --model sonnet --effort low --verified true --interventions 0 --rework 0
 ```
 
-The optional recommendation compares the same work class, provider and effort among available models. At least two models need three complete, distinct outcomes each. A unique best fraction of verified outcomes without intervention or rework informs selection. Ties and sparse evidence retain defaults. The result includes counts. Explicit pins, named models and infrastructure resumes bypass learning.
+Worker selection updates learned rankings on the first reservation of a new day with changed evidence. It compares the same role and work across providers. Repeated automatic selection has no weight of its own. Record deliberate or override only for real user choices. Verified results with intervention and rework counts, comparable elapsed time and attributable usage inform ranking. Recent evidence matters more. Three comparable outcomes per candidate or repeated deliberate choices can change a ranking. Pins remain fixed. The legacy route.mjs --ci command still accepts project CI evidence for within-provider model comparisons.

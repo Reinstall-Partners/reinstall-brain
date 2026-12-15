@@ -14,18 +14,37 @@ paths describe standalone Claude facilities only. Skip a facility when the host 
 2. Discover the live catalog. Use the host's provider inventory in T3 and local authenticated
    providers outside it. Claude, Codex and Antigravity/Gemini may each lead or work. A CLI on
    PATH alone proves neither a model nor an account is usable. Do not infer T3 from installation.
-3. To consider prior execution outcomes use
-   `reinstall-brain ci stats --json | node <swarm>/route.mjs '<JSON>' --ci`.
-   Otherwise run `node <swarm>/route.mjs '<JSON>'` with host (t3 or standalone), lead, provider if
-   requested, catalog entries (provider, model, efforts, availability and account alias),
-   allowed adapters, native availability, background, isolated, userSettings, work class,
-   risk and any pins. Use the returned adapter, model, effort and review policy. Keep account
-   secrets out of prompts, logs and JSON. A blocked request remains blocked. Explain the exact
-   limitation and keep unrelated work moving. Never substitute another provider for a pin.
+3. Before **each** eligible assignment run `rb workers reserve -` with JSON on stdin. Use
+   `rb workers explain -` for a preview only. Include host (t3 or standalone), lead, role,
+   work (tiny, mechanical, standard or design), owner session alias, brain name and ref
+   (plan:NNN or epic:NNN), applicable allowedProviders, requiredTools, adapters, native,
+   background, isolated, risk, proof and review flags. Supply highReason for high effort.
+   Include all eligible providers. Never use the lead as an implicit provider or a skill's
+   example model as a pin. Set pin for owner instructions and deliberate only for a real
+   owner choice. For T3 pass capabilities directly, or catalog rows with provider, model,
+   instanceId, effortOption, efforts and actual host restrictions. Set accountVerified
+   and account only with evidence of that exact instance's binding. Standalone catalog
+   entries include authenticated provider, account alias, model and efforts. Specify
+   quota group if ambiguous. See docs/delegation.md for examples.
+   Use the returned adapter, exact target, model, effort, account, review and reason.
+   Inline and blocked results have no reservation. Never replace a named participant.
+   For edits, reserve the swarm unit first and reconcile both leases if dispatch fails.
 4. Save a brief with assignment version, base revision, scope, dependencies, checks, restrictions
    and expected proof. A worker owns only that assignment. Record the returned handle, actual
    checkout, revision and served pair (unknown when unobservable). Include changed paths, proof
    and remaining decisions in the portable handoff. Use local state for private handles.
+
+5. Keep the returned reservation id with the private attempt. On launch run
+   `rb workers start ID '{"handle":"HOST_HANDLE"}'`. At active checkpoints use
+   `rb workers renew ID`. After 30 minutes without a checkpoint, confirm the worker's
+   actual status before renewing or closing. Never poll a host that prohibits polling.
+   On a confirmed terminal result use `rb workers finish ID -` with JSON including
+   state (completed, failed, cancelled or confirmed unstarted), served (observed provider,
+   model, effort and account only), verified, interventions and rework where known.
+   Use canonical aliases for the same model. Include failure (auth, quota, infrastructure,
+   quality) when applicable. Missing proof stays unknown. A lost handle remains uncertain.
+   Keep each retry separate. For quota failures refresh and reselect only unpinned work
+   confirmed stopped or unstarted, and only as permitted by the host.
 
 ## Dispatch and stop
 

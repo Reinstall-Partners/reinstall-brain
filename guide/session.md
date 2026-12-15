@@ -36,7 +36,9 @@ All project knowledge lives in `brain/`: one markdown file per record, committed
 
 - **Ordinary work:** When authorized by the host and project, delegate independent deliverables if
   the time saved exceeds briefing and integration. Check ownership first. Keep quick or serial work
-  inline. Honor opt-outs. Use /orchestrate for sustained coordination and /swarm for unattended plans.
+  inline. Honor opt-outs. For each handoff use `rb workers reserve -` with the full eligible host
+  catalog, then start and finish the reservation following the swarm skill's portable.md.
+  Leave the provider open unless requested. Preserve pins and host restrictions. Use /orchestrate for sustained coordination and /swarm for unattended plans.
 - **Continuous improvement:** Quietly record concrete, reusable successes, friction and corrections
   with the /ci skill’s observe command in the originating project. Reuse the topic key and a stable
   event ID per incident. Skip routine work, duplicates and dismissed ideas without new evidence.
