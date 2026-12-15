@@ -464,19 +464,19 @@ describe('goals', () => {
 });
 
 describe('shared memory without Kit', () => {
-  it('migrates Claude notes, keeps collisions and supplies the index to Codex', () => {
+  it('sets up brain/memory, leaves any other folder alone and supplies the index to Codex', () => {
     const root = repo('memory');
     initBrain(root, 'memory');
     const memory = path.join(root, 'brain/memory');
-    const old = path.join(root, '.claude/memory');
-    mkdirSync(old, { recursive: true });
+    const other = path.join(root, '.claude/memory');
+    mkdirSync(other, { recursive: true });
     mkdirSync(memory, { recursive: true });
-    writeFileSync(path.join(old, 'feedback_style.md'), 'old');
+    writeFileSync(path.join(other, 'feedback_style.md'), 'old');
     writeFileSync(path.join(memory, 'feedback_style.md'), 'current');
-    writeFileSync(path.join(old, 'MEMORY.md'), '- [Style](feedback_style.md)');
+    writeFileSync(path.join(memory, 'MEMORY.md'), '- [Style](feedback_style.md)');
     wire(root, 'brain');
     expect(readFileSync(path.join(memory, 'feedback_style.md'), 'utf8')).toBe('current');
-    expect(readFileSync(path.join(old, 'feedback_style.md'), 'utf8')).toBe('old');
+    expect(readFileSync(path.join(other, 'feedback_style.md'), 'utf8')).toBe('old');
     expect(openBrain(root).looseTypes.has('memory')).toBe(true);
     const settings = '.claude/settings.local.json';
     expect(JSON.parse(readFileSync(path.join(root, settings), 'utf8')).autoMemoryDirectory).toBe(memory);
