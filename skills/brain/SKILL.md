@@ -1,7 +1,7 @@
 ---
 name: brain
-description: Read, write and search this repo's brain (reinstall-brain), the project's context and its work kept in the repo: goals, tasks, decisions, questions, insights, notes and milestones as markdown records. Also sets a brain up in a repo. The everyday interface for what the project has decided, what is open and what the work is for.
-argument-hint: "[setup|update|audit|goals|add <type>|done [id]|search <words>|show <id>|resolve <id>|supersede <old> [new]|depends <id> <on>|tag <id> <tags>|lint]"
+description: Read, write and search this repo's brain (reinstall-brain), the project's context and its work kept in the repo: goals, tasks, decisions, questions, insights, notes and milestones as markdown records. Use /brain cleanup to review stale plans and retire selected work. Also sets a brain up in a repo. The everyday interface for what the project has decided, what is open and what the work is for.
+argument-hint: "[setup|update|audit|cleanup [days]|goals|add <type>|done [id]|search <words>|show <id>|resolve <id>|supersede <old> [new]|depends <id> <on>|tag <id> <tags>|lint]"
 ---
 
 **When this framework itself gets in your way** (a flag that doesn't exist, confusing output, a wrong
@@ -38,6 +38,12 @@ Optional argument: `$ARGUMENTS`
 
 Dispatch on the first word:
 
+- `cleanup [days]` — run `reinstall-brain cleanup --json` in the owning repo, adding `--days N` if supplied.
+  Show a short list of linked plans, last activity, open tasks and holds. Age alone never decides the outcome.
+  Check recent work, linked goals and any tasks in other brains before suggesting finish, drop or keep.
+  Preview each selected change with `reinstall-brain cleanup finish REF --json` or `cleanup drop REF --json`.
+  Resolve conflicting evidence first. Only apply the user's choices, adding `--yes --author "<agent> (for <owner>)"`.
+  Verify with `reinstall-brain meter --json` and `reinstall-brain context`. Goals and other brains need separate review.
 - `health` or `maintenance` — run `reinstall-brain health --json`. Group related findings by cause.
   Separate proven errors from candidates to inspect. Propose cleanup in small rounds and preserve
   intentional exceptions. Never change records or rankings from a diagnostic alone.

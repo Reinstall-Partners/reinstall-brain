@@ -517,8 +517,11 @@ nothing. What sessions are doing right now comes from claims and hooks, kept as 
   subagent with no stop after 12, count as gone.
 - **meter** shows a claimed item as `running · N agents · 1h20 in` beside its bar (or the last word given,
   when it is not running): N is the subagents running in the sessions that claim it. An open item that is
-  claimed counts as running; a claimed item with nothing inside it (no checklist, no units) is done by
-  the time since its claim over its hours, at most 95%. Done and total still come from the files; an item
+  claimed counts as running; a claimed leaf estimates progress from elapsed time divided by
+  expected session time (agent hours divided by width, times overhead), capped at 95%.
+  Checklist ticks set a floor and elapsed time can credit at most 95% of the next item.
+  Size accepts positive agent durations such as `20m`, `30min` and `1.5h`.
+  A complete valid phase dependency graph sets the critical path, otherwise phases run in sequence. Done and total still come from the files; an item
   its file calls done shows no claim. With no ref on a terminal, `meter` is an arrow-key navigator over Machine > Hub > Brain > one epic or plan: hubs come
 from the hub registry (`reinstall-hub list`), brains that no hub lists from the dev folder (one level), the start
 level from the folder you run it in; a list row rolls its items up (bar and percent weighted by agent hours, agent

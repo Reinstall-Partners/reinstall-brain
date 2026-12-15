@@ -281,7 +281,7 @@ export function liveItems(log: string, now = Date.now()): LiveItem[] {
       x.agents += act.agents.get(c.session) ?? 0;
       x.agents_by_session[c.session] = act.agents.get(c.session) ?? 0;
     }
-    if (c.word && c.mark_at >= x._word_at) { x.word = c.word; x._word_at = c.mark_at; }
+    if (c.word && c.word_at === c.mark_at && c.mark_at >= x._word_at) { x.word = c.word; x._word_at = c.mark_at; }
   }
   return [...by.values()].map(({ _sessions, _word_at, ...x }) => ({ ...x, sessions: _sessions.size, minutes: Math.max(0, Math.floor((now - Date.parse(x.since)) / 60_000)) }));
 }

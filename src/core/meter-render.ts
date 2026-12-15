@@ -177,9 +177,11 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
   if (waitN) out.push(paint('33', `waiting on ${Object.entries(f.waiting_on).map(([w, n]) => `${w}: ${n}`).join(' · ')}`));
   const hp = r.hours_per_size;
   const sizes = `S ${hp.S}h · M ${hp.M}h · L ${hp.L}h per item, width ${hp.width}, session ×${hp.session_overhead}`;
+  const order = !plan ? '' : r.root.children.some(p => p.depends_text !== null)
+    ? '; phases follow dependencies' : '; phases run in order';
   const hoursLine = hp.from === 'settings'
-    ? `hours from settings (meter.*): ${sizes}${plan ? '; phases run in order' : ''}`
-    : `hours are provisional: measured on ${DEFAULT_HOURS_ITEMS} items; set meter.hours to override. ${sizes}${plan ? '; phases run in order' : ''}`;
+    ? `hours from settings (meter.*): ${sizes}${order}`
+    : `hours are provisional: measured on ${DEFAULT_HOURS_ITEMS} items; set meter.hours to override. ${sizes}${order}`;
   for (const l of wrap(hoursLine, width, 2)) out.push(paint('2', l));
   const live = r.live ?? [];
   if (live.length) {

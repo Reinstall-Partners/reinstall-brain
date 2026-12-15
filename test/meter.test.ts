@@ -677,3 +677,23 @@ describe('track plan context and member plans', () => {
     expect(r.root.children.map((t) => t.id)).toEqual(['A', 'G']);
   });
 });
+
+it('credits ticks under an open status and measures parallel phases by their critical path', () => {
+  const text = ['# Widgets', '## Phase 1 — First', '**Size:** 2h', '**Depends on:** None',
+    '**Status:** open', '- [x] One', '- [ ] Two', '## Phase 2 — Second', '**Size:** 90min',
+    '**Depends on:** None', '## Phase 3 — Last', '**Size:** S', '**Depends on:** 1, 2'].join('\n');
+  const r = meterFile('/plan.md', 'plan', { root: '/', text, hours: H });
+  expect(r.figures).toMatchObject({ agent_hours_left: 3.5, session_hours_left: 2.5, agent_hours_done: 1 });
+  expect(r.critical_path.map(p => p.id)).toEqual(['2','3']);
+  const legacy = meterFile('/plan.md', 'plan', { root: '/', text: text.replace('**Depends on:** None', ''), hours: H });
+  expect(legacy.figures.session_hours_left).toBe(3.5);
+});
+
+it('uses session time for live progress and respects an agent reporting a hold', () => {
+  const live = { file: '/plan.md', item: '1', since: '', minutes: 30, agents: 0, sessions: 1, agents_by_session: {}, word: 'running' };
+  const report = () => meterFile(live.file, 'plan', { root: '/', text: '## Phase 1 — Make\n**Size:** S\n- [ ] build',
+    hours: { ...H, session_overhead: 2 }, live: [live] });
+  expect(report().figures).toMatchObject({ agent_hours_left: 0.75, session_hours_left: 1.5 });
+  live.word = 'waiting:sam';
+  expect(report().figures).toMatchObject({ agent_hours_waiting: 1, waiting_on: { sam: 1 } });
+});

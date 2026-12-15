@@ -1,4 +1,7 @@
 // `reinstall-brain claim` and the live `meter` view: the two commands that read and write progress.jsonl.
+import readline from 'node:readline';
+import { keyAction } from '../core/meter-nav.js';
+import { Pager, paintScreen } from './pager.js';
 import { existsSync, mkdirSync, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -158,11 +161,14 @@ function linkedFiles(n: MeterNode, root: string, out: Set<string>): void {
  */
 export function meterLive(scope: Brain, ref: string | null, detail: boolean, opts: { tickMs?: number; debounceMs?: number } = {}): Promise<number> {
   const tty = !!process.stdout.isTTY;
+  const interactive = tty && process.stdin.isTTY;
+  const pager = new Pager();
   const target = ref ? resolveMeterRef(scope, ref) : null;
   // No ref: the overview of every open epic and plan; it watches each brain's progress log and the folders of the files it lists.
   const logs = (target ? [target.brain] : brainsFor(scope, null)).map((b) => progressLog(b.dir));
   for (const l of logs) mkdirSync(path.dirname(l), { recursive: true });
   let last = '';
+  let content = '';
   let watchers: FSWatcher[] = [];
   let watched = '';
   let timer: NodeJS.Timeout | null = null;
@@ -203,17 +209,22 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
         for (const r of o.rows) files.add(r.file);
         text = renderOverview(o, renderOptions(false));
       }
+      content = text;
     } catch (e) {
-      text = `${last || ''}\n\n(redraw failed: ${String((e as Error)?.message ?? e).split('\n')[0]})`;
+      text = `${content}\n\n(redraw failed: ${String((e as Error)?.message ?? e).split('\n')[0]})`;
     }
     rewatch(files);
-    const footer = subs.lines();
-    if (footer.length) text += '\n' + footer.join('\n');
-    if (text === last) return;
-    last = text;
+    const rows = process.stdout.rows || 30;
+    const footer = subs.lines().slice(0, Math.max(0, rows - 4));
+    const page = interactive ? pager.page(text.split('\n'), rows - footer.length - 1) : text.split('\n');
+    const hint = interactive ? 'q quit' + (ref ? ' · d detail' : '') + pager.hint : 'Ctrl-C to stop';
+    const key = [...page, ...footer, hint].join('\n');
+    if (key === last) return;
+    last = key;
     const stamp = new Date().toLocaleTimeString([], { hour12: false });
-    const foot = `live · ${stamp} · Ctrl-C to stop`;
-    if (tty) process.stdout.write(`\x1b[H\x1b[2J${text}\n\n${foot}\n`);
+    const foot = `live · ${stamp} · ${hint}`;
+    if (interactive) paintScreen([...page, ...footer, foot]);
+    else if (tty) process.stdout.write('\x1b[H\x1b[2J' + [...page, ...footer, foot].join('\n'));
     else process.stdout.write(`${text}\n${foot}\n\n`);
   };
 
@@ -244,7 +255,20 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
   return new Promise((resolve, reject) => {
     let tick: NodeJS.Timeout | null = null;
     const resize = () => { last = ''; draw(); };
+    const onKey = (str: string, k: { name?: string; ctrl?: boolean }) => {
+      const action = keyAction(str, k);
+      if (!action) return;
+      if (action === 'quit' || action === 'back') return end();
+      if (action === 'detail' && ref) { detail = !detail; pager.offset = 0; }
+      else pager.move(action);
+      draw();
+    };
     const stop = () => {
+      if (interactive) {
+        process.stdin.off('keypress', onKey);
+        process.stdin.setRawMode(false);
+        process.stdin.pause();
+      }
       subs.stop();
       if (tick) clearInterval(tick);
       if (timer) clearTimeout(timer);
@@ -256,6 +280,12 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
       leave();
     };
     const end = () => { stop(); resolve(0); };
+    if (interactive) {
+      readline.emitKeypressEvents(process.stdin);
+      process.stdin.setRawMode(true);
+      process.stdin.resume();
+      process.stdin.on('keypress', onKey);
+    }
     process.on('SIGINT', end);
     process.on('SIGTERM', end);
     try {

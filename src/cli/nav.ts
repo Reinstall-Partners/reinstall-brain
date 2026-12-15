@@ -1,4 +1,5 @@
-import {dashboard,showDashboard} from '../core/overview.js';
+import { Pager, paintScreen } from './pager.js';
+import { dashboard, showDashboard } from '../core/overview.js';
 // Bare `meter` on a terminal: the arrow-key navigator (machine > hub > brain > one epic or plan's live meter).
 // The model, keys and frame are in core/meter-nav.ts; this file owns the terminal (alternate screen, raw
 // mode, restored on every exit) and the live redraws, in the manner of live.ts.
@@ -39,8 +40,24 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
   let lastFrame = '';
   let tick: NodeJS.Timeout | null = null;
   let alt = false;
-  let summary:string[]|null=null;
-  let scroll=0;
+  const itemPage = new Pager();
+  const overviewPage = new Pager();
+  let overview: { brain: ReturnType<typeof openBrain>; lines: string[]; loading: boolean; since?: string } | null = null;
+  async function refreshOverview() {
+    const view = overview;
+    if (!view || view.loading) return;
+    view.loading = true;
+    try {
+      const data = await dashboard(view.brain, view.since === undefined, view.since);
+      view.since = data.since;
+      view.lines = showDashboard(data).split('\n');
+    } catch (error) {
+      view.lines = ['Overview unavailable: ' + String(error).split('\n')[0]];
+    } finally {
+      view.loading = false;
+      if (overview === view) draw(true);
+    }
+  }
   let rawOn = false;
 
   const rewatch = (files: Set<string>) => {
@@ -98,27 +115,37 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
   const draw = (force = false) => {
     const files = filesOf();
     const { at, valid } = resolve(tree, state.path);
-    if (valid.length !== state.path.length) state = { ...state, path: valid };
+    if (valid.length !== state.path.length) {
+      state = { ...state, path: valid };
+      itemPage.offset = 0;
+    }
     const body = at.level === 'item' ? itemBody(files) : null;
-    const frame = frameFor(tree, state, body);
     const stamp = new Date().toLocaleTimeString([], { hour12: false });
-    const footer = subs.lines();
-    const height = (process.stdout.rows || 30) - footer.length - 1;
-    const lines = renderFrame(frame, { width: Math.min(120, Math.max(80, process.stdout.columns || 100)), height, color: !process.env.NO_COLOR }, stamp);
-    if(summary) lines.splice(0,lines.length,'Overview · ↑↓ scroll · o/Esc back · q quit',...summary.slice(scroll,scroll+Math.max(1,height-1)));
-    else if(lines.length) lines[lines.length-1]=(lines.at(-1)??'')+'  o overview';
+    const rows = process.stdout.rows || 30;
+    const footer = subs.lines().slice(0, Math.max(0, rows - 6));
+    const height = rows - footer.length;
+    const frame = frameFor(tree, state, body && itemPage.page(body, height - 3));
+    frame.hint += (body ? itemPage.hint : ' · PgUp/PgDn') + ' · o overview';
+    let lines: string[];
+    if (overview) {
+      const page = overviewPage.page(overview.lines, height - 1);
+      lines = ['Overview · o/Esc back · q quit' + overviewPage.hint, ...page];
+    } else {
+      lines = renderFrame(frame, { width: Math.min(120, process.stdout.columns || 100), height, color: !process.env.NO_COLOR }, stamp);
+    }
     lines.push(...footer);
     rewatch(files);
     const text = lines.join('\n');
     if (!force && text === lastFrame) return;
     lastFrame = text;
-    process.stdout.write(`\x1b[H${lines.map((l) => `${l}\x1b[K`).join('\n')}\n\x1b[J`);
+    paintScreen(lines);
   };
 
   /** Re-read the files, then draw. */
   const reload = () => {
     try {
       tree = buildMachine(hubRoots, others);
+      void refreshOverview();
     } catch {
       /* keep the last tree; the next tick tries again */
     }
@@ -149,6 +176,7 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
     const finish = (code: number, err?: unknown) => {
       if (finished) return;
       finished = true;
+      overview = null;
       if (tick) clearInterval(tick);
       if (debounce) clearTimeout(debounce);
       for (const w of watchers) w.close();
@@ -163,20 +191,30 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
     const onSignal = () => finish(0);
     const onKey = (str: string | undefined, k: { name?: string; ctrl?: boolean } = {}) => {
       try {
-        if(summary&&!k.ctrl&&k.name!=='q'){
-          if(k.name==='escape'||k.name==='o'||k.name==='left') summary=null;
-          else scroll=Math.max(0,Math.min(summary.length-1,scroll+(k.name==='up'?-1:k.name==='down'?1:0)));
-          draw(true);return;
-        }
-        if(k.name==='o'){
-          const {at}=resolve(tree,state.path);
-          const root=at.item?.brain.root??at.brain?.root??at.hub?.root??locateBrain(cwd);
-          if(root) void dashboard(openBrain(root),true).then(d=>{if(!finished){summary=showDashboard(d).split('\n');scroll=0;draw(true)}}).catch(err=>finish(1,err));
+        const action = keyAction(str, k);
+        if (action === 'quit') return finish(0);
+        const { at } = resolve(tree, state.path);
+        if (overview) {
+          if (k.name === 'o' || action === 'back' || action === 'detail') overview = null;
+          else if (action === 'refresh') return reload();
+          else if (action) overviewPage.move(action);
+          draw(true);
           return;
         }
-        const action = keyAction(str, k);
+        if (k.name === 'o') {
+          const root = at.brain?.root ?? at.hub?.root ?? here;
+          if (root) {
+            overviewPage.offset = 0;
+            overview = { brain: openBrain(root), lines: ['Loading…'], loading: false };
+            draw(true);
+            void refreshOverview();
+          }
+          return;
+        }
         if (!action) return;
-        const res = step(tree, state, action, Math.max(1, (process.stdout.rows || 30) - subs.lines().length - 6));
+        if (at.item && itemPage.move(action)) return draw();
+        if (action === 'detail' || action === 'open' || action === 'back') itemPage.offset = 0;
+        const res = step(tree, state, action, Math.max(1, (process.stdout.rows || 30) - subs.lines().length - 4));
         if (res.quit) return finish(0);
         state = res.state;
         if (action === 'refresh') return reload();

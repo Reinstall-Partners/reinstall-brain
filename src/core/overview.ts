@@ -129,9 +129,9 @@ async function reviews(b: Brain) {
   }
 }
 
-export async function dashboard(scope: Brain, visit = false) {
+export async function dashboard(scope: Brain, visit = false, baseline?: string) {
   const stamp = path.join(scope.dir, '.local', 'last-overview');
-  const since = existsSync(stamp) ? readFileSync(stamp, 'utf8') : '';
+  const since = baseline ?? (existsSync(stamp) ? readFileSync(stamp, 'utf8') : '');
   const now = new Date().toISOString();
   const w = working(scope),
     overview = meterOverview(scope);

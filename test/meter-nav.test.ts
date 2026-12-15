@@ -182,3 +182,21 @@ describe('the frame', () => {
     expect(none).toMatch(/no hubs or brains found on this machine/);
   });
 });
+
+it('pages to the last full screen and clamps after resize or shrink', async () => {
+  const { Pager } = await import('../src/cli/pager.js');
+  const p = new Pager();
+  const lines = Array.from({ length: 12 }, (_, i) => String(i));
+  p.page(lines, 5);
+  p.move('pagedown');
+  expect(p.page(lines, 5)[0]).toBe('5');
+  p.move('bottom');
+  expect(p.page(lines, 5).at(-1)).toBe('11');
+  expect(p.hint).toContain('8–12/12');
+  expect(p.page(lines, 9)[0]).toBe('3');
+  p.move('pageup');
+  expect(p.offset).toBe(0);
+  p.move('bottom');
+  expect(p.page(['one'], 3)).toEqual(['one']);
+  expect(p.hint).toBe('');
+});

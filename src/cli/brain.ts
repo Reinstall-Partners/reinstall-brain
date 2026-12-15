@@ -10,6 +10,7 @@ import { draftFeedback, fileFeedback, privateHits, KINDS, type Kind } from '../c
 import { openDb } from '../core/sqlite.js';
 import { doctor } from '../core/doctor.js';
 import { dashboard, showDashboard, working, showWorking, health } from '../core/overview.js';
+import { cleanup } from './cleanup.js';
 import { planCommand, syncEpic, runCheck } from './workflow.js';
 import { VERSION } from '../core/version.js';
 import { readSettings, getSetting, LEGACY_SETTINGS } from '../core/settings.js';
@@ -59,7 +60,7 @@ Read
                                      stdout is not a terminal, with --json, or with --once. With no ref on a
                                      terminal it is an arrow-key navigator: every hub on this machine, its brains,
                                      their open epics and plans, then one item's live view (Enter/→ open, ←/Esc up,
-                                     q quit). Hours per size
+                                     d detail, o overview, PgUp/PgDn page, q quit). Hours per size
                                      (provisional, measured): settings meter.hours, meter.width, meter.session_overhead;
                                      meter.stop_ask: off turns off the Stop hook's state-word asks
 
@@ -90,6 +91,8 @@ Order (this brain's own: goals ranked and tasks pinned in brain/priorities.md, k
 a hub that connects this brain uses it for the goals the hub has not ranked)
 ${orderHelp(false)}
 Write
+  cleanup [drop|finish REF] [--days N] [--yes] [--author WHO] [--json]
+                                     preview stale or finished plans, apply one local change with --yes
   plan new TITLE --phase TITLE ... [--scope DIR] [--goal TEXT] [--measure TEXT] [--done-when TEXT] [--author WHO] [--agent NAME]
   plan resume REF                    read phase items, handoff, claims and task state
   plan tick REF PHASE ITEM           mark one checklist item (1-based)
@@ -417,6 +420,14 @@ async function main(argv: string[]): Promise<number> {
       case 'health': {
         const report=health(opened);
         out(report,()=>console.log(report.issues.map(i=>i.group+' · '+i.path+' · '+i.message).join('\n')||'No findings'));
+        return 0;
+      }
+      case 'cleanup': {
+        const rows = cleanup(opened, pos, a);
+        out(rows, () => console.log(rows.map(r => [
+          [r.applied ? 'applied' : 'preview', r.action, r.file, r.state, r.age + 'd', r.reason].filter(Boolean).join(' · '),
+          ...r.tasks.map(t => '  task  ' + t), ...r.goals.map(g => '  goal (review separately)  ' + g),
+        ].join('\n')).join('\n') || 'No cleanup candidates'));
         return 0;
       }
       case 'plan':

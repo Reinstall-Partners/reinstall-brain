@@ -4,7 +4,7 @@
 //
 // Two time figures: agent hours (all the work left, summed over agents) and estimated session hours (wall
 // clock: an item's agent hours over its parallel width, times the session overhead for the main session's own
-// time; a container's is its longest chain through Depends; a plan's phases run in order, so its is their sum).
+// time; a container's is its longest chain through Depends; phases without a complete dependency graph run in order).
 // Parked and waiting items count like open work (set aside or waiting on someone, not dropped: D9, D10), and
 // their shares of the hours left are said on their own. Both are listed; only dropped leaves the totals. Nothing is guessed: a State
 // cell the words below cannot read is `unread`, an item with no size is `unsized`, and both are listed.
@@ -104,7 +104,7 @@ export interface MeterNode {
   size_text: string | null;
   /** A leaf's agent hours when whole: from its size, or lent by the slice that links it. Null when unsized. */
   hours: number | null;
-  hours_from: 'size' | 'slice' | null;
+  hours_from: 'size' | 'estimate' | 'slice' | null;
   state: MeterState;
   /** Who a `waiting` item waits on. */
   waiting_on: string | null;
@@ -489,6 +489,13 @@ function sectionEnd(lines: string[], start: number, level: number, fenced = fenc
   return lines.length;
 }
 
+function explicitHours(text?: string | null) {
+  const match = /^(\d+(?:\.\d+)?)\s*(h|m|min)$/i.exec(text?.trim() ?? '');
+  if (!match) return null;
+  const value = Number(match[1]) / (match[2].toLowerCase() === 'h' ? 1 : 60);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
 /** Item rows from the tables in [from, to): one node each, with depends left as text for later. */
 function rowsToItems(lines: string[], from: number, to: number, file: string, kind: 'slice' | 'unit', keyPrefix: string, hours: MeterHours, fenced = fenceMask(lines)): { items: MeterNode[]; deps: Map<MeterNode, string> } {
   const items: MeterNode[] = [];
@@ -519,14 +526,15 @@ function rowsToItems(lines: string[], from: number, to: number, file: string, ki
       }
       if (r.cells.length > t.header.length) notes.push(`${r.cells.length - t.header.length} cell(s) past the header, kept as +1…`);
       const size = readSize(sizeText);
+      const estimate = explicitHours(sizeText);
       const st = readState(stateText, hours.owner);
       const n = node({
         key: `${keyPrefix}${id}`, id, kind, title: (get('covers') ?? id).trim(), file, line: r.line,
-        size, size_text: sizeText?.trim() || null, hours: size ? hours[size] : null, hours_from: size ? 'size' : null,
+        size, size_text: sizeText?.trim() || null, hours: size ? hours[size] : estimate, hours_from: size ? 'size' : estimate ? 'estimate' : null,
         state: st.state, waiting_on: st.who, state_text: stateText?.trim() ?? null, state_from: stateText ? 'cell' : 'none',
         depends_text: depText?.trim() || null, cells, notes,
       });
-      if (sizeText && !size && !/^[\s—–\-]*$/.test(sizeText)) n.notes.push(`size "${sizeText.trim()}" is not S, M or L`);
+      if (sizeText && !size && !estimate && !/^[\s—–\-]*$/.test(sizeText)) n.notes.push(`size "${sizeText.trim()}" is not S, M or L`);
       items.push(n);
       deps.set(n, depText ?? '');
     }
@@ -578,6 +586,7 @@ export function readPlanTree(text: string, file: string, hours: MeterHours, keyP
   const lines = text.split(/\r?\n/);
   const fenced = fenceMask(lines);
   const root = node({ key: `${keyPrefix}plan`, id: planHandle(file, null), kind: 'plan', title: doc.title || path.basename(file, '.md'), file, line: 1 });
+  const explicit = doc.phases.every(p => p.dependsOn && !p.dependencyError && !p.warning?.startsWith('duplicate'));
   doc.phases.forEach((ph, i) => {
     const start = ph.line - 1;
     const level = headingLevel(lines[start]);
@@ -585,6 +594,10 @@ export function readPlanTree(text: string, file: string, hours: MeterHours, keyP
     const end = Math.min(sectionEnd(lines, start, level, fenced), nextPhase);
     const key = `${keyPrefix}phase:${ph.num}`;
     const n = node({ key, id: ph.num, kind: 'phase', title: ph.title, file, line: ph.line });
+    if (explicit) {
+      n.depends = ph.dependsOn!;
+      n.depends_text = n.depends.join(', ') || 'None';
+    }
     const status = ph.status;
     if (ph.warning) n.notes.push(ph.warning);
     let sizeText: string | null = null;
@@ -606,11 +619,12 @@ export function readPlanTree(text: string, file: string, hours: MeterHours, keyP
       if (sizeText) n.notes.push(`its **Size:** line is not used: the units are sized`);
     } else {
       n.size = readSize(sizeText);
-      n.hours = n.size ? hours[n.size] : null;
-      n.hours_from = n.size ? 'size' : null;
+      n.hours = n.size ? hours[n.size] : explicitHours(sizeText);
+      n.hours_from = n.size ? 'size' : n.hours ? 'estimate' : null;
       const st = status !== null ? readState(status, hours.owner) : { state: 'unread' as MeterState, who: null };
       if (status !== null && st.state !== 'unread') {
-        n.state = st.state; n.waiting_on = st.who; n.state_from = 'status';
+        n.state = st.state === 'open' && ticked > 0 ? 'running' : st.state;
+        n.waiting_on = st.who; n.state_from = 'status';
       } else if (ph.items.length) {
         n.state = ticked === ph.items.length ? 'done' : ticked > 0 ? 'running' : 'open';
         n.state_from = 'items';
@@ -699,11 +713,11 @@ export function readEpicTree(text: string, file: string, hours: MeterHours): { r
 /** States in the figures. Parked and waiting are work set aside or waiting on someone, not dropped (D9, D10): they count, and are told apart in agent_hours_parked and agent_hours_waiting. */
 const COUNTED: MeterState[] = ['done', 'running', 'open', 'blocked', 'parked', 'waiting'];
 
-/** A claimed leaf with nothing inside it (no checklist, no units): time since its claim over its hours, at most 95% (D7). */
+/** Time alone can credit at most 95% of a claimed leaf. */
 export const LIVE_CAP = 0.95;
-function liveFraction(n: MeterNode): number | null {
+function liveFraction(n: MeterNode, hours: MeterHours): number | null {
   if (!n.live || n.hours === null || n.hours <= 0) return null;
-  return Math.min(LIVE_CAP, n.live.minutes / 60 / n.hours);
+  return Math.min(LIVE_CAP, n.live.minutes / 60 / ((n.hours / hours.width) * hours.session_overhead));
 }
 const round = (x: number) => Math.round(x * 100) / 100;
 
@@ -713,8 +727,11 @@ function leafFigures(n: MeterNode, hours: MeterHours): void {
   f.counts[n.state] += 1;
   if (n.state === 'waiting') f.waiting_on[n.waiting_on ?? 'someone'] = 1;
   const ticked = n.checklist && n.checklist.total ? n.checklist.done / n.checklist.total : null;
-  // A parked or waiting item is measured like open work, its ticked items credited.
-  n.fraction_done = n.state === 'done' ? 1 : n.state === 'running' ? (ticked ?? liveFraction(n) ?? 0.5) : n.state === 'parked' || n.state === 'waiting' ? (ticked ?? 0) : 0;
+  // A checklist bounds the estimate to the current unfinished item. Time alone never finishes it.
+  const elapsed = liveFraction(n, hours);
+  const progress = ticked === null ? elapsed ?? 0.5 :
+    Math.max(ticked, Math.min(elapsed ?? 0, ticked + LIVE_CAP / n.checklist!.total));
+  n.fraction_done = n.state === 'done' ? 1 : n.state === 'running' ? progress : n.state === 'dropped' ? 0 : (ticked ?? 0);
   if (COUNTED.includes(n.state)) {
     if (n.hours === null) f.counts.unsized = 1;
     else {
@@ -810,10 +827,16 @@ function measurePhase(ph: MeterNode, hours: MeterHours, cycles: string[][]): voi
   ph.critical_path = ch.path.map((x) => x.key);
 }
 
-/** Figures for a plan tree: units chain inside their phase through their Depends; the phases run in order (the build order), so the plan's session hours are the open phases' summed. */
+/** Use the explicit phase graph when complete. Otherwise retain serial build order. */
 export function measurePlan(root: MeterNode, hours: MeterHours, cycles: string[][]): void {
   for (const ph of root.children) measurePhase(ph, hours, cycles);
   sumFigures(root);
+  if (root.children.every(ph => ph.depends_text !== null)) {
+    const chain = longestChain(root.children, cycles);
+    root.figures.session_hours_left = chain.hours;
+    root.critical_path = chain.path.map(ph => ph.key);
+    return;
+  }
   const open = root.children.filter((ph) => ph.figures.session_hours_left > 0);
   root.figures.session_hours_left = open.reduce((a, ph) => a + ph.figures.session_hours_left, 0);
   root.critical_path = open.map((ph) => ph.key);
@@ -920,12 +943,12 @@ function linkSlices(slices: MeterNode[], ctx: Ctx, cycles: string[][], unlinked:
 /** A linked slice's figures: its phases measured, an unsized leaf phase lent the slice's own hours. */
 function measureLinked(s: MeterNode, hours: MeterHours, cycles: string[][], differs: MeterItemRef[]): void {
   const unsized = s.children.filter((ph) => !ph.children.length && ph.hours === null);
-  const ownHours = s.size ? hours[s.size] : null;
+  const ownHours = s.hours;
   for (const ph of unsized) {
     if (ownHours === null) continue;
     ph.hours = ownHours / unsized.length;
     ph.hours_from = 'slice';
-    ph.notes.push(`unsized in its plan: takes ${s.id}'s size (${s.size}${unsized.length > 1 ? `, split over ${unsized.length} phases` : ''})`);
+    ph.notes.push(`unsized in its plan: takes ${s.id}'s size (${s.size_text}${unsized.length > 1 ? `, split over ${unsized.length} phases` : ''})`);
   }
   for (const ph of s.children) measurePhase(ph, hours, cycles);
   const own = { state: s.state, text: s.state_text, waiting_on: s.waiting_on };
@@ -1326,7 +1349,10 @@ function applyLive(root: MeterNode, kind: 'epic' | 'plan', fileAbs: string, live
     // The file says it is finished: an open claim on it is left over, not work in flight.
     if (n.state === 'done' || n.state === 'dropped') continue;
     n.live = { ...(l.threads ? { threads: l.threads } : {}), since: l.since, minutes: l.minutes, agents: l.agents, sessions: l.sessions, agents_by_session: { ...l.agents_by_session }, word: l.word };
-    if (n.state === 'open' && l.word === 'running') {
+    if (l.word === 'blocked' || l.word === 'parked' || l.word.startsWith('waiting')) {
+      n.state = l.word === 'blocked' || l.word === 'parked' ? l.word : 'waiting';
+      n.waiting_on = l.word.split(':')[1] ?? null;
+    } else if (n.state === 'open' && l.word === 'running') {
       n.state = 'running';
       n.notes.push(`claimed ${l.minutes} min ago: read as running`);
     }

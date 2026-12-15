@@ -380,6 +380,25 @@ current default account. In T3, the host determines which provider instances are
 profile and last-seen email, the machine default, the ladder and folder pins. No credentials. The folders
 on disk are the accounts; one the file doesn't list yet is picked up when found.
 
+## Cleaning up plans
+
+Run `rb cleanup` or ask for `/brain cleanup` in the repo that owns the plans. The preview includes
+plans idle for 30 days, finished plans without a closing header and closed plans with open tasks.
+Use `--days 14` for a shorter window. Age uses local modification times for the plan and linked records
+and the latest progress event for the file. A fresh checkout can make old files look recent.
+
+```
+rb cleanup drop widgets-012            preview retiring abandoned work
+rb cleanup finish widgets-013          preview closing verified work
+rb cleanup drop widgets-012 --yes      apply only that choice
+```
+
+Use a full repo-relative plan path for ambiguous numbers. Applying a choice updates the plan header
+and its open local tasks linked by exact plan path together. It keeps the files, history and links.
+A live claim or job blocks cleanup. Finishing requires completed phases and resolved reviews.
+Review goals and tasks owned by other brains separately.
+
+
 ## Progress: meter
 
 `reinstall-brain meter` (short name `rb`, see below) answers "how far along is this, and how long is left?" for a
@@ -389,12 +408,15 @@ It never edits anything. The precise rules are in [the brain format](docs/brain-
 ### What it shows
 
 - **Percent done**, weighted by size: an item's size (`S`, `M`, `L`) stands for agent hours, so one done `L` moves
-  the bar further than one done `S`. A running item counts as half, or by its ticked checklist.
+  the bar further than one done `S`. Use an explicit size like `15m` or `1.5h` when you know the effort.
+  Ticks count even under an open status. A live claim estimates progress within the next unchecked item.
+  Running items without ticks or a claim fall back to half when there is no checklist.
 - **Agent hours left**, the work summed over every agent, and **estimated session hours left**, the wall clock.
   They differ when work runs side by side: two tracks of 2 agent hours each, run in parallel, are
   `4 agent h left` but about `2 session h left` (times a small overhead for the main session's own time).
 - **The critical path** (marked `◆`): the longest chain of slices or phases through their `Depends`, the one that
-  decides when it is all done.
+  decides when it is all done. Plans with valid `**Depends on:**` lines on every phase use that graph.
+  Other plans keep their sequential build order.
 - **Waiting and parked work.** Work waiting on someone (`waiting on sam`) or parked is still work left, so it
   counts, and its share is said apart: `44.2 agent h left (incl. 12.6 h parked, 3.1 h waiting)`. A footer line
   lists who each waiting item waits on. Only dropped items leave the totals; items with no size or a State that
@@ -420,6 +442,10 @@ On a terminal `meter <ref>` is live: it redraws when the plan, the epic or the p
 over machine, hub, brain, then one epic or plan (up and down move, Enter or right opens, left or Esc goes back,
 `d` shows detail, `q` quits); piped, it prints the overview, one line per open epic and plan. In a hub the
 overview covers every project, in the owner's order.
+
+Press `o` for a live overview and `o` or Esc to return to your place. Use arrows to scroll,
+Page Up and Page Down to move a screen, and Home or End to jump. Direct live views also accept
+`d` to toggle detail. Use `r` to refresh.
 
 **Subs.** Each text view shows the percentage used for each connected Claude, Codex or Antigravity/Gemini
 subscription. The label includes the provider's plan and your sub-switcher label or named profile. Live

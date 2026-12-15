@@ -279,6 +279,16 @@ function prepareUpdate(opened: Opened, ref: string, changes: Fields, before: Rec
   return { file, fields, body };
 }
 
+/** Called under the owning brain lock. Publish the plan and its tasks as one recoverable edit. */
+export function retirePlan(o: Opened, file: string, text: string, tasks: RecordRow[], status: 'done' | 'dropped', author: string) {
+  const edits = tasks.map(t => {
+    const edit = prepareUpdate(o, t.id, { status }, t, author + ': plan cleanup, ' + status);
+    return { file: edit.file, text: formatRecord(edit.fields, edit.body) };
+  });
+  publishRecords(o.brain.dir, [...edits, { file, text }]);
+  refresh(o.brain, o.db);
+}
+
 /** Record that `newRef` replaces `oldRef`: set both sides of the link and retire the old record. */
 export function supersede(opened: Opened, oldRef: string, newRef: string): { old: RecordRow; replacement: RecordRow } {
   const { brain, db } = opened;
