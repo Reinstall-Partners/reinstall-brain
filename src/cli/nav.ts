@@ -41,6 +41,8 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
   let tick: NodeJS.Timeout | null = null;
   let alt = false;
   const itemPage = new Pager();
+  const usagePage = new Pager();
+  let showUsage = false;
   const overviewPage = new Pager();
   let overview: { brain: ReturnType<typeof openBrain>; lines: string[]; loading: boolean; since?: string } | null = null;
   async function refreshOverview() {
@@ -122,16 +124,22 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
     const body = at.level === 'item' ? itemBody(files) : null;
     const stamp = new Date().toLocaleTimeString([], { hour12: false });
     const rows = process.stdout.rows || 30;
+    if (showUsage) {
+      const usage = usagePage.page(subs.details(at.item?.ref, at.item?.brain.name), rows - 1);
+      paintScreen(['Subs · s/Esc back · q quit' + usagePage.hint, ...usage]);
+      lastFrame = '';
+      return;
+    }
     const footer = subs.lines().slice(0, Math.max(0, rows - 6));
     const height = rows - footer.length;
     const frame = frameFor(tree, state, body && itemPage.page(body, height - 3));
-    frame.hint += (body ? itemPage.hint : ' · PgUp/PgDn') + ' · o dashboard';
+    frame.hint = 's subs · ' + frame.hint + (body ? itemPage.hint : ' · PgUp/PgDn') + ' · o dashboard';
     let lines: string[];
     if (overview) {
       const page = overviewPage.page(overview.lines, height - 2);
       const bar = !process.env.NO_COLOR
-        ? `\x1b[1mDashboard\x1b[0m  \x1b[2mo/Esc back · q quit${overviewPage.hint}\x1b[0m`
-        : 'Dashboard  o/Esc back · q quit' + overviewPage.hint;
+        ? `\x1b[1mDashboard\x1b[0m  \x1b[2mo/Esc back · s subs · q quit${overviewPage.hint}\x1b[0m`
+        : 'Dashboard  o/Esc back · s subs · q quit' + overviewPage.hint;
       lines = [bar, '', ...page];
     } else {
       lines = renderFrame(frame, { width: Math.min(120, process.stdout.columns || 100), height, color: !process.env.NO_COLOR }, stamp);
@@ -196,6 +204,15 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
       try {
         const action = keyAction(str, k);
         if (action === 'quit') return finish(0);
+        if (str === 's' || (showUsage && action === 'back')) {
+          showUsage = !showUsage;
+          usagePage.offset = 0;
+          return draw(true);
+        }
+        if (showUsage) {
+          if (action) usagePage.move(action);
+          return draw(true);
+        }
         const { at } = resolve(tree, state.path);
         if (overview) {
           if (k.name === 'o' || action === 'back' || action === 'detail') overview = null;

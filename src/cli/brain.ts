@@ -108,6 +108,7 @@ Write
   supersede <old-id> <new-id>        the new record replaces the old one
 
 Accounts (several Claude and ChatGPT subscriptions on one machine)
+  workers [status|preferences|explain|reserve|start|renew|finish|resume]   local capacity and routing
   subs                               the same as sub-switcher, shorter
   sub-switcher                       an arrow-key menu: add accounts, sign in through each one's browser profile,
                                      make VS Code profiles and map them to accounts, switch the terminal, pin folders,
@@ -190,6 +191,11 @@ function subSwitcher(argv: string[]): number {
 }
 
 async function main(argv: string[]): Promise<number> {
+  if (argv[0] === 'workers') {
+    const workers = await import(pathToFileURL(path.join(packageRoot(), 'tools', 'workers.mjs')).href);
+    await workers.workersCommand(argv.slice(1));
+    return 0;
+  }
   if (argv[0] === 'sub' || argv[0] === 'sub-switcher' || argv[0] === 'subs') return subSwitcher(argv);
   const a = parseArgs(argv);
   const [cmd, ...pos] = a.positional;
@@ -363,7 +369,7 @@ async function main(argv: string[]): Promise<number> {
         if (!pos[0] && process.stdin.isTTY && !a.flag('watch')) return meterNavigate(process.cwd());
         return meterLive(requireBrain(), pos[0] ?? null, a.flag('detail'));
       }
-      const suffix = await subsSuffix(json);
+      const suffix = await subsSuffix(json, a.flag('detail'), pos[0], requireBrain().config.name);
       if (!pos[0]) {
         // No ref: every open epic and plan (a hub: its own brain and every spoke).
         const o = meterOverview(requireBrain());

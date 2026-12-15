@@ -163,6 +163,8 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
   const tty = !!process.stdout.isTTY;
   const interactive = tty && process.stdin.isTTY;
   const pager = new Pager();
+  const usagePage = new Pager();
+  let showUsage = false;
   const target = ref ? resolveMeterRef(scope, ref) : null;
   // No ref: the overview of every open epic and plan; it watches each brain's progress log and the folders of the files it lists.
   const logs = (target ? [target.brain] : brainsFor(scope, null)).map((b) => progressLog(b.dir));
@@ -215,9 +217,15 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
     }
     rewatch(files);
     const rows = process.stdout.rows || 30;
+    if (showUsage) {
+      const usage = usagePage.page(subs.details(ref ?? undefined, target?.brain.config.name), rows - 1);
+      paintScreen(['Subs · s/Esc back · q quit' + usagePage.hint, ...usage]);
+      last = '';
+      return;
+    }
     const footer = subs.lines().slice(0, Math.max(0, rows - 4));
     const page = interactive ? pager.page(text.split('\n'), rows - footer.length - 1) : text.split('\n');
-    const hint = interactive ? 'q quit' + (ref ? (detail ? ' · d summary' : ' · d detail') : '') + pager.hint : 'Ctrl-C to stop';
+    const hint = interactive ? 'q quit · s subs' + (ref ? (detail ? ' · d summary' : ' · d detail') : '') + pager.hint : 'Ctrl-C to stop';
     const key = [...page, ...footer, hint].join('\n');
     if (key === last) return;
     last = key;
@@ -257,8 +265,14 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
     const resize = () => { last = ''; draw(); };
     const onKey = (str: string, k: { name?: string; ctrl?: boolean }) => {
       const action = keyAction(str, k);
+      if (str === 's' || (showUsage && action === 'back')) {
+        showUsage = !showUsage;
+        usagePage.offset = 0;
+        return draw();
+      }
       if (!action) return;
       if (action === 'quit' || action === 'back') return end();
+      if (showUsage) { usagePage.move(action); return draw(); }
       if (action === 'detail' && ref) { detail = !detail; pager.offset = 0; }
       else pager.move(action);
       draw();

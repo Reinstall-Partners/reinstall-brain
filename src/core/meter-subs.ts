@@ -3,52 +3,184 @@ import path from 'node:path';
 import { packageRoot } from './wire.js';
 import { bar } from './meter-render.js';
 
-type Sub = { provider: string; nickname: string; plan: string; five: number | null; week: number | null };
+type Sub = {
+  provider: string; nickname: string; plan: string; five: number | null; week: number | null;
+  pool?: string; group?: string; fiveReset?: string; weekReset?: string;
+  observedAt?: string; stale?: boolean; source?: string; threshold?: number; availability?: string;
+};
+type Worker = {
+  id?: string; pool?: string; provider: string; role?: string; state: string; reserved?: number;
+  brain?: string; ref?: string; model?: string; effort?: string; reason?: string;
+  served?: { provider?: string; model?: string; effort?: string }; alternatives?: { provider?: string; reason?: string }[];
+};
+type Workers = { active: Worker[]; recent: Worker[]; suspended?: string[] };
+const empty: Workers = { active: [], recent: [] };
+const load = (file: string) => import(pathToFileURL(path.join(packageRoot(), file)).href);
 
 export async function readSubs(): Promise<Sub[]> {
   try {
-    const usage = await import(pathToFileURL(path.join(packageRoot(), 'hooks/usage.mjs')).href);
-    return await usage.meterSubscriptions();
+    const usage = await load('hooks/usage.mjs');
+    const { threshold } = usage.settings();
+    const rows: Sub[] = await usage.workerSubscriptions();
+    return rows.map(r => ({ threshold, ...r }));
   } catch {
     return [];
   }
 }
 
-export function renderSubs(rows: Sub[], width = process.stdout.columns || 100): string[] {
-  if (!rows.length) return [];
-  const clean = (s: string) => String(s).replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
-  const names = rows.map(r => {
-    const plan = clean(r.plan).replace(/^prolite$/i, 'Pro Lite').replace(/^./, c => c.toUpperCase());
-    return [r.provider, plan || 'tier unknown', clean(r.nickname)].filter(Boolean).join(' ');
-  });
-  const label = Math.min(Math.max(...names.map(n => n.length)), Math.max(12, width - 44));
-  const size = Math.max(3, Math.min(14, Math.floor((width - label - 24) / 2)));
-  const window = (key: string, used: number | null) => used === null ? '' :
-    key + ' ' + bar(used / 100, 0, size, (_, s) => s) + ' ' + String(used).padStart(3) + '%';
-  return ['', 'Subs · used', ...rows.map((r, i) => {
-    const name = names[i].length > label ? names[i].slice(0, label - 1) + '…' : names[i];
-    const bars = [window('5h', r.five), window('week', r.week)].filter(Boolean);
-    return name.padEnd(label) + '  ' + (bars.join('  ') || 'usage unavailable');
-  })];
+async function registry(): Promise<() => Workers> {
+  try {
+    const { workerState } = await load('tools/workers.mjs');
+    return () => {
+      try { return workerState(); } catch { return empty; }
+    };
+  } catch { return () => empty; }
 }
 
-export async function subsSuffix(json: boolean) {
-  return json ? '' : renderSubs(await readSubs()).join('\n').replace(/^\n/, '\n\n');
+const clean = (s?: string) => String(s ?? '').replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
+const clip = (s: string, width: number) => s.length <= width ? s : s.slice(0, Math.max(0, width - 1)) + '…';
+const join = (parts: (string | undefined)[]) => parts.filter(Boolean).join(' · ');
+const percent = (n: number) => Math.round(n * 100) / 100 + '%';
+const local = new Intl.DateTimeFormat(undefined, {
+  month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+});
+const when = (iso?: string) => iso && Number.isFinite(Date.parse(iso)) ? local.format(Date.parse(iso)) : 'unknown';
+
+function name(r: Sub) {
+  const plan = clean(r.plan).replace(/^prolite$/i, 'Pro Lite').replace(/^./, c => c.toUpperCase());
+  const group = clean(r.group);
+  return [clean(r.provider), plan || 'tier unknown', clean(r.nickname),
+    ![plan, clean(r.provider)].some(n => n.toLowerCase() === group.toLowerCase()) ? group : ''].filter(Boolean).join(' ');
+}
+
+function health(r: Sub, workers: Workers) {
+  if (r.pool && workers.suspended?.includes(r.pool)) return 'routing suspended';
+  if (r.pool && workers.active.some(w => w.pool === r.pool && w.state === 'uncertain')) return 'worker uncertain';
+  if (r.availability && r.availability !== 'available') return clean(r.availability);
+  return r.stale ? 'stale' : '';
+}
+
+function loadText(active: Worker[]) {
+  const reserved = active.reduce((n, w) => n + (w.reserved ?? 0), 0);
+  return join([active.length ? active.length + ' active' : '', reserved ? '~' + percent(reserved) + ' reserved' : '']);
+}
+
+// The registry is the sole source for this count. Hook activity belongs to plan progress.
+export function renderSubs(rows: Sub[], width = process.stdout.columns || 100, workers = empty): string[] {
+  if (!rows.length && !workers.active.length) return [];
+  const out = ['', join(['Subs · used', workers.active.length ? workers.active.length + ' active' : ''])];
+  const label = Math.min(Math.max(...rows.map(name).map(n => n.length), 0), Math.max(10, width - 44));
+  for (const r of rows) {
+    const load = loadText(workers.active.filter(w => r.pool && w.pool === r.pool));
+    const status = join([health(r, workers), load]);
+    const room = width - label - (status ? status.length + 3 : 0);
+    const size = Math.min(14, Math.floor((room - 24) / 2));
+    const window = (key: string, used: number | null) => used == null ? '' :
+      key + ' ' + (size >= 3 ? bar(used / 100, 0, size, (_, s) => s) + ' ' : '') + percent(used);
+    const values = [window('5h', r.five), window('week', r.week)].filter(Boolean).join('  ') || 'usage unavailable';
+    const title = clip(name(r), Math.min(label, Math.max(8, width - values.length - 2)));
+    const line = title.padEnd(Math.min(label, Math.max(0, width - values.length - 2))) + '  ' + values;
+    if (status && line.length + status.length + 3 > width) out.push(line, '  ' + status);
+    else out.push(join([line, status]));
+  }
+  const unmapped = workers.active.filter(w => !w.pool || !rows.some(r => r.pool === w.pool));
+  if (unmapped.length) out.push('Unmapped quota · ' + unmapped.length + ' active');
+  return out.map(s => clip(s, width));
+}
+
+export function subscriptionDetails(rows: Sub[], workers: Workers, ref?: string, brain?: string, width = process.stdout.columns || 100) {
+  const out: string[] = [];
+  for (const r of rows) {
+    const assigned = workers.active.filter(w => r.pool && w.pool === r.pool);
+    out.push(join([name(r), loadText(assigned)]));
+    out.push('  ' + join([health(r, workers), clean(r.source), 'observed ' + when(r.observedAt)]));
+    const reserved = assigned.reduce((n, w) => n + (w.reserved ?? 0), 0);
+    for (const [key, used, reset] of [['5h', r.five, r.fiveReset], ['week', r.week, r.weekReset]] as const) {
+      const limited = !r.stale && used != null && used + reserved >= (r.threshold ?? 90);
+      out.push('  ' + join([key, used == null ? 'unknown' : percent(used) + ' used',
+        limited ? 'at routing limit' : '', 'resets ' + when(reset)]));
+    }
+    out.push('');
+  }
+  if (!rows.length) out.push('Usage unavailable', '');
+  // Unqualified plan numbers repeat across projects. Only show selection reasons for the named owner.
+  const target = ref?.includes('/') ? ref : brain && ref ? brain + '/' + ref : undefined;
+  const match = (w: Worker) => target && (!w.brain || w.brain === target.split('/')[0]) &&
+    (w.ref?.includes('/') ? w.ref : w.brain + '/' + w.ref) === target;
+  const mapped = (w: Worker) => w.pool && rows.some(r => r.pool === w.pool);
+  if (!target) {
+    out.push('Workers · all sessions');
+    const counts = new Map<string, number>();
+    for (const w of workers.active) {
+      const key = join([clean(w.provider), clean(w.role), mapped(w) ? '' : 'unmapped quota']);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    if (!counts.size) out.push('  No active workers');
+    for (const [key, n] of counts) out.push('  ' + key + ' × ' + n);
+  } else {
+    out.push('Workers · ' + clean(target));
+    const active = workers.active.filter(match);
+    const recent = workers.recent.filter(w => match(w) && !active.some(a => a.id && a.id === w.id)).slice(0, 3);
+    if (!active.length) out.push('  No active workers');
+    for (const w of [...active, ...recent]) {
+      out.push(join([clean(w.state), clean(w.role), clean(w.provider), mapped(w) ? '' : 'unmapped quota']));
+      out.push('  Requested ' + join([clean(w.model), clean(w.effort)]));
+      out.push('  Observed ' + join([clean(w.served?.provider), clean(w.served?.model) || 'unknown', clean(w.served?.effort) || 'unknown']));
+      if (w.reason) out.push('  ' + clean(w.reason));
+      for (const alt of w.alternatives ?? []) {
+        if (alt.reason) out.push('  ' + join([clean(alt.provider), clean(alt.reason)]));
+      }
+    }
+  }
+  // Keep full reasons available through paging on narrow screens.
+  return out.flatMap(line => {
+    const parts = [];
+    while (line.length > width && width > 4) {
+      const cut = line.lastIndexOf(' ', width);
+      const n = cut > 3 ? cut : width;
+      parts.push(line.slice(0, n));
+      line = '  ' + line.slice(n).trimStart();
+    }
+    return [...parts, clip(line, width)];
+  });
+}
+
+export async function subsSuffix(json: boolean, detail = false, ref?: string, brain?: string) {
+  if (json) return '';
+  const [rows, read] = await Promise.all([readSubs(), registry()]);
+  const workers = read();
+  if (detail) return '\n\n' + subscriptionDetails(rows, workers, ref, brain).join('\n');
+  return renderSubs(rows, undefined, workers).join('\n').replace(/^\n/, '\n\n');
 }
 
 export function watchSubs(redraw: () => void) {
   let rows: Sub[] = [];
+  let workers = empty;
   let stopped = false;
+  let timer: NodeJS.Timeout | undefined;
+  let poll: NodeJS.Timeout | undefined;
   const refresh = async () => {
     const next = await readSubs();
     if (stopped) return;
     rows = next;
+    timer = setTimeout(refresh, 60_000);
     redraw();
   };
   void refresh();
-  const timer = setInterval(refresh, 60_000);
+  void registry().then(read => {
+    if (stopped) return;
+    const update = () => {
+      const next = read();
+      if (JSON.stringify(next) === JSON.stringify(workers)) return;
+      workers = next;
+      redraw();
+    };
+    poll = setInterval(update, 2000);
+    update();
+  });
   return {
-    lines: () => renderSubs(rows),
-    stop() { stopped = true; clearInterval(timer); },
+    lines: () => renderSubs(rows, undefined, workers),
+    details: (ref?: string, brain?: string) => subscriptionDetails(rows, workers, ref, brain),
+    stop() { stopped = true; clearTimeout(timer); clearInterval(poll); },
   };
 }
