@@ -38,6 +38,7 @@ const BOOLEAN = new Set([
   'once',
   'clear',
   'watch',
+  'owner-confirmed',
 ]);
 
 export function parseArgs(argv: string[]): Args {
@@ -63,7 +64,7 @@ export function parseArgs(argv: string[]): Args {
       }
       if (BOOLEAN.has(key) && !['true', 'false'].includes(val)) errors.push('expected boolean for --' + key);
       if (!BOOLEAN.has(key) && !val) errors.push('empty --' + key);
-      if (opts.has(key) && !['tag', 'set', 'phase'].includes(key)) errors.push('duplicate --' + key);
+      if (opts.has(key) && !['tag', 'set', 'phase', 'select'].includes(key)) errors.push('duplicate --' + key);
       opts.set(key, [...(opts.get(key) ?? []), val]);
     } else positional.push(t);
   }

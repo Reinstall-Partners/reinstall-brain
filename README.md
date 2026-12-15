@@ -256,7 +256,7 @@ Antigravity/Gemini (`~/.gemini/config/hooks.json`) when installed.
 | | Claude Code | Codex | Antigravity / Gemini | Cursor, Copilot and others |
 |---|---|---|---|---|
 | Reads the guide block | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
-| `/brain`, `/ci`, `/next`, `/epic`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$ci`, `$next`, `$plan`…) | `.agents/skills/` | `.agents/skills/` |
+| `/brain`, `/ci`, `/next`, `/epic`, `/refresh`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$ci`, `$next`, `$plan`…) | `.agents/skills/` | `.agents/skills/` |
 | Brain loaded at session start | hook in `.claude/settings.json` | hook in `~/.codex/hooks.json`, added by `setup.mjs` (trust it once: `/hooks`) | hook in `~/.gemini/config/hooks.json`, added by `setup.mjs` (also loads Antigravity plan usage) | `reinstall-brain context`, which the guide block tells the agent to run |
 
 Claude Code, Codex and Antigravity have been tested. Other agents can use the plain Markdown
@@ -420,6 +420,33 @@ Run `rb workers` to see each weight and its source. Use `rb workers explain -` w
 [JSON routing request](docs/delegation.md) on standard input to preview a choice without
 reserving a worker. See [policy settings and plan weights](docs/delegation.md#set-your-model-policy)
 for details.
+
+## Refreshing work before the next batch
+
+Run `rb refresh` in a project to see what needs attention. Ask an agent for `/refresh` to
+review the evidence and update the plan and epic files. For example, after a batch lands,
+a plan may still list the work as pending while the meter shows a worker on the old assignment.
+
+The [refresh skill](skills/refresh/SKILL.md) compares the handoff with tasks, commits and
+run evidence. It keeps unfinished checks visible and preserves the owner's order. It also
+reviews claims, jobs and old worktrees. A quiet worker may still be running. Verify who owns
+the work before clearing an assignment, and select worktrees explicitly before removal.
+
+```sh
+rb refresh epic:001 --json
+rb refresh plan:012
+rb refresh plan:012 --select task:abcd:close        # preview one finding from the report
+rb refresh plan:012 --select task:abcd:close --yes  # recheck and apply
+```
+
+Repeat `--select` for multiple findings. Confirm an age-only claim with its owner before
+adding `--owner-confirmed`. Worktrees are inventoried across the repository even when reviewing
+one plan. Removal keeps the branch and skips trees with ignored files, unresolved claims and unknown
+process activity. Add full-path globs to the `refresh.hostManaged` settings array to protect
+additional host checkouts. Put project instructions for the skill in `rules.refresh`.
+
+Use `rb meter` to see the resulting progress. Use `rb cleanup` below when the decision is
+whether to retire an entire plan.
 
 ## Cleaning up plans
 

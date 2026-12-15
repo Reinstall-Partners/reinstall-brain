@@ -63,6 +63,9 @@ export interface ProgressEvent {
   moved?: boolean;
   state?: string;
   minutes?: number;
+  /** A `clear` written by another session (`refresh --select`): who wrote it, and the evidence it gave. */
+  by?: string;
+  reason?: string;
 }
 
 export const STATE_WORDS = ['done', 'running', 'blocked', 'waiting', 'parked'] as const;
@@ -191,12 +194,15 @@ export function activity(events: ProgressEvent[], now = Date.now()): SessionActi
   for (const e of events) {
     // A job's monitor writes for hours on its session's behalf: that is not the session at work.
     if (e.ev.startsWith('job_')) continue;
+    // A clear another session wrote on this one's behalf (`refresh`) is not this session at work: it must
+    // not refresh the session's lease, or its other claims would read live again.
+    const foreign = !!e.by && e.by !== e.session;
     // Once a lease expires, unrelated activity must not revive it after another session takes over.
     const previous = last.get(e.session);
-    if (previous && Date.parse(e.t) - Date.parse(previous) >= CLAIM_STALE_MS) {
+    if (!foreign && previous && Date.parse(e.t) - Date.parse(previous) >= CLAIM_STALE_MS) {
       for (const [key, c] of claims) if (c.session === e.session) claims.delete(key);
     }
-    last.set(e.session, e.t);
+    if (!foreign) last.set(e.session, e.t);
     if (e.ev === 'claim' && e.file && e.item) {
       const k = claimKey(e.session, e.file, e.item);
       if (claims.has(k)) continue;
