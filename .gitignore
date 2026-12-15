@@ -5,3 +5,6 @@ bin/
 .DS_Store
 src/core/templates.gen.ts
 shim/
+
+# Python helpers used by installed skills
+__pycache__/

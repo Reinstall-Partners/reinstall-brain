@@ -33,6 +33,16 @@ Claude models are given as aliases, which Claude Code resolves to the latest pub
 Image generation has no model flag: an OpenAI participant asked for an image (`$imagegen` in its
 prompt) uses the plan's image model (gpt-image-2 in late 2026). Claude has no image model.
 
+## Headless leads
+
+A lead needs permission to read the installed skill and run the local peer launcher.
+Project skill links may resolve outside the workspace. For Antigravity, add the resolved
+skill directory and Brain docs with session-only `--add-dir` flags when needed. Grant only
+the commands required for the brief through session settings. A denied action can leave
+an empty response even when the stream reports SUCCESS. Check the worker receipt,
+exit status and actual output before reporting success. Keep these permissions local to
+the test. Do not relax global settings or disable approval checks.
+
 ## Probe
 
 In T3 inspect the host catalog. Never launch a CLI probe there. Standalone, list Gemini options with `agy models`. The peer uses the [headless stream protocol](https://antigravity.google/docs/cli/headless/) and checks the terminal result. Probe the selected effort when needed, using a fresh scratch directory per attempt:

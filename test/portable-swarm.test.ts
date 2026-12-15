@@ -39,7 +39,23 @@ it.skipIf(!havePython || process.platform === 'win32')('resumes a parallel pair 
     const c = reserve('C');
     db("UPDATE swarm_runs SET status='aborted'");
     expect(() => attempt('checkpoint',c,'late')).toThrow();
+    expect(attempt('inspect','1').some(u => u.ready)).toBe(false);
+    expect(() => reserve('D')).toThrow();
   } finally {
     rmSync(cwd, {recursive:true, force:true});
   }
 }, 30000);
+
+it.skipIf(!havePython || process.platform === 'win32')('recovers a killed lead without abandoning a live worker or replaying a commit', () => {
+  const home = mkdtempSync(path.join(tmpdir(), 'rb-crash-'));
+  try {
+    const exe = path.join(home, 'reinstall-brain');
+    writeFileSync(exe, '#!/bin/sh\nexec "' + process.execPath + '" "' + path.resolve(__dirname, '../dist/cli/brain.js') + '" "$@"\n', {mode: 0o755});
+    execFileSync('python3', [path.resolve(__dirname, 'swarm-interruption.py')], {
+      cwd: home, timeout: 45000, env: {...process.env, HOME: home, REINSTALL_BRAIN_CONFIG_DIR: home,
+        PATH: home + path.delimiter + process.env.PATH, PYTHONDONTWRITEBYTECODE: '1'},
+    });
+  } finally {
+    rmSync(home, {recursive: true, force: true});
+  }
+}, 50000);

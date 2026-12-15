@@ -12,8 +12,9 @@ def keys(value):
 
 
 def inspect(run_id, stacked=False):
-    units = kitdb(f"""SELECT u.*, coalesce(r.revision,0) AS revision, a.token, a.host, a.owner, a.base, a.worker, a.checkout,
+    units = kitdb(f"""SELECT u.*, run.status AS run_status, coalesce(r.revision,0) AS revision, a.token, a.host, a.owner, a.base, a.worker, a.checkout,
         a.checkpoint, a.evidence, a.at FROM swarm_units u
+        JOIN swarm_runs run ON run.id=u.run_id
         LEFT JOIN swarm_revisions r ON r.run_id=u.run_id
         LEFT JOIN swarm_attempts a ON a.unit_id=u.id AND a.closed_at IS NULL
         WHERE u.run_id={run_id} ORDER BY u.id""", True)
@@ -28,7 +29,10 @@ def inspect(run_id, stacked=False):
     for u in units:
         u["waiting_on"] = sorted(k for k in keys(u["depends_on"]) if states.get(k) not in accepted)
         u["busy"] = sorted(keys(u["resources"]) & occupied)
-        u["ready"] = u["status"] == "pending" and not u["token"] and not u["waiting_on"] and not u["busy"]
+        u["ready"] = (
+            u["run_status"] == "running" and u["status"] == "pending"
+            and not u["token"] and not u["waiting_on"] and not u["busy"]
+        )
     return units
 
 

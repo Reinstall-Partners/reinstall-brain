@@ -250,14 +250,15 @@ async function main() {
     });
   }
 
-  if (/token_expired|401 Unauthorized|Not logged in|Please run .*login/i.test(fs.readFileSync(path.join(a.out, 'log.txt'), 'utf8'))) {
-    const who = acct.account || 'default';
-    run.auth = a.provider === 'antigravity' ? 'agy login' : `sign in again (a person, in a terminal): reinstall-brain sub login ${who} --brand ${brandOf(a.provider)}`;
-  }
   const output = path.join(a.out, a.schema ? 'output.json' : 'output.md');
   if (!run.exit && (!fs.existsSync(output) || !fs.readFileSync(output, 'utf8').trim())) {
     run.exit = 1;
     failure = 'missing or empty output';
+  }
+  // Auxiliary integrations can log auth warnings even when the worker succeeds.
+  if (run.exit && /token_expired|401 Unauthorized|Not logged in|Please run .*login/i.test(fs.readFileSync(path.join(a.out, 'log.txt'), 'utf8'))) {
+    const who = acct.account || 'default';
+    run.auth = a.provider === 'antigravity' ? 'agy login' : `sign in again (a person, in a terminal): reinstall-brain sub login ${who} --brand ${brandOf(a.provider)}`;
   }
   run.receipt = receipt({host:'standalone', adapter:'cli', provider:providerName(a.provider),
     model:a.model, effort:a.effort, account:a.account ?? null}, {

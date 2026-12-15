@@ -135,6 +135,7 @@ test('standalone peer reports timeout, missing binary and structured success wit
   try {
     const bin = path.join(root,'fake-worker');
     fs.writeFileSync(bin, '#!/usr/bin/env node\n' +
+      'console.error("not logged in"); if(process.env.AUTH_FAIL)process.exit(1);' +
       'if(process.env.SLOW) setTimeout(()=>{},30000); else process.stdin.on("data", data=>{' +
       'const user=JSON.parse(data);console.log(JSON.stringify({event:"result",result:{status:"SUCCESS",response:user.message.content}}))});',
       {mode:0o700});
@@ -149,7 +150,11 @@ test('standalone peer reports timeout, missing binary and structured success wit
     };
     assert.equal(run('slow',{SLOW:'1'}).receipt.failure,'timeout');
     assert.match(run('absent',{AGY_BIN:path.join(root,'missing')}).receipt.failure,/missing/);
-    assert.equal(run('success').exit,0);
+    const success = run('success');
+    assert.equal(success.exit,0);
+    assert.equal(success.auth,undefined);
+    assert.equal(success.receipt.failure,null);
+    assert.equal(run('denied',{AUTH_FAIL:'1'}).receipt.failure,'sign-in required');
     assert.equal(fs.readFileSync(path.join(root,'success','output.md'),'utf8'),'hello');
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
 });
