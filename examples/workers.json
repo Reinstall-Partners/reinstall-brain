@@ -1,0 +1,42 @@
+{
+  "description": "Model policy for rb workers. Models are tried best tier first; ties go to the one listed first. Copy to ~/.config/reinstall-brain/workers.json (rb workers config init).",
+  "latest": true,
+  "efforts": {
+    "default": ["medium", "low"],
+    "mechanical": ["low"],
+    "tiny": ["low"]
+  },
+  "providers": {
+    "antigravity": { "onlyModelPrefixes": ["gemini"] }
+  },
+  "models": {
+    "fable": {
+      "description": "Deep strategy, research and analysis. Has its own weekly allowance, so keep a lower ceiling.",
+      "tier": "best", "work": ["strategy"], "efforts": ["low", "medium"], "ceiling": 60
+    },
+    "astra": {
+      "description": "Balanced. Frontend design, UI/UX, good at strategy, usage efficient.",
+      "tier": "best", "work": ["design", "strategy", "standard"]
+    },
+    "neon": {
+      "description": "Balanced all-rounder.",
+      "tier": "best", "work": ["standard", "design"]
+    },
+    "opus": {
+      "description": "Boring backend work; pairs with astra and neon when design is needed. Can go down rabbit holes.",
+      "tier": "better", "work": ["backend", "standard"]
+    },
+    "sonnet": {
+      "description": "Utilitarian workhorse for well-defined procedural work.",
+      "tier": "good", "work": ["mechanical"]
+    },
+    "hydrogen": {
+      "description": "Utilitarian workhorse for well-defined procedural work.",
+      "tier": "good", "work": ["mechanical"]
+    },
+    "haiku": {
+      "description": "Utility only.",
+      "tier": "utility", "work": ["tiny"]
+    }
+  }
+}

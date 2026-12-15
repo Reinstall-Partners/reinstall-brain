@@ -3,10 +3,12 @@ import { mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { randomUUID, createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { inspectAccounts, reconcile } from './t3-accounts.mjs';
 import { assignment, providerName } from './delegate.mjs';
 import { normalizePreferences, learnPreferences, undoPreferences, t3Catalog } from './preferences.mjs';
+import { loadPolicy, configPath, initPolicy, normalizePolicy } from './model-policy.mjs';
+import { fileURLToPath } from 'node:url';
 import { ladder, keyOf } from './sub-switcher/core.mjs';
 import * as usage from '../hooks/usage.mjs';
 
@@ -123,6 +125,7 @@ function enrich(input, rows, state, mappings) {
     const blocked = state.suspended.includes(pool) || active.some(a => a.state === 'uncertain');
     return {...c, provider, account, pool, mapping:mapped?.status, active:active.length, reserved,
       five:row?.five ?? null, week:row?.week ?? null, fiveReset:row?.fiveReset, weekReset:row?.weekReset,
+      fable:row?.fable ?? null, fableReset:row?.fableReset,
       stale:!row || row.stale, observedAt:row?.observedAt,
       authenticated:c.authenticated !== false && row?.availability !== 'unauthenticated',
       capacity:!blocked && c.capacity !== false && !['expired','blocked'].includes(row?.availability)};
@@ -137,8 +140,9 @@ export function choose(input, rows, reserve=false, mappings=[]) {
     const prefs = learnPreferences(state.preferences, state.recent.filter(r => r.served?.provider && r.served.model && r.served.effort && r.failure !== 'mismatch')
       .map(r => ({...r, ...r.served})));
     if (reserve) state.preferences = prefs;
-    const estimate = input.work === 'mechanical' ? 1 : input.work === 'design' ? 4 : 2;
-    const result = assignment({...input, catalog, threshold, estimate, preferences:{...prefs,ladder:order}});
+    const estimate = input.work === 'mechanical' ? 1 : ['design','strategy'].includes(input.work) ? 4 : 2;
+    const result = assignment({...input, catalog, threshold, estimate, preferences:{...prefs,ladder:order},
+      ...(input.policy === undefined && {policy:loadPolicy()})});
     if (input.host==='t3' && result.instanceId) {
       result.mapping = mappings.find(m=>m.instanceId===result.instanceId && m.provider===result.provider)?.status
         ?? (result.account ? 'provided' : 'unmapped');
@@ -216,13 +220,22 @@ export async function workersCommand(argv) {
     return print(preferences(p => ({...p,...(mode && {mode}),...(stacks && {stacks}),
       ...(learning !== undefined && {learning})})));
   }
+  if (cmd === 'config') {
+    const example = join(dirname(fileURLToPath(import.meta.url)),'..','examples','workers.json');
+    if (arg === 'init') return console.log('Wrote '+initPolicy(example));
+    if (arg === 'path') return console.log(configPath());
+    if (arg && arg !== 'show' && arg !== 'validate') throw Error('use config [show|validate|path|init]');
+    const policy = loadPolicy();
+    if (!policy) return console.log('No policy at '+configPath()+'. Routing uses the built-in defaults. Run rb workers config init to start from the example.');
+    return arg === 'validate' ? console.log('Valid · '+configPath()) : print({file:configPath(),...policy});
+  }
   if (cmd === 'resume' && arg) return print(ledger(s => s.suspended=s.suspended.filter(k=>k!==arg)));
   if (['start','renew','finish'].includes(cmd)) {
     const result = transition(arg,cmd,parse(extra));
     if (result.failure === 'quota') await usage.workerSubscriptions({fresh:true});
     return print(result);
   }
-  if (cmd && !['explain','reserve','status','sync'].includes(cmd)) throw Error('use workers [status|sync|preferences|explain|reserve|start|renew|finish|resume]');
+  if (cmd && !['explain','reserve','status','sync'].includes(cmd)) throw Error('use workers [status|sync|config|preferences|explain|reserve|start|renew|finish|resume]');
   if (cmd==='sync' && (!!arg !== !!extra)) throw Error('use workers sync [INSTANCE ACCOUNT]');
   const input = cmd==='reserve' || cmd==='explain' ? parse(arg) : null;
   const fresh = argv.includes('--fresh');

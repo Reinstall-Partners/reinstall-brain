@@ -108,7 +108,7 @@ Write
   supersede <old-id> <new-id>        the new record replaces the old one
 
 Accounts (several Claude and ChatGPT subscriptions on one machine)
-  workers [status|sync|preferences|explain|reserve|start|renew|finish|resume]   local capacity and routing
+  workers [status|sync|config|preferences|explain|reserve|start|renew|finish|resume]   local capacity and routing
   subs                               the same as sub-switcher, shorter
   sub-switcher                       an arrow-key menu: add accounts, sign in through each one's browser profile,
                                      make VS Code profiles and map them to accounts, switch the terminal, pin folders,

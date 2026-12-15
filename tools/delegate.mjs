@@ -3,6 +3,7 @@
 
 
 import { contextKey, efforts, normalizePreferences, providerName } from './preferences.mjs';
+import { applyPolicy, normalizePolicy, tierScore } from './model-policy.mjs';
 export { providerName };
 function canonical(name) {
   try { return providerName(name); } catch { return null; }
@@ -11,12 +12,12 @@ function canonical(name) {
 function policy(input) {
   const { work = 'standard', pin, previous, highReason, ownerEffort, risk, teamReview,
     requiredReview, shared, scopeMatches, proven, critical, failure } = input;
-  if (!['tiny', 'mechanical', 'standard', 'design'].includes(work)) throw Error('unknown work class');
+  if (!['tiny', 'mechanical', 'standard', 'backend', 'design', 'strategy'].includes(work)) throw Error('unknown work class');
   if (failure === 'infrastructure' && !previous) throw Error('provide previous pair to resume');
   const resume = failure === 'infrastructure';
   const mechanical = work === 'mechanical' || work === 'tiny';
   const model = pin?.model ?? (resume ? previous.model :
-    work === 'design' ? 'opus' : work === 'tiny' ? 'haiku' : 'sonnet');
+    ['design', 'strategy'].includes(work) ? 'opus' : work === 'tiny' ? 'haiku' : 'sonnet');
   const reason = highReason?.trim();
   const effort = pin?.effort ?? (resume ? previous.effort :
     ownerEffort ?? (reason ? 'high' : mechanical ? 'low' : 'medium'));
@@ -65,16 +66,19 @@ export function recommend(input, provider, effort, candidates) {
 }
 
 // Percentages describe independent windows, never add them together.
-function pressure(c, input) {
+function pressure(c, input, ceiling) {
   const now = input.now ?? Date.now();
   const threshold = input.threshold ?? 90;
   const pending = (c.reserved ?? 0) + (input.estimate ?? 0);
   const figures = [];
-  for (const [key, hours] of [['five',5],['week',168]]) {
+  // Fable has its own weekly allowance. The owner's policy may set a lower ceiling for it.
+  const windows = [['five',5],['week',168],...(c.family === 'fable' ? [['fable',168]] : [])];
+  for (const [key, hours] of windows) {
     const used = c[key], end = Date.parse(c[key+'Reset']);
     if (!Number.isFinite(used) || used < 0 || used > 100 || end <= now) continue;
     const projected = used + pending;
-    if (projected >= threshold) return {blocked:key + ' window at configured ceiling'};
+    if (projected >= (key === 'fable' && ceiling ? Math.min(ceiling,threshold) : threshold))
+      return {blocked:key + ' window at configured ceiling'};
     if (c.stale) continue;
     const left = Number.isFinite(end) ? Math.min(1,(end-now)/(hours*3600000)) : null;
     figures.push({key, used, pressure:projected / threshold,
@@ -115,6 +119,7 @@ export function route(input) {
     return base;
   }
   const prefs = normalizePreferences(input.preferences);
+  const rules = input.policy ? normalizePolicy(input.policy) : null;
   const work = input.work ?? 'standard';
   const key = contextKey(input);
   const stack = [key,input.role,work,'default'].filter(Boolean)
@@ -149,23 +154,34 @@ export function route(input) {
   })) return block('pin conflicts with previous assignment');
   const learned = prefs.learning && Object.hasOwn(prefs.learned,key) ? prefs.learned[key] : [];
   const allowedEfforts = [base.effort];
-  if (!resume && !pin?.effort && !input.ownerEffort && base.effort === 'medium' &&
+  const owned = rules && !resume && !pin?.effort && !input.ownerEffort && base.effort !== 'high';
+  if (owned) {
+    const list = rules.efforts[work] ?? (['tiny','mechanical'].includes(work) ? ['low'] :
+      rules.efforts.default ?? ['medium','low']);
+    allowedEfforts.splice(0,1,...list);
+  }
+  if (!rules && !resume && !pin?.effort && !input.ownerEffort && base.effort === 'medium' &&
       !input.risk && !input.critical && work === 'standard') {
     if (prefs.mode === 'conserve' || [...entries,...learned].some(e => e.effort === 'low'))
       allowedEfforts.push('low');
   }
   if (saved && !allowedEfforts.includes(saved.effort)) return block('pinned effort conflicts with work policy');
   const candidates = [];
+  const dropped = rules ? applyPolicy(rules, catalog.map(row => ({...row, provider:canonical(row.provider)}))) : null;
+  for (const {row,reason} of dropped?.dropped ?? []) alternatives.push({provider:row.provider,model:row.model,reason});
   const concise = c => ({provider:c.provider,model:c.model,effort:c.effort,
     account:c.account ?? null,instanceId:c.instanceId ?? null,pool:c.pool ?? null});
-  for (const row of catalog) {
+  for (const row of dropped ? dropped.rows : catalog) {
     const provider = canonical(row.provider);
     if (!provider || !row.model) continue;
     for (const effort of saved ? [saved.effort] : allowedEfforts) {
       const c = {...row,provider,effort};
       if (!matches(c,requested)) continue;
       const skip = reason => alternatives.push({...concise(c),reason});
-      if (/(^|-)fable(-|$)/i.test(c.model)) { skip('Fable workers disabled'); continue; }
+      const own = rules?.models[c.family];
+      if (/(^|-)fable(-|$)/i.test(c.model) && !own) { skip('Fable workers disabled'); continue; }
+      if (own && !own.work.includes(work)) { skip('model policy: not for ' + work + ' work'); continue; }
+      if (own?.efforts && !own.efforts.includes(effort)) { skip('model policy: effort not allowed'); continue; }
       if (c.allowed === false || input.allowedProviders && !input.allowedProviders.some(p => canonical(p) === provider))
         { skip('project restriction'); continue; }
       if (entries.some(e => e.disabled && matches(c,e))) { skip('disabled in preferences'); continue; }
@@ -176,7 +192,7 @@ export function route(input) {
         { skip('required tools or isolation unavailable'); continue; }
       const adapter = adapterFor(input,c,!!(pin || saved || resume || requested.instanceId));
       if (!adapter) { skip(host === 't3' ? 'T3 adapter, instance or effort option unavailable' : 'adapter unavailable'); continue; }
-      const capacity = pressure(c,input);
+      const capacity = pressure(c,input,own?.ceiling);
       if (capacity.blocked) { skip(capacity.blocked); continue; }
       candidates.push({c,adapter,capacity});
     }
@@ -202,7 +218,12 @@ export function route(input) {
     const preferred = work === 'design' || base.effort === 'high' ? ['opus','astra','neon'] :
       ['mechanical','tiny'].includes(work) || mode === 'conserve' ? ['haiku','sol','hydrogen'] :
       ['sonnet','astra','neon'];
-    const fit = preferred.some(name => family.includes(name)) ? 3 : 0;
+    const own = rules?.models[c.family];
+    // Listing order in the policy file breaks ties between models of the same tier.
+    const order = rules ? Object.keys(rules.models) : [];
+    const fit = own ? tierScore(own.tier, work) + 2*(allowedEfforts.length - allowedEfforts.indexOf(c.effort)) +
+      (order.length - order.indexOf(c.family))*2
+      : preferred.some(name => family.includes(name)) ? 3 : 0;
     candidate.score = preference + fit + proven*(mode === 'quality' ? 45 : 20)
       - capacity.cost*(mode === 'quality' ? 0.2 : 1) - Math.min(10,c.active ?? 0)
       + (mode === 'conserve' && c.effort === 'low' ? 35 : 0)

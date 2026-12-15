@@ -6,6 +6,26 @@ Orchestrate, swarm and cross-model share [one policy](../tools/delegate.mjs). Th
 
 Run `rb workers` to inspect connected subscriptions, or `rb workers --json` for the normalized inventory, active assignments and recent results. `--fresh` requests a new reading. A stale Codex session is a fallback when app-server is unavailable. Antigravity groups may have different limits. T3 identity and usage freshness are separate. A verified login can still have stale limits.
 
+## Set your model policy
+
+Routing can follow one JSON file you own: which model families may do which kind of work, at which efforts, and where a provider is restricted. Without the file, routing behaves as before.
+
+```sh
+rb workers config init      # copies examples/workers.json to ~/.config/reinstall-brain/workers.json
+rb workers config validate  # checks it and names the field that is wrong
+rb workers config           # shows what routing reads
+```
+
+The file lives at `$REINSTALL_BRAIN_CONFIG_DIR/workers.json` (default `~/.config/reinstall-brain/workers.json`); `REINSTALL_BRAIN_WORKERS_CONFIG` points at another path. It is read on every decision, so edits apply at once. Unknown keys are errors, so a typo cannot silently do nothing.
+
+- `models`: one entry per family word in the model id (`opus`, `astra`, `neon`). A model not listed is never used. Each entry has a `tier` (`best`, `better`, `good`, `utility`) and the `work` it may serve: `tiny`, `mechanical`, `standard`, `backend`, `design`, `strategy`. Optional `efforts` limits a model's efforts, and `ceiling` is the percentage of that model's own usage window at which it stops being offered (Fable's weekly allowance is read from its own window, not the account's).
+- Hard work prefers higher tiers; `mechanical` and `tiny` prefer plainer ones. Models of equal tier go in the order they are listed, so list your first choice first. Capacity still counts: a model near its limit gives way to the next.
+- `latest`: when true (the default), only the highest version of each family on each provider is offered (`gpt-6.3-astra` over `gpt-6.2-astra`). Set false to allow older versions.
+- `efforts`: the efforts tried per work class, first preferred. `default` covers any class not named. High effort still needs a named unresolved problem, and anything above it needs your direction, whatever the file says.
+- `providers`: `onlyModelPrefixes` restricts a provider to model ids with those prefixes. `{"antigravity":{"onlyModelPrefixes":["gemini"]}}` keeps Claude and GPT offered through Antigravity out of routing.
+
+A pinned model in `rb workers preferences` still wins over the file. Fable stays off unless the file lists it.
+
 ## Match T3 subscriptions
 
 Run `rb workers sync` to inspect local instances and confirm any ambiguous matching aliases. Press Enter to leave a choice unmapped. Scripts can use `rb workers sync --json` for a noninteractive check, then `rb workers sync INSTANCE ACCOUNT` with one of the offered aliases. An account with a different login cannot be confirmed.
@@ -41,7 +61,7 @@ rb workers renew ID
 rb workers finish ID '{"state":"completed","served":{"provider":"claude","model":"sonnet","effort":"medium"},"verified":true,"interventions":0,"rework":0}'
 ```
 
-Use the observed values only. Finish confirmed cancelled, failed or unstarted attempts with those states. A quota failure refreshes usage. Check host evidence for an uncertain worker before renewing or finishing it. A served mismatch suspends the affected pool. Correct the binding and use `rb workers resume POOL` only after confirming it. Missing or stale quota is penalized. A known ceiling blocks dispatch. The default estimates are one percentage point for mechanical work, four for design and two otherwise. An observed increase can reduce outstanding estimates once per pool. They are approximate when other sessions consume the same quota.
+Use the observed values only. Finish confirmed cancelled, failed or unstarted attempts with those states. A quota failure refreshes usage. Check host evidence for an uncertain worker before renewing or finishing it. A served mismatch suspends the affected pool. Correct the binding and use `rb workers resume POOL` only after confirming it. Missing or stale quota is penalized. A known ceiling blocks dispatch. The default estimates are one percentage point for mechanical work, four for design and strategy, and two otherwise. An observed increase can reduce outstanding estimates once per pool. They are approximate when other sessions consume the same quota.
 
 Press `s` in meter for live details, or use `rb meter plan:001 --once --detail`. Unscoped views aggregate workers. The registry retains the last 500 terminal receipts. Use `rb workers --json` to inspect failures and suspended pools.
 
