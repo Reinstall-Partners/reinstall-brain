@@ -323,16 +323,49 @@ export function codexFigures(account, opts = {}) {
     try {
       const o = JSON.parse(lines[i]);
       const rl = o.payload?.rate_limits || o.payload?.info?.rate_limits || o.rate_limits;
-      if (!rl) continue;
+      if (!rl || (rl.limit_id && rl.limit_id !== 'codex')) continue;
+      // Weekly-only plans put the week in primary. Older logs omit durations.
+      const windows = [rl.primary, rl.secondary];
+      const pick = (minutes, index) => codexWindow(windows.find(w => w?.window_minutes === minutes)
+        ?? (windows[index]?.window_minutes == null ? windows[index] : null), now);
       const at = Date.parse(o.timestamp) || fs.statSync(file).mtimeMs;
-      const f = { account: account.name, at, five_hour: codexWindow(rl.primary, now), weekly: codexWindow(rl.secondary, now), plan: rl.plan_type || '' };
-      if (!f.five_hour && !f.weekly) return null;
+      const f = { account: account.name, at, five_hour: pick(300, 0), weekly: pick(10080, 1), plan: rl.plan_type || '' };
+      if (!f.five_hour && !f.weekly) continue;
       const mins = Math.round((now - at) / 60000);
       f.age = mins < 60 ? `${mins} min ago` : mins < 48 * 60 ? `${Math.round(mins / 60)}h ago` : `${Math.round(mins / 1440)} days ago`;
       return f;
     } catch {}
   }
   return null;
+}
+
+// Only display fields cross into the meter. Never pass through identity or credentials.
+export async function meterSubscriptions(opts = {}) {
+  const env = opts.env || process.env;
+  const accounts = subs.accounts(env);
+  for (const a of [...(env.CLAUDE_CONFIG_DIR ? [currentAccount(env)] : []), ...otherAccounts(env)]) {
+    if (!accounts.some(b => b.brand === 'claude' && same(b.dir, a.dir))) accounts.push({ ...a, brand: 'claude' });
+  }
+  if (env.CODEX_HOME && !accounts.some(a => a.brand === 'chatgpt' && same(a.dir, env.CODEX_HOME))) {
+    accounts.push({ brand: 'chatgpt', name: 'default', dir: env.CODEX_HOME });
+  }
+  const rows = await Promise.allSettled(accounts.map(async a => {
+    const codex = a.brand === 'chatgpt';
+    const tokens = codex && readJson(path.join(a.dir, 'auth.json'))?.tokens;
+    const offline = env.REINSTALL_BRAIN_USAGE_OFFLINE === '1';
+    const status = offline || tokens ? null : await subs.signedIn(a, env, { timeoutMs: 2000, subscriptionOnly: true });
+    if (codex && !tokens && !status?.signedIn) return null;
+    const f = await accountFigures(a, { staleMs: 300000, budgetMs: 2000, ...opts });
+    if (!f && !status?.signedIn && !tokens) return null;
+    return {
+      provider: codex ? 'Codex' : 'Claude',
+      nickname: a.label || (a.name === 'default' ? '' : a.name),
+      plan: f?.plan || status?.plan || (tokens && subs.jwtIdentity(tokens.id_token).plan) || '',
+      five: f?.five_hour?.used ?? null,
+      week: f?.weekly?.used ?? null,
+    };
+  }));
+  return rows.flatMap(r => r.status === 'fulfilled' && r.value ? [r.value] : []);
 }
 
 /** Figures for a sub-switcher account of either brand ({ brand, name, dir }). */

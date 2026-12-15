@@ -10,6 +10,7 @@ import {
   type Measure, type StartOptions,
 } from '../core/jobs.js';
 import { meter, meterFile, resolveMeterRef, findItem, itemMark, type MeterNode } from '../core/meter.js';
+import { watchSubs } from '../core/meter-subs.js';
 import { renderMeter, renderOptions, renderOverview } from '../core/meter-render.js';
 import { meterOverview } from '../core/meter-hub.js';
 import { brainsFor } from '../core/meter.js';
@@ -204,6 +205,8 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
       text = `${last || ''}\n\n(redraw failed: ${String((e as Error)?.message ?? e).split('\n')[0]})`;
     }
     rewatch(files);
+    const footer = subs.lines();
+    if (footer.length) text += '\n' + footer.join('\n');
     if (text === last) return;
     last = text;
     const stamp = new Date().toLocaleTimeString([], { hour12: false });
@@ -212,6 +215,7 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
     else process.stdout.write(`${text}\n${foot}\n\n`);
   };
 
+  const subs = watchSubs(draw);
   const schedule = () => {
     if (timer) return;
     timer = setTimeout(() => { timer = null; draw(); }, opts.debounceMs ?? 150);
@@ -239,6 +243,7 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
     let tick: NodeJS.Timeout | null = null;
     const resize = () => { last = ''; draw(); };
     const stop = () => {
+      subs.stop();
       if (tick) clearInterval(tick);
       if (timer) clearTimeout(timer);
       for (const w of watchers) w.close();
