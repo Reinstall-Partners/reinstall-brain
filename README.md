@@ -2,6 +2,10 @@
 
 **Context and project management for agents: a brain in every repo, and a hub over all of them.**
 
+Claude Code, Codex and Antigravity/Gemini can each lead or join a session
+[in T3 Code or standalone](#t3-code-and-standalone-sessions). Use the same plans and
+handoffs across hosts. Use [`/ci`](#continuous-improvement) to improve how the work gets done.
+
 The goal of agentic work should be getting context management down to such an exact science that a
 human can simply prompt "next" and the agent knows what to work on.
 
@@ -105,7 +109,7 @@ for an overdue item shows once a day, so a second run leaves it out.)
 
 It needs Node 22.13 or newer and git. The install is the first two lines above, once per machine:
 `setup.mjs` builds the CLI, puts `reinstall-brain` and `reinstall-hub` on the PATH, and points
-`~/.reinstall-brain` at the clone. On startup, the Brain hook for Claude Code and Codex fetches
+`~/.reinstall-brain` at the clone. On startup, the Brain hook for Claude Code, Codex and Antigravity fetches
 `origin/main`, fast-forwards a clean local `main`, and rebuilds the CLI when its inputs change.
 It uses the local checkout if GitHub is unreachable and leaves local work in place. Set
 `REINSTALL_BRAIN_NO_AUTO_UPDATE=1` in the agent's environment to skip the automatic update.
@@ -146,6 +150,7 @@ Everything is a small markdown file with a few fields on top, in `brain/`, commi
 | **Plans** | A long piece of work as one markdown document cut into phases, with a task per phase. A human or an agent writes it, by hand or with a planning skill; the [few markers](docs/brain-spec.md#plans-and-phases) `/next` reads (phase headings, checkboxes, a done line) are all optional. `/next` reads the plan itself to find the phase and the item to resume at. |
 | **Tasks** | What is open: status, who owns it, what blocks it, when it is due, the goal it serves, where the last session left off. |
 | **Decisions** | What was decided and why. A changed decision is a new record that supersedes the old one, so the reasoning behind the work survives. |
+| **Continuous improvement** | One evolving record per opportunity in `brain/ci/`, with evidence, decisions and outcomes. |
 | **Questions, insights, notes, milestones** | What is still unknown, what was learned, what happened. |
 | **`priorities.md`** | The order: goals ranked, a few tasks pinned. One file, so no record ever carries a priority number. |
 | **Epics** | When work piles up across many plans, one file in `brain/epics/` orders it: tracks of slices that can run side by side, the owner's queue, what is parked. `/epic` writes it; its order goes into `priorities.md` as pins, and `/next` follows it (`next --within epic:001` keeps a loop to it). |
@@ -169,6 +174,31 @@ team's), each ranked its own way.
   it covers, so work in three repos shows as progress on one outcome.
 
 **[How a hub works →](docs/hub.md)** (what lives where, how the order is made, a worked example)
+
+## Continuous improvement
+
+Use [`/ci`](skills/ci/SKILL.md) to learn from recurring friction, corrections and successful shortcuts.
+
+- **Starting fresh?** Run `/ci` for up to three opportunities supported by the available evidence.
+- **In the middle of work?** Run `/ci` when a step feels wasteful. The agent saves your place,
+  examines the current process and returns to the task.
+- **Have a topic?** Try `/ci release checks` to investigate one process across past observations.
+
+Each repo, including a hub, keeps its own Markdown records in `brain/ci/`. Commit those files
+to share them. The local search index in `brain/.local/index.db` can be rebuilt from the files.
+A hub groups related findings from its own brain and connected spokes, keeps links to the
+sources and counts a repeated event ID once. Use `--local` to see just the current brain.
+
+```sh
+reinstall-brain ci list
+reinstall-brain ci search "release checks"
+reinstall-brain ci stats --local
+```
+
+An observation stays out of the task queue. Record the decision and reason as it moves from
+observing to proposed, accepted, implemented or dismissed. Create a linked task when you decide
+to do the work. Keep raw transcripts and secrets out of the record. See `reinstall-brain ci --help`
+for capture and status commands.
 
 ## Why it's built this way
 
@@ -207,8 +237,8 @@ It doesn't replace a team's issue tracker; plenty of teams use both.
 | `brain/` | the records, the guide (`brain/README.md`), record templates | yes |
 | `CLAUDE.md`, `AGENTS.md` | a short block between `reinstall-brain` markers pointing the agent at `brain/README.md` | yes |
 | `.claude/settings.json` | a session-start hook that loads the brain's goals, open tasks, questions and decisions, with one line of plan usage; and a hook on subagent spawns that reminds the agent when that usage is near the limit ([Plan usage](docs/brain-spec.md#plan-usage)); the live-progress hooks (subagents, Stop, SessionEnd: [Live progress](docs/brain-spec.md#live-progress)). Each runs only when its script is there, so a teammate without the tool gets silence | yes |
-| `.claude/skills/` and `.agents/skills/`: `brain`, `next`, `epic`, `plan`, `orchestrate`, `swarm` (and `hub` in a hub) | links to the skills in the clone, for Claude Code and for every agent that reads the open `.agents/skills` folder | no: git-ignored (managed block in `.gitignore`) |
-| `.claude/agents/swarm-agent.md` | a link to the agent type `/swarm` dispatches (a copy on Windows) | no: git-ignored (same block) |
+| `.claude/skills/` and `.agents/skills/`: `brain`, `ci`, `next`, `epic`, `plan`, `orchestrate`, `swarm`, `cross-model`, `sub-switcher` (and `hub` in a hub) | links to the skills in the clone, for Claude Code and for every agent that reads the open `.agents/skills` folder | no: git-ignored (managed block in `.gitignore`) |
+| `.claude/agents/swarm-agent.md` | a link to the Claude Code agent type `/swarm` can dispatch (a copy on Windows) | no: git-ignored (same block) |
 | in a hub only: `brain/HUB.md`, `brain/priorities.md` | the hub's agent guide, and the owner's goal ranking | yes |
 | `brain/priorities.md` in a repo, once something is ranked there | that repo's own goal ranking and pins | yes |
 
@@ -226,20 +256,44 @@ Antigravity/Gemini (`~/.gemini/config/hooks.json`) when installed.
 | | Claude Code | Codex | Antigravity / Gemini | Cursor, Copilot and others |
 |---|---|---|---|---|
 | Reads the guide block | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
-| `/brain`, `/next`, `/epic`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$next`, `$plan`…; `/orchestrate` and `/swarm` use a sequential fallback without native dispatch) | `.agents/skills/` | `.agents/skills/` |
+| `/brain`, `/ci`, `/next`, `/epic`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$ci`, `$next`, `$plan`…) | `.agents/skills/` | `.agents/skills/` |
 | Brain loaded at session start | hook in `.claude/settings.json` | hook in `~/.codex/hooks.json`, added by `setup.mjs` (trust it once: `/hooks`) | hook in `~/.gemini/config/hooks.json`, added by `setup.mjs` (also loads Antigravity plan usage) | `reinstall-brain context`, which the guide block tells the agent to run |
 
-Codex and Antigravity are tested; the others read the same files by their docs. Whatever the agent, the brain is plain
-files and `brain/README.md` says how to work it by hand. Two agents from different vendors can work the
-same repo and read each other's records.
+Claude Code, Codex and Antigravity have been tested. Other agents can use the plain Markdown
+files and follow `brain/README.md` to read and update records by hand.
+
+### T3 Code and standalone sessions
+
+Use the [same installation](#set-it-up) for both. Open your repo or hub in T3 Code or start
+your preferred agent in that folder. If the session hook hasn't loaded the brain, run
+`reinstall-brain context`. Brain detects the host separately from the agent and reports
+unknown model or tool details when the session doesn't expose them.
+
+- **In T3 Code**, the lead uses native workers or T3 delegation according to the host's rules.
+  T3 manages isolated worker checkouts. Adding an external folder to a T3 project leaves hub
+  membership and priorities unchanged. Agents can record a potential button or workflow in
+  `/ci` without creating it.
+- **Standalone**, the lead uses native workers or an authenticated local CLI (`claude`, `codex`
+  or `agy`). For cross-provider work, sign in to the requested worker's CLI and allow the lead
+  to read the skill and run its launcher. See [headless permissions](skills/cross-model/models.md#headless-leads).
+
+All nine lead and worker combinations among Claude Code, Codex and Antigravity/Gemini have
+been exercised in each environment. Available models, effort levels and permissions depend on
+the current session. A named participant who is unavailable is reported to the lead.
 
 ## Delegation and review
 
-Use [`/orchestrate`](skills/orchestrate/SKILL.md) to lead a session and delegate independent
-work when the handoff saves time. Use [`/swarm`](skills/swarm/SKILL.md) to run one registered
-plan in parallel. Claude Code (`.claude/skills`) and Codex (`.agents/skills`) follow the same
-rules. A host without native delegation works sequentially. If a required independent reviewer
-is unavailable, the affected work waits.
+| What you want to do | Skill |
+|---|---|
+| Break work into phases with dependencies, ownership and acceptance checks | [`/plan`](skills/plan/SKILL.md) |
+| Steer a session while the lead delegates independent work and verifies results | [`/orchestrate`](skills/orchestrate/SKILL.md) |
+| Run a prepared plan unattended, parallelizing ready work and saving checkpoints | [`/swarm`](skills/swarm/SKILL.md) |
+| Send a task to another provider, assign complementary roles or compare independent answers blind | [`/cross-model`](skills/cross-model/SKILL.md) |
+
+During ordinary work, an agent can delegate when permitted and when the time saved justifies
+the handoff. Quick tasks stay inline. If a required reviewer is unavailable, the affected work
+waits. The [shared routing policy](docs/delegation.md) can use verified outcomes from comparable
+work to inform model selection. Sparse evidence leaves defaults in place. Explicit choices win.
 
 **How much effort?** Keep tiny edits in the current session. For a handoff, give the worker
 a specific scope, the files it owns and the checks that will show the work is complete.
@@ -318,11 +372,9 @@ A VS Code profile's own account stands in its terminal unless a pin says otherwi
 
 **Usage, and agents on other accounts.** `reinstall-brain sub usage` shows each account's 5-hour and weekly
 use: Claude's from Anthropic's usage endpoint, ChatGPT's from Codex's own session logs (as fresh as that
-account's last run). The Agent tool always runs on the session's own account, so `/orchestrate` and `/swarm`
-reach other accounts through headless workers (`claude -p`, `codex exec`, run by `/cross-model`'s
-`peer.mjs --account <name>|auto`). They do that in two cases: the session's account passes the usage
-threshold, and they take the highest account on the ladder with room; or you name an account or a brand
-for a piece of work. A worker on a ChatGPT account takes the matching rung of a GPT model ladder.
+account's last run). In standalone sessions, `/orchestrate` and `/swarm` can reach another
+Claude or ChatGPT account through `peer.mjs --account <name>|auto`. Antigravity uses its
+current default account. In T3, the host determines which provider instances are available.
 
 **What it keeps.** `~/.config/reinstall-brain/subs.json`: each account's label, browser profile, VS Code
 profile and last-seen email, the machine default, the ladder and folder pins. No credentials. The folders
@@ -457,6 +509,17 @@ rb claim plan:012 1 --state done
 `plan finish` updates the plan and its linked phase task. The last command ends the live
 claim. Commit the plan and records to share them through Git. Live claims stay on the machine.
 
+### Switching hosts and recovering a swarm
+
+A committed handoff travels with the repo. T3 thread references and worker handles stay local.
+When available, `/next` can point back to the originating T3 thread. Without it, resume from the
+plan, task and Git history. Check the ready phases against current claims before dispatching.
+
+After an interruption, run `/swarm status` and match the recorded workers and checkouts to
+live processes and commits. Preserve live work, verify any commit already integrated and
+resume only unfinished units whose dependencies are satisfied. See the
+[swarm recovery procedure](skills/swarm/portable.md).
+
 ### Concurrent sessions
 
 The CLI rejects another session's claim on the same item, including a whole phase when
@@ -562,12 +625,13 @@ refreshes the index from the files first, so hand edits are always picked up.
 
 - [How a hub works](docs/hub.md): hub and spoke, what lives where, how the order is made, the demo.
 - [The brain format](docs/brain-spec.md): records, fields, types, plans, the order, the hub, extending a brain.
+- [The `/ci` skill](skills/ci/SKILL.md) for continuous improvement in a repo or across a hub.
 - [The `/next` skill](skills/next/SKILL.md): exactly what the agent says and does, and the loop.
 - [The `/epic` skill](skills/epic/SKILL.md): one order across many plans, and how `/next` follows it.
 - [The `/plan` skill](skills/plan/SKILL.md): write a plan, resume it, hand it off, or run it as a team's pull-request slices.
-- [The `/orchestrate` skill](skills/orchestrate/SKILL.md) and [the `/swarm` skill](skills/swarm/SKILL.md): [delegation, effort and review](#delegation-and-review) in Claude Code and Codex.
+- [The `/orchestrate` skill](skills/orchestrate/SKILL.md) and [the `/swarm` skill](skills/swarm/SKILL.md): [delegation, effort and review](#delegation-and-review) in T3 Code and standalone sessions.
 - [The `/sub-switcher` skill](skills/sub-switcher/SKILL.md): what an agent does with several subscriptions (above: [how sub-switcher works](#several-subscriptions-on-one-machine-sub-switcher)).
-- [The `/cross-model` skill](skills/cross-model/SKILL.md): Claude and OpenAI models on one job, as a team, in a blind competition, or one job sent to the other model; on any of the machine's accounts.
+- [The `/cross-model` skill](skills/cross-model/SKILL.md): Claude, Codex and Antigravity/Gemini in send, team and compete modes.
 - [Where each idea is explained](docs/MAP.md): for contributors keeping the docs in step.
 
 ## Maintainer
