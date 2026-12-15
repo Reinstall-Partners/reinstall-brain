@@ -4,7 +4,15 @@ Orchestrate, swarm and cross-model share [one policy](../tools/delegate.mjs). Th
 
 ## Choose a route
 
-Run `rb workers` to inspect connected subscriptions, or `rb workers --json` for the normalized inventory, active assignments and recent results. `--fresh` requests a new reading. A stale Codex session is a fallback when app-server is unavailable. Antigravity groups may have different limits. Only bind a T3 instance to a local alias after confirming the actual account. The lead's login alone proves no such binding.
+Run `rb workers` to inspect connected subscriptions, or `rb workers --json` for the normalized inventory, active assignments and recent results. `--fresh` requests a new reading. A stale Codex session is a fallback when app-server is unavailable. Antigravity groups may have different limits. T3 identity and usage freshness are separate. A verified login can still have stale limits.
+
+## Match T3 subscriptions
+
+Run `rb workers sync` to inspect local instances and confirm any ambiguous matching aliases. Press Enter to leave a choice unmapped. Scripts can use `rb workers sync --json` for a noninteractive check, then `rb workers sync INSTANCE ACCOUNT` with one of the offered aliases. An account with a different login cannot be confirmed.
+
+Brain reads local T3 provider settings from `~/.t3/userdata` (override with `REINSTALL_BRAIN_T3_DIR`). It checks usage permission, the configured home and current subscription identity. For personal Antigravity OAuth it compares the profile and local CLI login when the host uses the shared login. A separate profile token, unsupported credential override or missing identity leaves capacity unknown. Brain stores aliases and opaque fingerprints in the local worker ledger. It never writes T3 settings or changes a login.
+
+Startup warms these readings. Meter refreshes them every minute. Each local T3 preview and reservation checks the mapping again. A login or profile change invalidates the prior confirmation. Running assignments retain the account recorded at launch. Press `s` in meter for per-instance status. Mark a linked machine with `remote:true` so it cannot borrow local usage.
 
 Open **Worker preferences** in `rb subs` or use these commands. Settings live under the user's Brain config directory, outside project repos. Installation and upgrades use the existing Brain setup. No migration or separate service is required.
 
@@ -23,7 +31,7 @@ Supply the complete permitted catalog with current sign-in, tools and isolation 
 rb workers explain '{"host":"standalone","lead":"codex","role":"review","work":"standard","catalog":[{"provider":"claude","account":"default","model":"sonnet","efforts":["low","medium"]},{"provider":"codex","account":"default","model":"example","efforts":["medium"]}]}'
 ```
 
-Use `rb workers reserve -` with JSON on stdin for a real assignment. Include brain, ref and owner for attribution. T3 accepts the host's `capabilities` object instead of catalog, plus optional `verifiedAccounts` keyed by provider instance ID. An unmapped instance has unknown capacity. Never pass tokens, prompts or full provider logs. For project restrictions pass allowedProviders, requiredTools and allowed adapters. Only list authenticated standalone routes. Use pin for explicit choices and previous with failure infrastructure for exact resumes.
+Use `rb workers reserve -` with JSON on stdin for a real assignment. Include brain, ref and owner for attribution. T3 accepts the host's `capabilities` object instead of catalog, and discovers local mappings automatically. A locally checked instance takes precedence over caller-supplied account hints. An unmapped instance has unknown capacity. Never pass tokens, prompts or full provider logs. For project restrictions pass allowedProviders, requiredTools and allowed adapters. Only list authenticated standalone routes. Use pin for explicit choices and previous with failure infrastructure for exact resumes.
 
 The result contains the chosen adapter, reason and alternatives. Start only a returned worker. Record the reservation ID privately, then use:
 

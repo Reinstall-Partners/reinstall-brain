@@ -372,6 +372,7 @@ A VS Code profile's own account stands in its terminal unless a pin says otherwi
 
 **Usage, and agents on other accounts.** `reinstall-brain sub usage` shows each account's 5-hour and weekly
 use from Claude, Codex app-server and Antigravity. `reinstall-brain workers` shows active assignments.
+Use `rb workers sync` to check T3 account mappings and confirm ambiguous matches.
 Open Worker preferences in `rb subs` to choose models and reasoning levels by role.
 See [worker selection and recovery](docs/delegation.md) for settings and command examples. In standalone sessions, `/orchestrate` and `/swarm` can reach another
 Claude or ChatGPT account through `peer.mjs --account <name>|auto`. Antigravity uses its

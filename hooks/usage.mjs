@@ -345,7 +345,7 @@ export function warmSubscriptions(env = process.env) {
       fs.unlinkSync(stamp);
     }
     fs.writeFileSync(stamp, '', { flag: 'wx', mode: 0o600 });
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--all', '--json'], {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--warm-workers'], {
       env, detached: true, stdio: 'ignore',
     });
     child.on('error', () => {});
@@ -757,7 +757,10 @@ const isMain = (() => {
 if (isMain) {
   const args = process.argv.slice(2);
   try {
-    if (args.includes('--refresh')) {
+    if (args.includes('--warm-workers')) {
+      const { workerInventory } = await import('../tools/workers.mjs');
+      await workerInventory();
+    } else if (args.includes('--refresh')) {
       await figures(currentAccount(), { fresh: true, budgetMs: 8000 });
     } else if (args.includes('--all')) {
       const { threshold } = settings();

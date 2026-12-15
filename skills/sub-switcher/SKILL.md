@@ -143,6 +143,8 @@ reinstall-brain sub usage
 
 Claude, Codex app-server and Antigravity provide live usage. A dated Codex rollout is a
 stale fallback. Use `rb workers --json` for active reservations, freshness and quota groups.
+For T3, `rb workers sync` checks local logins and prompts for ambiguous matching aliases.
+Only the owner confirms an alias. Use `rb workers sync --json` for unattended checks.
 In `rb subs` choose Worker preferences to set a mode, rank or pin model/effort pairs by role,
 disable choices or undo learning. Personal choices stay local.
 

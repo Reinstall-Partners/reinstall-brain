@@ -22,8 +22,10 @@ paths describe standalone Claude facilities only. Skip a facility when the host 
    Include all eligible providers. Never use the lead as an implicit provider or a skill's
    example model as a pin. Set pin for owner instructions and deliberate only for a real
    owner choice. For T3 pass capabilities directly, or catalog rows with provider, model,
-   instanceId, effortOption, efforts and actual host restrictions. Set accountVerified
-   and account only with evidence of that exact instance's binding. Standalone catalog
+   instanceId, effortOption, efforts and actual host restrictions. Brain checks local T3
+   accounts automatically. Pass remote:true for another machine. Never infer an account
+   from the lead. Use `rb workers sync --json` to inspect unclear matches and let the
+   owner confirm ambiguous aliases in `rb workers sync`. Standalone catalog
    entries include authenticated provider, account alias, model and efforts. Specify
    quota group if ambiguous. See docs/delegation.md for examples.
    Use the returned adapter, exact target, model, effort, account, review and reason.

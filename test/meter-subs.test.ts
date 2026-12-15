@@ -15,6 +15,14 @@ const other = { ...worker, id: 'two', pool: 'unknown/claude', provider: 'claude'
 const workers = { active: [worker, other], recent: [worker] };
 
 describe('worker capacity in meter', () => {
+  it('shows mappings independently from stale readings and historical workers',()=>{
+    const mappings = [{instanceId:'one',provider:'codex',account:'default',status:'verified'},
+      {instanceId:'two',provider:'claude',status:'unmapped',reason:'offline'}];
+    const rows = [{...row,mappings,stale:true}];
+    expect(renderSubs(rows,100,workers).join(' ')).toContain('T3 · 1 verified · 1 unmapped');
+    expect(subscriptionDetails(rows,workers).join(' ')).toContain('T3 one · verified · codex/default');
+    expect(subscriptionDetails([{...row,mappings,mappingOnly:true}],workers).join(' ')).toContain('T3 two · unmapped · offline');
+  });
   it('separates assignments from measured use, including unverified accounts', () => {
     const lines = renderSubs([row], 100, workers);
     expect(lines[1]).toContain('2 active');

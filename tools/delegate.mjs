@@ -97,7 +97,8 @@ function adapterFor(input,c,pinned) {
   const allows = key => !input.adapters || input.adapters.includes(key);
   const same = canonical(input.lead) === c.provider;
   if (same && input.native === true && c.native !== false && !input.background &&
-      !input.isolated && !input.userSettings && !c.account && !pinned &&
+      !input.isolated && !input.userSettings && !pinned && !input.account &&
+      (!c.account || (input.host === 't3' && c.native === true && c.mapping === 'verified')) &&
       !input.ownerEffort && !input.model && allows('native')) return 'native';
   if (input.host === 't3') {
     if (!same && c.crossProvider === false) return null;

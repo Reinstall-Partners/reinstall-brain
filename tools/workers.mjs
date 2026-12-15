@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { randomUUID, createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { inspectAccounts, reconcile } from './t3-accounts.mjs';
 import { assignment, providerName } from './delegate.mjs';
 import { normalizePreferences, learnPreferences, undoPreferences, t3Catalog } from './preferences.mjs';
 import { ladder, keyOf } from './sub-switcher/core.mjs';
@@ -39,6 +40,29 @@ function ledger(update) {
   } finally { db.close(); }
 }
 
+export async function workerInventory(options={},confirmation) {
+  let subscriptions = await usage.workerSubscriptions(options);
+  let entries = await inspectAccounts(subscriptions,options);
+  const prior = ledger().mappings || [];
+  // Never reuse pre-switch readings on a different login. The host and quota
+  // are independent sources, so check identity again after a forced refresh.
+  const changed = entries.some(e=>e.candidates.length && prior.some(m=>m.instanceId===e.instanceId &&
+    m.stamp && !e.candidates.some(c=>m.stamp===c.stamp)));
+  if (changed && !options.fresh) {
+    subscriptions = await usage.workerSubscriptions({...options,fresh:true});
+    entries = await inspectAccounts(subscriptions,options);
+  }
+  const persist = state => {
+    const next = reconcile(entries,state.mappings || [],confirmation);
+    state.mappings = next;
+    return next.map(({stamp,...publicFields})=>publicFields);
+  };
+  const offline = (options.env || process.env).REINSTALL_BRAIN_USAGE_OFFLINE==='1';
+  const unchanged = !confirmation && JSON.stringify(reconcile(entries,prior))===JSON.stringify(prior);
+  const mappings = offline || unchanged ? persist({mappings:prior}) : ledger(persist);
+  return {subscriptions,mappings};
+}
+
 export function workerState() {
   const {active,recent,suspended} = ledger();
   return {active,recent,suspended};
@@ -54,15 +78,20 @@ function snapshot({five,week,fiveReset,weekReset,observedAt} = {}) {
   return {five,week,fiveReset,weekReset,observedAt};
 }
 
-function enrich(input, rows, state) {
+function enrich(input, rows, state, mappings) {
   const catalog = input.capabilities ? t3Catalog(input.capabilities) : input.catalog;
   if (!Array.isArray(catalog)) throw Error('supply the host catalog or capabilities');
   return catalog.map(c => {
     const provider = providerName(c.provider);
     // A host instance and a local subscription are different identities.
+    const mapped = input.host === 't3' && !input.remote && mappings.find(m=>m.instanceId===c.instanceId && m.provider===provider);
     const binding = input.host === 't3' && c.instanceId && input.verifiedAccounts?.[c.instanceId];
-    const account = input.host !== 't3' || c.accountVerified === true ? c.account :
-      typeof binding === 'string' ? binding : undefined;
+    let account = c.account;
+    if (input.host === 't3') {
+      if (input.remote) account = undefined;
+      else if (mapped) account = mapped.account;
+      else if (c.accountVerified !== true) account = typeof binding === 'string' ? binding : undefined;
+    }
     const group = c.group ?? (provider === 'antigravity' ?
       (/^gemini/i.test(c.model) ? 'Gemini' : /^(claude|gpt)/i.test(c.model) ? 'Claude/GPT' : undefined)
       : undefined);
@@ -92,7 +121,7 @@ function enrich(input, rows, state) {
     }
     const reserved = active.reduce((n,a) => n + a.reserved,0);
     const blocked = state.suspended.includes(pool) || active.some(a => a.state === 'uncertain');
-    return {...c, provider, account, pool, active:active.length, reserved,
+    return {...c, provider, account, pool, mapping:mapped?.status, active:active.length, reserved,
       five:row?.five ?? null, week:row?.week ?? null, fiveReset:row?.fiveReset, weekReset:row?.weekReset,
       stale:!row || row.stale, observedAt:row?.observedAt,
       authenticated:c.authenticated !== false && row?.availability !== 'unauthenticated',
@@ -100,22 +129,26 @@ function enrich(input, rows, state) {
   });
 }
 
-export function choose(input, rows, reserve=false) {
+export function choose(input, rows, reserve=false, mappings=[]) {
   const order = ladder().map(keyOf);
   const threshold = usage.settings().threshold;
   const run = state => {
-    const catalog = enrich(input,rows,state);
+    const catalog = enrich(input,rows,state,mappings);
     const prefs = learnPreferences(state.preferences, state.recent.filter(r => r.served?.provider && r.served.model && r.served.effort && r.failure !== 'mismatch')
       .map(r => ({...r, ...r.served})));
     if (reserve) state.preferences = prefs;
     const estimate = input.work === 'mechanical' ? 1 : input.work === 'design' ? 4 : 2;
     const result = assignment({...input, catalog, threshold, estimate, preferences:{...prefs,ladder:order}});
+    if (input.host==='t3' && result.instanceId) {
+      result.mapping = mappings.find(m=>m.instanceId===result.instanceId && m.provider===result.provider)?.status
+        ?? (result.account ? 'provided' : 'unmapped');
+    }
     if (!reserve || ['inline','blocked'].includes(result.adapter)) return result;
     const {provider,model,effort,pool,account,instanceId,adapter,reason} = result;
     if (!pool) throw Error('missing worker pool');
     const id = randomUUID();
     const now = Date.now();
-    state.active.push({...snapshot(rows.find(r => r.pool === pool)),id,provider,model,effort,pool,account,instanceId,adapter,reason:bounded(reason),
+    state.active.push({...snapshot(rows.find(r => r.pool === pool)),mapping:result.mapping,id,provider,model,effort,pool,account,instanceId,adapter,reason:bounded(reason),
       alternatives:result.alternatives?.slice(0,8).map(a=>({provider:bounded(a.provider),reason:bounded(a.reason)})),
       role:bounded(input.role),work:bounded(input.work) || 'standard',brain:bounded(input.brain),
       ref:bounded(input.ref),owner:bounded(input.owner),state:'reserved',reserved:estimate,
@@ -189,11 +222,37 @@ export async function workersCommand(argv) {
     if (result.failure === 'quota') await usage.workerSubscriptions({fresh:true});
     return print(result);
   }
-  if (cmd && !['explain','reserve','status'].includes(cmd)) throw Error('use workers [status|preferences|explain|reserve|start|renew|finish|resume]');
-  const rows = await usage.workerSubscriptions({fresh:argv.includes('--fresh')});
-  if (cmd === 'reserve' || cmd === 'explain') return print(choose(parse(arg),rows,cmd==='reserve'));
+  if (cmd && !['explain','reserve','status','sync'].includes(cmd)) throw Error('use workers [status|sync|preferences|explain|reserve|start|renew|finish|resume]');
+  if (cmd==='sync' && (!!arg !== !!extra)) throw Error('use workers sync [INSTANCE ACCOUNT]');
+  const input = cmd==='reserve' || cmd==='explain' ? parse(arg) : null;
+  const fresh = argv.includes('--fresh');
+  const {subscriptions:rows,mappings} = input && (input.host!=='t3' || input.remote===true)
+    ? {subscriptions:await usage.workerSubscriptions({fresh}),mappings:[]}
+    : await workerInventory({fresh},cmd==='sync' && arg ? {instanceId:arg,account:extra} : undefined);
+  if (input) return print(choose(input,rows,cmd==='reserve',mappings));
+  if (cmd==='sync' && !arg && !argv.includes('--json') && process.stdin.isTTY && process.stdout.isTTY) {
+    const {createInterface} = await import('node:readline/promises');
+    for (const m of mappings.filter(m=>m.choices?.length)) {
+      const rl = createInterface({input:process.stdin,output:process.stdout});
+      let answer;
+      try {
+        answer = (await rl.question('Confirm '+m.instanceId+' account ('+m.choices.join(', ')+', Enter to skip): ')).trim();
+      } finally { rl.close(); }
+      if (answer) {
+        const confirmed = await workerInventory({}, {instanceId:m.instanceId,account:answer});
+        mappings.splice(0,mappings.length,...confirmed.mappings);
+      }
+    }
+  }
   const state = workerState();
-  if (argv.includes('--json')) return print({subscriptions:rows,...state});
+  if (argv.includes('--json')) return print(cmd==='sync' ? {mappings} : {subscriptions:rows,mappings,...state});
+  if (cmd==='sync' && !mappings.length) console.log('No local T3 instances found.');
+  for (const m of mappings) {
+    console.log(['T3 '+m.instanceId,m.status==='manual'?'manually confirmed':m.status,
+      m.account ? m.provider+'/'+m.account : m.reason].join(' · '));
+    if (m.choices?.length) console.log('  Confirm once with rb workers sync '+m.instanceId+' <account> · '+m.choices.join(', '));
+  }
+  if (cmd==='sync') return;
   console.log('Workers · '+preferences().mode);
   for (const r of rows) console.log([r.provider,r.nickname,r.group, r.five==null?'':r.five+'% 5h',
     r.week==null?'':r.week+'% week',r.availability].filter(Boolean).join(' · '));

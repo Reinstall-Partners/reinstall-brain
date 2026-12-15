@@ -3,7 +3,9 @@ import path from 'node:path';
 import { packageRoot } from './wire.js';
 import { bar } from './meter-render.js';
 
+type Mapping = {instanceId:string; status:string; account?:string; provider:string; reason?:string};
 type Sub = {
+  mappings?: Mapping[]; mappingOnly?: boolean;
   provider: string; nickname: string; plan: string; five: number | null; week: number | null;
   pool?: string; group?: string; fiveReset?: string; weekReset?: string;
   observedAt?: string; stale?: boolean; source?: string; threshold?: number; availability?: string;
@@ -21,8 +23,11 @@ export async function readSubs(): Promise<Sub[]> {
   try {
     const usage = await load('hooks/usage.mjs');
     const { threshold } = usage.settings();
-    const rows: Sub[] = await usage.workerSubscriptions();
-    return rows.map(r => ({ threshold, ...r }));
+    const { workerInventory } = await load('tools/workers.mjs');
+    const {subscriptions, mappings}: {subscriptions:Sub[]; mappings:Mapping[]} = await workerInventory();
+    if (!subscriptions.length && mappings.length)
+      return [{ provider:'', nickname:'', plan:'', five:null, week:null, mappings, mappingOnly:true }];
+    return subscriptions.map(r => ({ threshold, ...r, mappings }));
   } catch {
     return [];
   }
@@ -69,6 +74,12 @@ function loadText(active: Worker[]) {
 export function renderSubs(rows: Sub[], width = process.stdout.columns || 100, workers = empty): string[] {
   if (!rows.length && !workers.active.length) return [];
   const out = ['', join(['Subs · used', workers.active.length ? workers.active.length + ' active' : ''])];
+  const mappings = rows[0]?.mappings || [];
+  if (mappings.length) out.push('T3 · '+['verified','manual','unmapped'].map(status => {
+    const count = mappings.filter(m=>m.status===status).length;
+    return count ? count+' '+status : '';
+  }).filter(Boolean).join(' · '));
+  rows = rows.filter(r=>!r.mappingOnly);
   const label = Math.min(Math.max(...rows.map(name).map(n => n.length), 0), Math.max(10, width - 44));
   for (const r of rows) {
     const load = loadText(workers.active.filter(w => r.pool && w.pool === r.pool));
@@ -84,12 +95,15 @@ export function renderSubs(rows: Sub[], width = process.stdout.columns || 100, w
     else out.push(join([line, status]));
   }
   const unmapped = workers.active.filter(w => !w.pool || !rows.some(r => r.pool === w.pool));
-  if (unmapped.length) out.push('Unmapped quota · ' + unmapped.length + ' active');
+  if (unmapped.length) out.push('Unmapped quota · ' + unmapped.length + ' active' +
+    (mappings.length ? ' · account unknown at launch' : ''));
   return out.map(s => clip(s, width));
 }
 
 export function subscriptionDetails(rows: Sub[], workers: Workers, ref?: string, brain?: string, width = process.stdout.columns || 100) {
   const out: string[] = [];
+  const mappings = rows[0]?.mappings || [];
+  rows = rows.filter(r=>!r.mappingOnly);
   for (const r of rows) {
     const assigned = workers.active.filter(w => r.pool && w.pool === r.pool);
     out.push(join([name(r), loadText(assigned)]));
@@ -101,6 +115,10 @@ export function subscriptionDetails(rows: Sub[], workers: Workers, ref?: string,
         limited ? 'at routing limit' : '', 'resets ' + when(reset)]));
     }
     out.push('');
+  }
+  for (const m of mappings) {
+    out.push(join(['T3 '+clean(m.instanceId),m.status==='manual'?'manually confirmed':clean(m.status),
+      m.account ? clean(m.provider)+'/'+clean(m.account) : clean(m.reason)]));
   }
   if (!rows.length) out.push('Usage unavailable', '');
   // Unqualified plan numbers repeat across projects. Only show selection reasons for the named owner.
