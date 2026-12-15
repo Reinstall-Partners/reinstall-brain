@@ -14,8 +14,8 @@
 #       at most M servers at once. Holds the lease until the command exits. Exits 75 when the tag
 #       or a server slot is still taken after serverWait seconds, and prints who holds it.
 #   machine.sh pressure             Print the machine's memory state; exit 0 when there is room,
-#                                   1 when memory is short (the gate waits, the orchestrator holds
-#                                   new units).
+#                                   1 when memory is short. The gate waits. See machine-budget.md
+#                                   for the orchestrator's read-only review exception.
 #   machine.sh list                 Show who holds each heavy slot and each server lease.
 #   machine.sh sweep <directory>    Stop processes left running from inside <directory> (a unit's
 #                                   worktree): dev servers, watchers, browsers. Prints what it stopped.
