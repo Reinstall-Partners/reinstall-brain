@@ -293,7 +293,7 @@ the current session. A named participant who is unavailable is reported to the l
 During ordinary work, an agent can delegate when permitted and when the time saved justifies
 the handoff. Quick tasks stay inline. If a required reviewer is unavailable, the affected work
 waits. The [shared routing policy](docs/delegation.md) can use verified outcomes from comparable
-work to inform model selection. Sparse evidence leaves defaults in place. Explicit choices win.
+work to inform model selection. Sparse evidence leaves defaults in place. A pinned choice must still satisfy the model policy.
 
 **How much effort?** Keep tiny edits in the current session. For a handoff, give the worker
 a specific scope, the files it owns and the checks that will show the work is complete.
@@ -305,10 +305,9 @@ a specific scope, the files it owns and the checks that will show the work is co
 | A specific unresolved problem, such as a race that still reproduces after a medium attempt | High only with the reason recorded |
 | Extra-high (`xhigh`) or `max` | Only at the owner's explicit direction |
 
-Model and effort are separate choices. On Claude, mechanical work defaults to Sonnet low,
-standard work to Sonnet medium and design to Opus medium. Other hosts use the closest
-supported settings. Preserve explicit settings across retries. After an
-infrastructure failure, resume with the same model and effort.
+Model and effort are separate choices. Preserve explicit settings across retries. After an
+infrastructure failure, resume with the same model and effort. To choose eligible models by
+kind of work, set up a [worker policy](#worker-policy-and-plan-budgets).
 
 **When does a second person or agent review it?** The lead checks the diff against the brief
 and verifies the required checks. Ask the worker for any missing evidence. For routine work
@@ -375,15 +374,6 @@ use from Claude, Codex app-server and Antigravity. `reinstall-brain workers` sho
 Use `rb workers sync` to check T3 account mappings and confirm ambiguous matches.
 Open Worker preferences in `rb subs` to choose models and reasoning levels by role.
 
-**Your own model policy.** One JSON file, `~/.config/reinstall-brain/workers.json`, says which model
-families may do which kind of work (`tiny`, `mechanical`, `standard`, `backend`, `design`, `strategy`),
-at which efforts, with only the newest version of each family offered. It can also keep a provider to
-a model prefix (for example only `gemini` on Antigravity) and cap a model with its own usage window,
-such as Fable's weekly allowance. Brain reads Claude and Codex plan tiers and estimates Gemini
-capacity from completed work. Run `rb workers` to see the scheduling weights and their sources.
-Run `rb workers config init` to start from
-[the example](examples/workers.json), then `rb workers config validate`. Without the file, routing
-uses its built-in defaults. See [the policy file](docs/delegation.md#set-your-model-policy).
 See [worker selection and recovery](docs/delegation.md) for settings and command examples. In standalone sessions, `/orchestrate` and `/swarm` can reach another
 Claude or ChatGPT account through `peer.mjs --account <name>|auto`. Antigravity uses its
 current default account. In T3, the host determines which provider instances are available.
@@ -391,6 +381,45 @@ current default account. In T3, the host determines which provider instances are
 **What it keeps.** `~/.config/reinstall-brain/subs.json`: each account's label, browser profile, VS Code
 profile and last-seen email, the machine default, the ladder and folder pins. No credentials. The folders
 on disk are the accounts; one the file doesn't list yet is picked up when found.
+
+### Worker policy and plan budgets
+
+Run `rb workers config init` to copy the [example policy](examples/workers.json) to
+`~/.config/reinstall-brain/workers.json`. Edit the file and run `rb workers config validate`.
+Brain reads it on every decision. Without a file, Brain uses its built-in defaults.
+
+Both `/orchestrate` and `/swarm` classify each assignment before choosing a worker.
+The example allows these model families. Availability, usage and preferences affect the choice.
+
+| Work class | Use it for | Eligible models | Preferred effort |
+|---|---|---|---|
+| `strategy` | Deep research, analysis and strategic tradeoffs | Fable first, then Astra | Medium |
+| `design` | Frontend design and UX | Astra, Neon | Medium |
+| `standard` | General implementation and focused reviews | Astra, Neon, Opus | Medium |
+| `backend` | Server, API and database work | Opus | Medium |
+| `mechanical` | A well-defined procedure | Sonnet, Hydrogen | Low |
+| `tiny` | Short utility lookups | Usually inline, Haiku when delegated | Low |
+
+The example selects the newest version of each family across accounts and limits Antigravity
+to Gemini models. Automatic effort settings accept only low and medium. Fable needs a fresh
+weekly reading. If a strategy assignment would bring its separate allowance to 60% used or
+more, Brain skips Fable. Shared account limits still apply.
+
+**How plan size affects routing.** With a policy installed, larger plans get more weight when
+choices are close. A higher weight never overrides a quota ceiling. For example, Claude Max 20×
+has weight 20, Codex Pro Lite has 10 and Gemini starts at 4. These are relative scheduling
+weights, not guaranteed shares of work.
+
+Claude and Codex weights update when the provider reports a recognized plan change.
+Antigravity reports usage percentages only. After six measurable batches, Brain compares
+how much work each weekly percentage point covered in the first three batches and the latest
+three. Changes in workload can affect the estimate, and a plan change may take several
+batches to register.
+
+Run `rb workers` to see each weight and its source. Use `rb workers explain -` with a
+[JSON routing request](docs/delegation.md) on standard input to preview a choice without
+reserving a worker. See [policy settings and plan weights](docs/delegation.md#set-your-model-policy)
+for details.
 
 ## Cleaning up plans
 
