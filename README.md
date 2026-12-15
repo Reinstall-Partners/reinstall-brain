@@ -369,6 +369,11 @@ over machine, hub, brain, then one epic or plan (up and down move, Enter or righ
 `d` shows detail, `q` quits); piped, it prints the overview, one line per open epic and plan. In a hub the
 overview covers every project, in the owner's order.
 
+**Subs.** Each text view shows the percentage used for each connected Claude or Codex subscription.
+The label includes the provider's plan and your sub-switcher label or named profile. Live views refresh
+every minute. Claude reads its usage service. Codex reads the latest local session, so usage from another
+machine may take a session here to appear. Missing readings show as unavailable. JSON stays unchanged.
+
 **Jobs.** A long background job (an import, a render, a batch) can show in `meter` too:
 `reinstall-brain job start "import rows" --for plan:012 3 --count lines:out/rows.csv --total 50000 --alive '[i]mport.py'`.
 The count can be lines, bytes or files in a folder (`files:tiles:*.png`), the last number a log prints

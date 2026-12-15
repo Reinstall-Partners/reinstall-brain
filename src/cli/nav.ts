@@ -8,6 +8,7 @@ import readline from 'node:readline';
 import { locateBrain, openBrain } from '../core/brain.js';
 import { devFolder, listHubs } from '../core/hub.js';
 import { meter, type MeterNode } from '../core/meter.js';
+import { watchSubs } from '../core/meter-subs.js';
 import { renderMeter, renderOptions } from '../core/meter-render.js';
 import {
   brainsIn, buildMachine, frameFor, keyAction, renderFrame, resolve, startState, step, type MachineTree, type NavState,
@@ -101,9 +102,12 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
     const body = at.level === 'item' ? itemBody(files) : null;
     const frame = frameFor(tree, state, body);
     const stamp = new Date().toLocaleTimeString([], { hour12: false });
-    const lines = renderFrame(frame, { width: Math.min(120, Math.max(80, process.stdout.columns || 100)), height: process.stdout.rows || 30, color: !process.env.NO_COLOR }, stamp);
-    if(summary) lines.splice(0,lines.length,'Overview · ↑↓ scroll · o/Esc back · q quit',...summary.slice(scroll,scroll+Math.max(1,(process.stdout.rows||30)-2)));
+    const footer = subs.lines();
+    const height = (process.stdout.rows || 30) - footer.length - 1;
+    const lines = renderFrame(frame, { width: Math.min(120, Math.max(80, process.stdout.columns || 100)), height, color: !process.env.NO_COLOR }, stamp);
+    if(summary) lines.splice(0,lines.length,'Overview · ↑↓ scroll · o/Esc back · q quit',...summary.slice(scroll,scroll+Math.max(1,height-1)));
     else if(lines.length) lines[lines.length-1]=(lines.at(-1)??'')+'  o overview';
+    lines.push(...footer);
     rewatch(files);
     const text = lines.join('\n');
     if (!force && text === lastFrame) return;
@@ -126,7 +130,9 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
     debounce = setTimeout(() => { debounce = null; reload(); }, opts.debounceMs ?? 150);
   }
 
+  const subs = watchSubs(() => draw(true));
   const leave = () => {
+    subs.stop();
     if (rawOn) {
       rawOn = false;
       try { process.stdin.setRawMode(false); process.stdin.pause(); } catch { /* gone */ }
@@ -170,7 +176,7 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
         }
         const action = keyAction(str, k);
         if (!action) return;
-        const res = step(tree, state, action, Math.max(1, (process.stdout.rows || 30) - 6));
+        const res = step(tree, state, action, Math.max(1, (process.stdout.rows || 30) - subs.lines().length - 6));
         if (res.quit) return finish(0);
         state = res.state;
         if (action === 'refresh') return reload();

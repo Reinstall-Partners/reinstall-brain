@@ -338,3 +338,33 @@ fs.writeFileSync(store, JSON.stringify(s));
     expect(core.profileMap(env).find((p) => p.name === 'Beta')?.claude).toBe('beta');
   });
 });
+
+describe('meter subscriptions', () => {
+  it('keeps connected accounts visible before their first usage sample', async () => {
+    const rows = await usage.meterSubscriptions({
+      env: { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '0' }, deps: { platform: 'linux' },
+    });
+    expect(rows).toEqual([
+      { provider: 'Claude', plan: 'max', nickname: '', five: null, week: null },
+      { provider: 'Codex', plan: 'plus', nickname: '', five: null, week: null },
+    ]);
+  });
+
+  it('shows a weekly-only primary, provider tier and nickname without identity fields', async () => {
+    const dir = path.join(env.HOME, '.codex', 'sessions', '2026', '01', '01');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'rollout-a.jsonl'), JSON.stringify({
+      payload: { rate_limits: { primary: { used_percent: 42, window_minutes: 10080 }, plan_type: 'prolite' } },
+    }));
+    const reg = core.loadRegistry(env);
+    reg.accounts.push({ brand: 'chatgpt', name: 'default', label: 'Work' });
+    core.saveRegistry(reg, env);
+    const rows = await usage.meterSubscriptions({ env });
+    expect(rows).toEqual([{ provider: 'Codex', nickname: 'Work', plan: 'prolite', five: null, week: 42 }]);
+    const { renderSubs } = await import('../src/core/meter-subs.js');
+    const lines = renderSubs([...rows, { provider: 'Claude', plan: 'max', nickname: '', five: 0, week: 100 }], 80);
+    expect(lines[2]).toMatch(/Codex Pro Lite Work +week .*42%/);
+    expect(lines[3]).toMatch(/Claude Max +5h .*0% +week .*100%/);
+    expect(renderSubs([])).toEqual([]);
+  });
+});

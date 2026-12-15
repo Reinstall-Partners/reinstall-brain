@@ -274,10 +274,11 @@ export function jwtIdentity(jwt) {
 export async function signedIn(acct, env = process.env, deps = {}) {
   const exec = deps.run || run;
   const aenv = envFor(acct.brand, acct.name, env);
+  if (acct.dir && !same(acct.dir, accountDir(acct.brand, acct.name, env))) aenv[BRANDS[acct.brand].envVar] = acct.dir;
   if (acct.brand === 'claude') {
     const bin = claudeBin(env);
     if (bin) {
-      const r = await exec(bin, ['auth', 'status'], aenv);
+      const r = await exec(bin, ['auth', 'status'], aenv, deps.timeoutMs);
       try {
         const s = JSON.parse(r.stdout);
         return s.loggedIn ? { signedIn: true, email: s.email || '', plan: s.subscriptionType || '' } : { signedIn: false, email: '', plan: '' };
@@ -295,16 +296,17 @@ export async function signedIn(acct, env = process.env, deps = {}) {
   const bin = codexBin(env);
   let loggedIn = null;
   if (bin) {
-    const r = await exec(bin, ['login', 'status'], aenv);
+    const r = await exec(bin, ['login', 'status'], aenv, deps.timeoutMs);
     const text = `${r.stdout}\n${r.stderr}`;
-    if (/Not logged in/i.test(text)) loggedIn = false;
+    if (deps.subscriptionOnly && /API key/i.test(text)) loggedIn = false;
+    else if (/Not logged in/i.test(text)) loggedIn = false;
     else if (/Logged in/i.test(text)) loggedIn = true;
   }
   let id = { email: '', plan: '' };
   try {
     const auth = JSON.parse(fs.readFileSync(path.join(acct.dir, 'auth.json'), 'utf8'));
     if (auth?.tokens?.id_token) id = jwtIdentity(auth.tokens.id_token);
-    if (loggedIn === null) loggedIn = !!(auth?.tokens || auth?.OPENAI_API_KEY);
+    if (loggedIn === null) loggedIn = !!(auth?.tokens || (!deps.subscriptionOnly && auth?.OPENAI_API_KEY));
   } catch {
     if (loggedIn === null) loggedIn = false;
   }

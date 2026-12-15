@@ -15,6 +15,7 @@ import { VERSION } from '../core/version.js';
 import { readSettings, getSetting, LEGACY_SETTINGS } from '../core/settings.js';
 import { meter } from '../core/meter.js';
 import { meterOverview, overviewJson } from '../core/meter-hub.js';
+import { subsSuffix } from '../core/meter-subs.js';
 import { renderMeter, renderOptions, renderOverview } from '../core/meter-render.js';
 import { locateBrain, requireBrain } from '../core/brain.js';
 import { lintBrain, refresh, planDrift } from '../core/indexer.js';
@@ -334,8 +335,9 @@ async function main(argv: string[]): Promise<number> {
     case 'meter': {
       if(a.flag('overview')){
         if(pos.length) throw Error('overview takes no reference');
+        const suffix = await subsSuffix(json);
         const d=await dashboard(requireBrain(),!!process.stdout.isTTY&&!json);
-        out(d,()=>console.log(showDashboard(d)));
+        out(d,()=>console.log(showDashboard(d) + suffix));
         return 0;
       }
       // Live on a terminal; once when piped (agents run it through a non-TTY Bash), with --json, or --once.
@@ -351,14 +353,15 @@ async function main(argv: string[]): Promise<number> {
         if (!pos[0] && process.stdin.isTTY && !a.flag('watch')) return meterNavigate(process.cwd());
         return meterLive(requireBrain(), pos[0] ?? null, a.flag('detail'));
       }
+      const suffix = await subsSuffix(json);
       if (!pos[0]) {
         // No ref: every open epic and plan (a hub: its own brain and every spoke).
         const o = meterOverview(requireBrain());
-        out(overviewJson(o), () => console.log(renderOverview(o, renderOptions(false))));
+        out(overviewJson(o), () => console.log(renderOverview(o, renderOptions(false)) + suffix));
         return 0;
       }
       const r = meter(requireBrain(), pos[0]);
-      out(r, () => console.log(renderMeter(r, renderOptions(a.flag('detail')))));
+      out(r, () => console.log(renderMeter(r, renderOptions(a.flag('detail'))) + suffix));
       return 0;
     }
     case 'job': {
