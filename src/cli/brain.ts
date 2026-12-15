@@ -11,6 +11,7 @@ import { openDb } from '../core/sqlite.js';
 import { doctor } from '../core/doctor.js';
 import { dashboard, showDashboard, working, showWorking, health } from '../core/overview.js';
 import { cleanup } from './cleanup.js';
+import { refreshCommand, showRefresh } from './refresh.js';
 import { planCommand, syncEpic, runCheck } from './workflow.js';
 import { VERSION } from '../core/version.js';
 import { readSettings, getSetting, LEGACY_SETTINGS } from '../core/settings.js';
@@ -93,6 +94,11 @@ ${orderHelp(false)}
 Write
   cleanup [drop|finish REF] [--days N] [--yes] [--author WHO] [--json]
                                      preview stale or finished plans, apply one local change with --yes
+  refresh [epic:REF|plan:REF] [--select ID]... [--owner-confirmed] [--yes] [--author WHO] [--json]
+                                     reconcile an epic and its plans, one plan, or the whole repo against tasks,
+                                     git, claims, jobs, swarm runs and worktrees; reports only. --select names a
+                                     finding's safe change (close a task its plan marks done, clear a settled claim,
+                                     end a lost job's watch, remove a landed worktree), checked afresh; --yes applies
   plan new TITLE --phase TITLE ... [--scope DIR] [--goal TEXT] [--measure TEXT] [--done-when TEXT] [--author WHO] [--agent NAME]
   plan resume REF                    read phase items, handoff, claims and task state
   plan tick REF PHASE ITEM           mark one checklist item (1-based)
@@ -435,6 +441,11 @@ async function main(argv: string[]): Promise<number> {
           ...r.tasks.map(t => '  task  ' + t), ...r.goals.map(g => '  goal (review separately)  ' + g),
         ].join('\n')).join('\n') || 'No cleanup candidates'));
         return 0;
+      }
+      case 'refresh': {
+        const r = await refreshCommand(opened, pos, a);
+        out(json ? { ...r.report, selected: r.selected.map((f) => f.id), applied: r.applied } : null, () => console.log(showRefresh(r)));
+        return r.applied?.some((x) => !x.ok) ? 1 : 0;
       }
       case 'plan':
       case 'epic':

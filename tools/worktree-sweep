@@ -5,6 +5,8 @@
   worktree-sweep --apply [repo ...]    remove the ones marked "remove"
   worktree-sweep --apply-ask [repo ...] also remove the ones marked "ask" (finished agents a live session still locks)
   worktree-sweep --json [repo ...]     machine-readable report
+  worktree-sweep --apply --only PATH [repo ...]   assess afresh, then remove only that worktree when it is
+                                       still marked "remove" (repeat --only for several); others are untouched
 
 Shared by /swarm (its runs and `/swarm prune`) and any tool that tidies a machine's worktrees, so the
 rules live in one place. With no repo named, it looks under WORKTREE_SWEEP_ROOTS (folders, one per line),
@@ -207,7 +209,7 @@ def size_gb(path):
         return round(total / 1024 ** 3, 2)
 
 
-def assess(repo, running):
+def assess(repo, running, strict=False):
     wts = worktrees(repo)
     if not wts:
         return []
@@ -220,7 +222,7 @@ def assess(repo, running):
         branch = wt.get("branch", "").replace("refs/heads/", "") or None
         row = {"repo": main, "path": path, "branch": branch}
         if wt.get("prunable") or not os.path.isdir(path):
-            row.update(verdict="remove", why="folder already gone (git worktree prune)", gb=0.0)
+            row.update(verdict="keep" if strict else "remove", why="folder already gone (git worktree prune)", gb=0.0)
             rows.append(row)
             continue
         row["gb"] = size_gb(path)
@@ -230,14 +232,20 @@ def assess(repo, running):
             rows.append(row)
             continue
         reasons_keep = []
-        if git(path, "status", "--porcelain").stdout.strip():
+        status = git(path, "status", "--porcelain", *(["--ignored", "--untracked-files=normal", "--ignore-submodules=none"] if strict else []))
+        if status.returncode or status.stdout.strip():
             reasons_keep.append("uncommitted changes")
         ok, land_why = landed(main, branch, wt.get("HEAD", "HEAD"), bases)
-        if not ok:
+        if strict and (not wt.get("HEAD") or not any(git(main, "merge-base", "--is-ancestor", wt["HEAD"], b).returncode == 0 for b in bases)):
+            reasons_keep.append("no confirmed merge by ancestry")
+        elif not ok:
             reasons_keep.append(land_why)
+        if strict and not running:
+            reasons_keep.append("cannot verify active processes")
         if any(c == path or c.startswith(path + "/") for c in running):
             reasons_keep.append("a process is running in it")
         lock, lock_why = lock_state(wt.get("locked"))
+        row["lock"] = lock
         if reasons_keep:
             row.update(verdict="keep", why="; ".join(reasons_keep + ([lock_why] if lock_why else [])))
         elif lock == "live":
@@ -296,17 +304,42 @@ def main():
     if "-h" in args or "--help" in args:
         print(__doc__)
         return
+    # --only PATH (repeatable): an explicit selection; nothing outside it is removed, whatever its verdict.
+    only, rest, i = [], [], 0
+    while i < len(args):
+        if args[i] == "--only":
+            if i + 1 >= len(args):
+                sys.exit("worktree-sweep: --only needs a path")
+            only.append(os.path.realpath(os.path.expanduser(args[i + 1])))
+            i += 2
+            continue
+        rest.append(args[i])
+        i += 1
+    args = rest
     repos = [os.path.abspath(os.path.expanduser(a)) for a in args if not a.startswith("--")] or repos_from_config()
+    strict = "--refresh" in args or bool(only)
+    if strict and apply and not only:
+        sys.exit("worktree-sweep: --refresh --apply requires --only PATH")
     running = cwds()
     rows = []
     for repo in repos:
         if git(repo, "rev-parse", "--git-dir").returncode == 0:
-            rows.extend(assess(repo, running))
+            rows.extend(assess(repo, running, strict))
     if apply:
         for row in rows:
+            if only and os.path.realpath(row["path"]) not in only:
+                continue
+            if only:
+                # A targeted cleanup never unlocks, deletes branches, or prunes other registrations.
+                if row["verdict"] != "remove" or row.get("lock") != "none":
+                    row["result"] = "refused: " + row["why"]
+                else:
+                    result = git(row["repo"], "worktree", "remove", row["path"])
+                    row["result"] = "removed, branch kept" if not result.returncode else "failed: " + result.stderr.strip()
+                continue
             if row["verdict"] == "remove" or (apply_ask and row["verdict"] == "ask"):
                 row["result"] = remove(row)
-        for repo in {r["repo"] for r in rows}:
+        for repo in ([] if only else {r["repo"] for r in rows}):
             git(repo, "worktree", "prune")
     if as_json:
         print(json.dumps(rows, indent=2))

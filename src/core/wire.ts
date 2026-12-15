@@ -2,7 +2,7 @@
 // own skills and agent guidance from this package; wiring links them into the folder and keeps them
 // current:
 //
-//   - .claude/skills/<brain, next, epic, plan, orchestrate, swarm, cross-model, sub-switcher> (every brain), .claude/skills/hub (hubs
+//   - .claude/skills/<brain, next, epic, plan, refresh, orchestrate, swarm, cross-model, sub-switcher> (every brain), .claude/skills/hub (hubs
 //     only): links into this package's skills/ folder, through the machine pointer ~/.reinstall-brain when it
 //     points here, so a `git pull` in the clone updates every wired folder at once. Windows gets junctions.
 //   - .claude/agents/<file>: the agent definitions the skills dispatch (swarm-agent.md), linked the same way
@@ -52,7 +52,7 @@ export function isBrainHook(command: string, script: string): boolean {
   return new RegExp(String.raw`(?:${pkg}|${legacy})/hooks/${escapeRe(script)}(?=$|["'\s;])`).test(normalized);
 }
 
-const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic|plan|orchestrate|swarm|ci)$/;
+const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic|plan|refresh|orchestrate|swarm|ci)$/;
 const AGENT_RE = /reinstall-brain[\\/]+agents[\\/]+[^\\/]+\.md$/;
 
 export type Role = 'brain' | 'hub';
@@ -87,7 +87,7 @@ export function sourceRoot(): { abs: string; shown: string; viaPointer: boolean 
 }
 
 /** The skills every brain gets: the brain itself, what to do next, and the planning skills built on it. */
-const BRAIN_SKILLS = ['brain', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'cross-model', 'sub-switcher', 'ci'];
+const BRAIN_SKILLS = ['brain', 'next', 'epic', 'plan', 'refresh', 'orchestrate', 'swarm', 'cross-model', 'sub-switcher', 'ci'];
 
 export function skillsFor(role: Role): string[] {
   return role === 'hub' ? [...BRAIN_SKILLS, 'hub'] : [...BRAIN_SKILLS];
