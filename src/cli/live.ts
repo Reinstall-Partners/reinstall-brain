@@ -217,7 +217,7 @@ export function meterLive(scope: Brain, ref: string | null, detail: boolean, opt
     const rows = process.stdout.rows || 30;
     const footer = subs.lines().slice(0, Math.max(0, rows - 4));
     const page = interactive ? pager.page(text.split('\n'), rows - footer.length - 1) : text.split('\n');
-    const hint = interactive ? 'q quit' + (ref ? ' · d detail' : '') + pager.hint : 'Ctrl-C to stop';
+    const hint = interactive ? 'q quit' + (ref ? (detail ? ' · d summary' : ' · d detail') : '') + pager.hint : 'Ctrl-C to stop';
     const key = [...page, ...footer, hint].join('\n');
     if (key === last) return;
     last = key;

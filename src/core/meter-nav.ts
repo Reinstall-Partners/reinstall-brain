@@ -386,6 +386,7 @@ export interface Frame {
 
 export const LIST_HINT = '↑/↓ move · Enter/→ open · ←/Esc up · q quit';
 export const ITEM_HINT = '←/Esc back · d detail · q quit';
+export const ITEM_DETAIL_HINT = '←/Esc back · d summary · q quit';
 
 /** The frame for the state: lists are built here, the item body (the live meter text) is given in. */
 export function frameFor(tree: MachineTree, state: NavState, body: string[] | null): Frame {
@@ -395,7 +396,7 @@ export function frameFor(tree: MachineTree, state: NavState, body: string[] | nu
   if (at.brain) crumbs.push(at.brain.name);
   if (at.item) {
     crumbs.push(at.item.ref);
-    return { crumbs, body: body ?? [], hint: ITEM_HINT };
+    return { crumbs, body: body ?? [], hint: state.detail ? ITEM_DETAIL_HINT : ITEM_HINT };
   }
   const rows = rowsFor(tree, at, state.expanded);
   const empty = at.level === 'machine' ? 'no hubs or brains found on this machine' : at.level === 'hub' ? 'no brains in this hub on this machine' : 'nothing open in this brain';

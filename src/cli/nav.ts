@@ -50,7 +50,7 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
     try {
       const data = await dashboard(view.brain, view.since === undefined, view.since);
       view.since = data.since;
-      view.lines = showDashboard(data).split('\n');
+      view.lines = showDashboard(data, { color: !process.env.NO_COLOR }).split('\n');
     } catch (error) {
       view.lines = ['Overview unavailable: ' + String(error).split('\n')[0]];
     } finally {
@@ -125,11 +125,14 @@ export function meterNavigate(cwd: string, opts: { tickMs?: number; debounceMs?:
     const footer = subs.lines().slice(0, Math.max(0, rows - 6));
     const height = rows - footer.length;
     const frame = frameFor(tree, state, body && itemPage.page(body, height - 3));
-    frame.hint += (body ? itemPage.hint : ' · PgUp/PgDn') + ' · o overview';
+    frame.hint += (body ? itemPage.hint : ' · PgUp/PgDn') + ' · o dashboard';
     let lines: string[];
     if (overview) {
-      const page = overviewPage.page(overview.lines, height - 1);
-      lines = ['Overview · o/Esc back · q quit' + overviewPage.hint, ...page];
+      const page = overviewPage.page(overview.lines, height - 2);
+      const bar = !process.env.NO_COLOR
+        ? `\x1b[1mDashboard\x1b[0m  \x1b[2mo/Esc back · q quit${overviewPage.hint}\x1b[0m`
+        : 'Dashboard  o/Esc back · q quit' + overviewPage.hint;
+      lines = [bar, '', ...page];
     } else {
       lines = renderFrame(frame, { width: Math.min(120, process.stdout.columns || 100), height, color: !process.env.NO_COLOR }, stamp);
     }

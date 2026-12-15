@@ -213,35 +213,121 @@ export function showWorking(w: ReturnType<typeof working>) {
     ].join('\n') || 'No current claims or jobs'
   );
 }
-export function showDashboard(d: Awaited<ReturnType<typeof dashboard>>) {
-  return [
-    'Working and jobs',
-    showWorking(d),
-    'Waiting',
-    ...d.waiting.map((i) => i.ref + ' · ' + i.count),
-    'Finished since last visit · ' + d.finished.length,
-    ...d.finished.slice(-8).map((e) => e.item + ' · ' + e.state),
-    'Health · ' + d.issues.length,
-    ...d.issues.slice(0, 5).map((i) => i.brain + ' · ' + i.message),
-    'Potential slots · ' +
-      d.capacity.possible +
-      ' · memory ' +
-      d.capacity.memory +
-      ' · account ' +
-      d.capacity.account +
-      ' · ' +
-      d.capacity.limits,
-    ...d.capacity.candidates.slice(0, 4),
-    'Reviews · ' + (d.metrics.length ? 'by role and route' : 'no observations'),
-    ...d.metrics.slice(0, 8).map((m) =>
-      Object.entries(m)
-        .filter(([, v]) => v != null)
-        .map(([k, v]) => k + '=' + v)
-        .join(' '),
-    ),
-    d.calibration,
-    ...d.totals.map(
-      (t) => t.ref + ' · ' + t.agent.toFixed(1) + ' agent h · ' + t.session.toFixed(1) + ' session h',
-    ),
-  ].join('\n');
+export function showDashboard(
+  d: Awaited<ReturnType<typeof dashboard>>,
+  opts: { color?: boolean; width?: number } = {},
+) {
+  const color = opts.color ?? Boolean(process.stdout.isTTY && !process.env.NO_COLOR);
+  const paint = (code: string, s: string) => (color && s ? `\x1b[${code}m${s}\x1b[0m` : s);
+  const head = (title: string, badge?: string) =>
+    paint('1', title) + (badge ? '  ' + paint('2', badge) : '');
+  const sections: string[][] = [];
+
+  // Working & jobs
+  const work: string[] = [head('Working & jobs', `${d.claims.length} live · ${d.jobs.length} jobs`)];
+  if (!d.claims.length && !d.jobs.length) {
+    work.push('  ' + paint('2', 'nothing running'));
+  } else {
+    const refW = Math.max(4, ...d.claims.map((c) => c.ref.length));
+    const itemW = Math.max(4, ...d.claims.map((c) => c.item.length));
+    const hostW = Math.max(4, ...d.claims.map((c) => (c.host ?? 'unknown').length));
+    for (const c of d.claims) {
+      const dot = c.status === 'live' ? paint('32', '●') : paint('31', '○');
+      const repo = path.basename(c.worktree ?? c.root);
+      work.push(
+        `  ${dot} ${paint('1', c.ref.padEnd(refW))}  ${c.item.padEnd(itemW)}  ${paint('33', (c.word ?? 'working').padEnd(7))}  ${String(c.minutes + 'm').padStart(5)}  ${paint('2', (c.host ?? 'unknown').padEnd(hostW) + '  ' + repo + '  ' + c.session.slice(0, 6))}`,
+      );
+    }
+    for (const j of d.jobs) {
+      const icon = j.state === 'running' ? paint('33', '⏳') : paint('2', '✓');
+      work.push(`  ${icon} ${j.name}  ${paint('2', `${j.state} · ${j.elapsed_min.toFixed(0)}m`)}`);
+    }
+  }
+  sections.push(work);
+
+  // Waiting
+  if (d.waiting.length) {
+    sections.push([
+      head('Waiting'),
+      '  ' + d.waiting.map((i) => `${paint('33', i.ref)} ${paint('2', `(${i.count})`)}`).join('   '),
+    ]);
+  }
+
+  // Capacity
+  const memColor = d.capacity.memory === 'ready' ? '32' : d.capacity.memory === 'short' ? '31' : '2';
+  const slotColor = d.capacity.possible > 0 ? '32' : '33';
+  const capLines = [
+    head('Capacity'),
+    `  ${paint(slotColor, `${d.capacity.possible} free`)} ${paint('2', `(${d.capacity.used}/${d.capacity.cap} used)`)}  ·  memory ${paint(memColor, d.capacity.memory)}  ·  ${paint('2', d.capacity.account)}`,
+  ];
+  if (d.capacity.candidates.length) {
+    capLines.push(`  ${paint('2', 'Next up:')} ${d.capacity.candidates.slice(0, 6).join(', ')}`);
+  }
+  sections.push(capLines);
+
+  // Health (deduplicated by brain + message)
+  if (d.issues.length) {
+    const grouped = new Map<string, { brain: string; message: string; count: number }>();
+    for (const i of d.issues) {
+      const k = `${i.brain}\0${i.message}`;
+      const g = grouped.get(k);
+      if (g) g.count++;
+      else grouped.set(k, { brain: i.brain, message: i.message, count: 1 });
+    }
+    const rows = [...grouped.values()].sort((a, b) => b.count - a.count);
+    const healthLines = [head('Health', `${d.issues.length} issue${d.issues.length === 1 ? '' : 's'}`)];
+    for (const g of rows.slice(0, 5)) {
+      const count = g.count > 1 ? ' ' + paint('2', `(×${g.count})`) : '';
+      healthLines.push(`  ${paint('33', '▲')} ${paint('1', g.brain)}  ${g.message}${count}`);
+    }
+    if (rows.length > 5) healthLines.push('  ' + paint('2', `… +${rows.length - 5} more groups`));
+    sections.push(healthLines);
+  }
+
+  // Finished since last visit
+  if (d.finished.length) {
+    const recent = d.finished.slice(-6).map((e) => `${e.item} ${paint('2', e.state ?? '')}`);
+    const more = d.finished.length > 6 ? paint('2', ` (+${d.finished.length - 6} more)`) : '';
+    sections.push([head('Finished since last visit', String(d.finished.length)), '  ' + recent.join(' · ') + more]);
+  }
+
+  // Reviews (only when there are observations)
+  if (d.metrics.length) {
+    const revLines = [head('Reviews', 'by role and route')];
+    for (const m of d.metrics.slice(0, 6)) {
+      revLines.push(
+        '  ' +
+          Object.entries(m)
+            .filter(([, v]) => v != null)
+            .map(([k, v]) => `${paint('2', k + '=')}${v}`)
+            .join('  '),
+      );
+    }
+    sections.push(revLines);
+  }
+
+  // Remaining work (non-zero, sorted by agent hours descending)
+  const activeTotals = d.totals
+    .filter((t) => t.agent >= 0.05 || t.session >= 0.05)
+    .sort((a, b) => b.agent - a.agent);
+  const zeroCount = d.totals.length - activeTotals.length;
+  const calNote = d.calibration.replace(/^Provisional estimates · /, 'provisional · ');
+  const totLines = [head('Remaining work', calNote)];
+  if (!activeTotals.length) {
+    totLines.push('  ' + paint('2', '0h remaining'));
+  } else {
+    const refW = Math.max(8, ...activeTotals.map((t) => t.ref.length));
+    for (const t of activeTotals.slice(0, 12)) {
+      totLines.push(
+        `  ${paint('1', t.ref.padEnd(refW))}  ${t.agent.toFixed(1).padStart(5)} ${paint('2', 'agent h')}   ${t.session.toFixed(1).padStart(5)} ${paint('2', 'session h')}`,
+      );
+    }
+    const extra: string[] = [];
+    if (activeTotals.length > 12) extra.push(`+${activeTotals.length - 12} more`);
+    if (zeroCount > 0) extra.push(`${zeroCount} at 0h`);
+    if (extra.length) totLines.push('  ' + paint('2', extra.join(' · ')));
+  }
+  sections.push(totLines);
+
+  return sections.map((s) => s.join('\n')).join('\n\n');
 }
