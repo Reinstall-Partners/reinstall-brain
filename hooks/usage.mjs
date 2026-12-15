@@ -180,18 +180,18 @@ function window(w) {
   const used = pct(w.utilization ?? w.used_percentage);
   return used === null ? null : { used, resets_at: iso(w.resets_at) };
 }
-/** The endpoint's answer, reduced to { five_hour, weekly }, each { used, resets_at } or null. Null when neither is there. */
+// Parse each window independently. Scoped allowances never replace account-wide limits.
 export function parse(body) {
   if (!body || typeof body !== 'object') return null;
-  const five_hour = window(body.five_hour);
-  const weekly = window(body.seven_day);
-  if (!five_hour && !weekly) {
-    // Not even the weekly window: the answer changed shape. Read the newer `limits` list if it is there.
-    const all = Array.isArray(body.limits) ? body.limits.find((l) => l && l.kind === 'weekly_all') : null;
-    if (!all) return null;
-    return { five_hour: null, weekly: window({ utilization: all.percent_precise ?? all.percent, resets_at: all.resets_at }) };
-  }
-  return { five_hour, weekly };
+  const limits = Array.isArray(body.limits) ? body.limits : [];
+  const reading = l => l && window({ utilization: l.percent_precise ?? l.percent, resets_at: l.resets_at });
+  const five_hour = window(body.five_hour) ?? reading(limits.find(l => l?.kind === 'session')) ?? null;
+  const weekly = window(body.seven_day) ?? reading(limits.find(l => l?.kind === 'weekly_all')) ?? null;
+  const fable = window(body.seven_day_fable) ?? reading(limits.find(l =>
+    l?.kind === 'weekly_scoped' && (l.scope_key === 'fable' ||
+      (!l.scope_key && l.scope?.model?.display_name === 'Fable' && !l.scope.surface))));
+  if (!five_hour && !weekly && !fable) return null;
+  return { five_hour, weekly, ...(fable && { fable }) };
 }
 
 async function ask(token, deps) {
@@ -310,7 +310,7 @@ async function readClaude(account, opts) {
   });
   const got = await Promise.race([live, timer]).catch(() => ({ none: true }));
   if (got.figures) {
-    const data = { at: now, five_hour: got.figures.five_hour, weekly: got.figures.weekly };
+    const data = { at: now, ...got.figures };
     writeCache(account, data, env);
     return { account: account.name, ...data };
   }
@@ -553,6 +553,7 @@ function subscriptionRow(info, f, g, now, legacy) {
   return {
     provider: info.provider, account: info.account, aliases: [], nickname: info.nickname,
     plan: g?.plan || info.plan || '', group: info.group, pool: g?.pool || info.pool,
+    ...(g?.fable && { fable: used(g.fable), fableReset: reset(g.fable) }),
     five, week, fiveReset: reset(g?.five_hour), weekReset: reset(g?.weekly),
     windows: [ [300, five, reset(g?.five_hour)], [10080, week, reset(g?.weekly)] ]
       .filter(([, value, reset]) => value !== null || reset !== null)

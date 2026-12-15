@@ -15,6 +15,16 @@ const other = { ...worker, id: 'two', pool: 'unknown/claude', provider: 'claude'
 const workers = { active: [worker, other], recent: [worker] };
 
 describe('worker capacity in meter', () => {
+  it('marks absent session usage and keeps Fable separate from shared reservations', () => {
+    const claude = {...row, provider:'Claude', plan:'max', group:'Claude', five:null, fable:28, fableReset:row.weekReset};
+    const lines = renderSubs([claude, {...row, pool:'other', five:null}], 100, workers);
+    expect(lines.filter(line => line.includes('5h —'))).toHaveLength(2);
+    expect(lines.find(line => line.includes('Fable'))).toMatch(/week .*28%$/);
+    const details = subscriptionDetails([claude], workers).join('\n');
+    expect(details).toContain('5h · not reported');
+    expect(details).toContain('Fable week · 28% used · resets Oct');
+    expect(renderSubs([{...claude, five:0, fable:0}], 80).join(' ')).toMatch(/5h .*0%.*Fable .*0%/);
+  });
   it('shows mappings independently from stale readings and historical workers',()=>{
     const mappings = [{instanceId:'one',provider:'codex',account:'default',status:'verified'},
       {instanceId:'two',provider:'claude',status:'unmapped',reason:'offline'}];

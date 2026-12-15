@@ -370,7 +370,7 @@ describe('meter subscriptions', () => {
     expect(rows).toEqual([{ provider: 'Codex', nickname: 'Work', plan: 'prolite', five: null, week: 42 }]);
     const { renderSubs } = await import('../src/core/meter-subs.js');
     const lines = renderSubs([...rows, { provider: 'Claude', plan: 'max', nickname: '', five: 0, week: 100 }], 80);
-    expect(lines[2]).toMatch(/Codex Pro Lite Work +week .*42%/);
+    expect(lines[2]).toMatch(/Codex Pro Lite Work +5h — +week .*42%/);
     expect(lines[3]).toMatch(/Claude Max +5h .*0% +week .*100%/);
     expect(renderSubs([])).toEqual([]);
   });

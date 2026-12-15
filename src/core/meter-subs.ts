@@ -7,6 +7,7 @@ type Mapping = {instanceId:string; status:string; account?:string; provider:stri
 type Sub = {
   mappings?: Mapping[]; mappingOnly?: boolean;
   provider: string; nickname: string; plan: string; five: number | null; week: number | null;
+  fable?: number | null; fableReset?: string | null;
   pool?: string; group?: string; fiveReset?: string; weekReset?: string;
   observedAt?: string; stale?: boolean; source?: string; threshold?: number; availability?: string;
 };
@@ -99,11 +100,13 @@ export function renderSubs(rows: Sub[], width = process.stdout.columns || 100, w
     const size = Math.min(14, Math.floor((room - 24) / 2));
     const window = (key: string, used: number | null) => used == null ? '' :
       key + ' ' + (size >= 3 ? bar(used / 100, 0, size, (_, s) => s) + ' ' : '') + percent(used);
-    const values = [window('5h', r.five), window('week', r.week)].filter(Boolean).join('  ') || 'usage unavailable';
+    const values = [r.five == null && r.week != null ? '5h —' : window('5h', r.five), window('week', r.week)].filter(Boolean).join('  ') || 'usage unavailable';
     const title = clip(name(r), Math.min(label, Math.max(8, width - values.length - 2)));
     const line = title.padEnd(Math.min(label, Math.max(0, width - values.length - 2))) + '  ' + values;
     if (status && line.length + status.length + 3 > width) out.push(line, '  ' + status);
     else out.push(join([line, status]));
+    if (r.fable !== undefined)
+      out.push('  Fable'.padEnd(label) + '  ' + (window('week', r.fable) || 'week —'));
   }
   let unmapped = 0;
   const earlier = new Map<string, number>();
@@ -129,10 +132,17 @@ export function subscriptionDetails(rows: Sub[], workers: Workers, ref?: string,
     out.push('  ' + join([health(r, workers), clean(r.source), 'observed ' + when(r.observedAt)]));
     const reserved = assigned.reduce((n, w) => n + (w.reserved ?? 0), 0);
     for (const [key, used, reset] of [['5h', r.five, r.fiveReset], ['week', r.week, r.weekReset]] as const) {
+      if (used == null && !reset && !r.stale && r.source && (r.five != null || r.week != null)) {
+        out.push('  ' + join([key, 'not reported']));
+        continue;
+      }
       const limited = !r.stale && used != null && used + reserved >= (r.threshold ?? 90);
       out.push('  ' + join([key, used == null ? 'unknown' : percent(used) + ' used',
         limited ? 'at routing limit' : '', 'resets ' + when(reset)]));
     }
+    if (r.fable !== undefined)
+      out.push('  ' + join(['Fable week', r.fable == null ? 'unknown' : percent(r.fable) + ' used',
+        'resets ' + when(r.fableReset ?? undefined)]));
     out.push('');
   }
   for (const m of mappings) {

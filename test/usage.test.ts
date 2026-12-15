@@ -80,6 +80,21 @@ describe('plan usage: reading the figures', () => {
     for (const bad of [null, 'html', {}, { five_hour: { utilization: 'x' } }]) expect(usage.parse(bad)).toBe(null);
   });
 
+  it('reads a session alongside legacy weekly data and keeps scoped usage separate', async () => {
+    const resets_at = new Date(Date.now() + HOUR).toISOString();
+    const limits = [
+      { kind: 'session', percent: 0, resets_at },
+      { kind: 'weekly_scoped', scope_key: 'sonnet', scope: { model: { display_name: 'Sonnet' } }, percent: 90, resets_at },
+      { kind: 'weekly_scoped', scope_key: 'fable', is_active: false, scope: { model: { display_name: 'Fable' }, surface: null }, percent: 28, resets_at },
+    ];
+    const response = { ...body(61), limits };
+    const deps = { platform: 'darwin', exec: async () => creds(), fetch: fakeFetch(200, response) };
+    await usage.figures(account(), { env, deps });
+    const rows = await usage.workerSubscriptions({ env: { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' } });
+    expect(rows.find(r => r.provider === 'Claude')).toMatchObject({ five: 0, week: 61, fable: 28, fableReset: resets_at });
+    expect(usage.parse({ limits: limits.slice(1, 2) })).toBeNull();
+  });
+
   it('reads the sign-in from the Keychain on macOS and from the credentials file elsewhere; an expired one is left alone', async () => {
     const asked: string[][] = [];
     const exec = async (_cmd: string, args: string[]) => (asked.push(args), creds());
