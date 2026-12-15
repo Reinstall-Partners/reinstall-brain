@@ -159,6 +159,7 @@ async function main() {
     for (const r of s.accounts) items.push({ ...accountLine(r), value: { kind: 'account', brand: r.brand, name: r.name } });
     items.push({ section: '' }, { section: 'Actions' });
     items.push({ label: 'Add an account', value: { kind: 'add' } });
+    items.push({ label: 'Worker preferences', hint: 'routing mode, learning and ranked choices by role', value: {kind:'workers'} });
     items.push({ label: 'Priority ladder', hint: 'the order accounts are used in, across both brands', value: { kind: 'ladder' } });
     items.push({ label: 'VS Code profiles', hint: 'which accounts each profile runs on; make a new one', value: { kind: 'vscode' } });
     items.push({ label: 'Switch this shell', hint: s.shellHook ? '' : '(needs the shell hook)', value: { kind: 'switch' } });
@@ -175,6 +176,9 @@ async function main() {
     if (!v || v.kind === 'quit') { clear(); return 0; }
     if (v.kind === 'account') status = (await accountScreen(v.brand, v.name, s)) || '';
     else if (v.kind === 'add') status = (await addFlow()) || '';
+    else if (v.kind === 'workers') {
+      try { await workerMenu(); } catch(e) { status = e.message; }
+    }
     else if (v.kind === 'ladder') status = (await ladderFlow()) || '';
     else if (v.kind === 'vscode') status = (await profilesFlow()) || '';
     else if (v.kind === 'switch') status = (await switchFlow(s)) || '';
@@ -551,3 +555,57 @@ function pinTo(name) {
 }
 
 main().then((code) => { restore(); process.exit(code ?? 0); }).catch((e) => { restore(); process.stderr.write(`sub-switcher: ${e.stack || e.message}\n`); process.exit(1); });
+
+async function workerMenu() {
+  const {preferences} = await import('../workers.mjs');
+  const {modes,efforts,undoPreferences} = await import('../preferences.mjs');
+  for (;;) {
+    const p = preferences();
+    const roles = new Set(['default','mechanical','implementation','design','debugging','review','visual','research',...Object.keys(p.stacks)]);
+    const role = await select('Worker preferences', [
+      {label:'Mode · '+p.mode,value:'@mode'},
+      {label:'Learning · '+(p.learning?'on':'off'),value:'@learn'},
+      {label:'Undo learned ranking',value:'@undo'},
+      ...Array.from(roles, key => ({label:key,hint:(p.stacks[key]?.length || 0)+' choices',value:key})),
+    ]);
+    if (!role) return;
+    if (role === '@mode') {
+      const mode = await select('Routing mode',modes.map(value=>({label:value,value})));
+      if (mode) preferences(now=>({...now,mode}));
+    } else if (role === '@learn') preferences(now=>({...now,learning:!now.learning}));
+    else if (role === '@undo') preferences(undoPreferences);
+    else {
+      const list = [...(p.stacks[role] || [])];
+      const action = await select(role, [
+        ...list.map((r,i)=>({label:[r.provider,r.model,r.effort,r.account,r.pin?'pinned':r.disabled?'disabled':''].filter(Boolean).join(' · '),value:String(i)})),
+        {label:'Add a choice',value:'add'}, {label:'Reset this role',value:'reset'},
+      ]);
+      if (!action) continue;
+      if (action === 'add') {
+        const provider = await select('Provider',['claude','codex','antigravity'].map(value=>({label:value,value})));
+        if (!provider) continue;
+        const model = await input('Exact model from your host catalog');
+        if (!model) continue;
+        const effort = await select('Effort',efforts.map(value=>({label:value,value})));
+        if (!effort) continue;
+        list.push({provider,model,effort});
+      } else if (action === 'reset') list.length=0;
+      else {
+        const i = Number(action);
+        const op = await select(list[i].model,['Move to top','Pin','Disable','Enable / unpin','Remove'].map(value=>({label:value,value})));
+        if (!op) continue;
+        if (op === 'Move to top') list.unshift(...list.splice(i,1));
+        else if (op === 'Remove') list.splice(i,1);
+        else {
+          if (op === 'Pin') for (const r of list) r.pin=false;
+          Object.assign(list[i],{pin:op==='Pin',disabled:op==='Disable'});
+        }
+      }
+      preferences(now=>{
+        const stacks = {...now.stacks};
+        if (list.length) stacks[role]=list; else delete stacks[role];
+        return {...now,stacks};
+      });
+    }
+  }
+}

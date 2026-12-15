@@ -2,6 +2,12 @@
 // This pure decision never spawns agents or treats a suggested review as completed.
 
 
+import { contextKey, efforts, normalizePreferences, providerName } from './preferences.mjs';
+export { providerName };
+function canonical(name) {
+  try { return providerName(name); } catch { return null; }
+}
+
 function policy(input) {
   const { work = 'standard', pin, previous, highReason, ownerEffort, risk, teamReview,
     requiredReview, shared, scopeMatches, proven, critical, failure } = input;
@@ -15,24 +21,15 @@ function policy(input) {
   const effort = pin?.effort ?? (resume ? previous.effort :
     ownerEffort ?? (reason ? 'high' : mechanical ? 'low' : 'medium'));
   if (!model || typeof model !== 'string' ||
-      !['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) throw Error('unknown pair');
+      !efforts.includes(effort)) throw Error('unknown pair');
   if (effort === 'high' && !reason) throw Error('name the unresolved reasoning problem');
-  if (['xhigh', 'max'].includes(effort) && ownerEffort !== effort) throw Error('explicit owner direction required');
+  if (efforts.indexOf(effort) >= 3 && ownerEffort !== effort) throw Error('explicit owner direction required');
   const dispatch = resume ? 'resume' : work === 'tiny' && !pin ? 'inline' :
     failure === 'fix' ? 'reuse' : 'worker';
   const review = critical ? 'park' : scopeMatches !== true || proven !== true ? 'get-evidence' :
     requiredReview ? 'independent' : teamReview ? 'team' : shared ? 'shared' :
     risk ? 'independent' : 'direct';
   return { dispatch, model, effort, review };
-}
-
-const aliases = new Map([
-  ['openai', 'codex'], ['codex', 'codex'], ['claude', 'claude'], ['anthropic', 'claude'],
-  ['gemini', 'antigravity'], ['antigravity', 'antigravity'],
-]);
-export function providerName(name) {
-  if (!aliases.has(name)) throw Error('unsupported provider');
-  return aliases.get(name);
 }
 
 // Compare like work at the same effort and provider. Unverified metadata cannot
@@ -49,7 +46,7 @@ export function recommend(input, provider, effort, candidates) {
   const stats = new Map();
   for (const item of byId.values()) {
     const r = item?.row;
-    if (!r || r.work !== (input.work ?? 'standard') || aliases.get(r.provider) !== provider ||
+    if (!r || r.work !== (input.work ?? 'standard') || canonical(r.provider) !== provider ||
         r.effort !== effort || typeof r.verified !== 'boolean' ||
         ![r.interventions, r.rework].every(n => Number.isSafeInteger(n) && n >= 0) ||
         !candidates.some(c => c.model === r.model)) continue;
@@ -67,46 +64,160 @@ export function recommend(input, provider, effort, candidates) {
       results.map(s => s.model + ' ' + s.clean + '/' + s.samples).join(', ') };
 }
 
+// Percentages describe independent windows, never add them together.
+function pressure(c, input) {
+  const now = input.now ?? Date.now();
+  const threshold = input.threshold ?? 90;
+  const pending = (c.reserved ?? 0) + (input.estimate ?? 0);
+  const figures = [];
+  for (const [key, hours] of [['five',5],['week',168]]) {
+    const used = c[key], end = Date.parse(c[key+'Reset']);
+    if (!Number.isFinite(used) || used < 0 || used > 100 || end <= now) continue;
+    const projected = used + pending;
+    if (projected >= threshold) return {blocked:key + ' window at configured ceiling'};
+    if (c.stale) continue;
+    const left = Number.isFinite(end) ? Math.min(1,(end-now)/(hours*3600000)) : null;
+    figures.push({key, used, pressure:projected / threshold,
+      ahead:left === null ? 0 : Math.max(0,projected/threshold + left - 1),
+      expiry:left === null ? 0 : (1-left)*(1-projected/threshold)});
+  }
+  if (pending >= threshold) return {blocked:'capacity reserved'};
+  if (!figures.length) return {cost:38 + pending/2, expiry:0, note:'capacity unknown'};
+  const cost = Math.max(...figures.map(w => 12*w.pressure + 48*w.ahead));
+  return {cost, expiry:Math.max(...figures.map(w => w.expiry)),
+    note:figures.map(w => w.key + ' ' + w.used + '% used').join(', ')};
+}
+
+function matches(c, choice) {
+  return ['provider','model','account','instanceId','effort','pool']
+    .every(k => choice[k] == null || c[k] === choice[k]);
+}
+
+function adapterFor(input,c,pinned) {
+  const allows = key => !input.adapters || input.adapters.includes(key);
+  const same = canonical(input.lead) === c.provider;
+  if (same && input.native === true && c.native !== false && !input.background &&
+      !input.isolated && !input.userSettings && !c.account && !pinned &&
+      !input.ownerEffort && !input.model && allows('native')) return 'native';
+  if (input.host === 't3') {
+    if (!same && c.crossProvider === false) return null;
+    return allows('delegate_task') && c.instanceId && c.effortOption ? 'delegate_task' : null;
+  }
+  return allows('cli') && c.cli !== false ? 'cli' : null;
+}
+
 export function route(input) {
   const base = policy(input);
   const {host, pin, previous, catalog} = input;
-  // Legacy callers only request a work class and review policy.
   if (!host && !input.provider && !input.lead && !pin?.provider && !catalog) {
     if (!['haiku','sonnet','opus'].includes(base.model)) throw Error('unknown pair');
     return base;
   }
+  const prefs = normalizePreferences(input.preferences);
+  const work = input.work ?? 'standard';
+  const key = contextKey(input);
+  const stack = [key,input.role,work,'default'].filter(Boolean)
+    .find(k => Object.hasOwn(prefs.stacks,k));
+  const entries = stack ? prefs.stacks[stack] : [];
   const resume = base.dispatch === 'resume';
-  const provider = providerName(pin?.provider ?? (resume && previous.provider || input.provider || input.lead));
-  const account = pin?.account ?? (resume ? previous.account : undefined) ?? input.account;
-  const model = pin?.model ?? (resume ? previous.model : undefined) ?? input.model;
-  const result = {...base, host, provider, model: model ?? null, account: account ?? null};
-  const block = reason => ({...result, adapter: 'blocked', reason});
+  const saved = !resume && !pin && !input.provider && !input.model && !input.account &&
+    !input.instanceId && !input.ownerEffort && entries.find(e => e.pin);
+  const binding = resume ? previous : saved || pin || {};
+  const requested = {
+    provider:binding.provider ?? input.provider, account:binding.account ?? input.account,
+    model:binding.model ?? input.model, instanceId:binding.instanceId ?? input.instanceId,
+    pool:binding.pool ?? input.pool,
+  };
+  if (requested.provider) requested.provider = providerName(requested.provider);
+  const result = {...base,host,provider:requested.provider ?? null,model:requested.model ?? null,
+    account:requested.account ?? null, instanceId:requested.instanceId ?? null, pool:requested.pool ?? null};
+  const alternatives = [];
+  const block = reason => ({...result, adapter:'blocked', reason, alternatives});
   if (base.review === 'park') return block('owner decision required');
-  if (base.dispatch === 'inline' && !model && !account && !input.provider &&
-      !input.background && !input.isolated && !input.userSettings) return {...result, adapter:'inline'};
+  if (base.dispatch === 'inline' && !requested.model && !requested.account && !requested.provider &&
+      !requested.instanceId && !input.background && !input.isolated && !input.userSettings)
+    return {...result, adapter:'inline'};
   if (!['standalone','t3'].includes(host)) return block('unknown host');
   if (input.allowed === false) return block('delegation unavailable');
   if (!Array.isArray(catalog)) return block('missing provider catalog');
-  const available = catalog.filter(c => aliases.get(c.provider) === provider &&
-    (!account || c.account === account) && (!model || c.model === model) && c.model);
-  if (!available.length) return block('provider, model or account unavailable');
-  const supported = available.filter(c => c.efforts?.includes(base.effort));
-  if (!supported.length) return block('effort unavailable');
-  const signedIn = supported.filter(c => c.authenticated !== false);
-  if (!signedIn.length) return block('sign-in required');
-  const ready = signedIn.filter(c => c.capacity !== false && c.enabled !== false);
-  if (!ready.length) return block('disabled or no remaining capacity');
-  const learned = !model && !pin && !resume && recommend(input, provider, base.effort, ready);
-  const selected = ready.find(c => c.model === (learned?.model || base.model)) ?? ready[0];
-  result.model = selected.model;
-  result.account = selected.account ?? account ?? null;
-  if (learned) result.recommendation = learned;
-  const native = input.native === true && aliases.get(input.lead) === provider &&
-    !input.background && !input.isolated && !input.userSettings && !result.account &&
-    !pin && !input.ownerEffort && !input.model && selected.native !== false;
-  const adapter = native ? 'native' : host === 't3' ? 'delegate_task' : 'cli';
-  if (input.adapters && !input.adapters.includes(adapter)) return block(adapter + ' unavailable');
-  return {...result, dispatch: base.dispatch === 'inline' ? 'worker' : base.dispatch, adapter};
+  if (resume && !matches({...requested, effort:previous.effort}, {
+    provider:(pin?.provider || input.provider) && providerName(pin?.provider ?? input.provider),
+    model:pin?.model ?? input.model, effort:pin?.effort ?? input.ownerEffort,
+    account:pin?.account ?? input.account, instanceId:pin?.instanceId ?? input.instanceId,
+    pool:pin?.pool ?? input.pool,
+  })) return block('pin conflicts with previous assignment');
+  const learned = prefs.learning && Object.hasOwn(prefs.learned,key) ? prefs.learned[key] : [];
+  const allowedEfforts = [base.effort];
+  if (!resume && !pin?.effort && !input.ownerEffort && base.effort === 'medium' &&
+      !input.risk && !input.critical && work === 'standard') {
+    if (prefs.mode === 'conserve' || [...entries,...learned].some(e => e.effort === 'low'))
+      allowedEfforts.push('low');
+  }
+  if (saved && !allowedEfforts.includes(saved.effort)) return block('pinned effort conflicts with work policy');
+  const candidates = [];
+  const concise = c => ({provider:c.provider,model:c.model,effort:c.effort,
+    account:c.account ?? null,instanceId:c.instanceId ?? null,pool:c.pool ?? null});
+  for (const row of catalog) {
+    const provider = canonical(row.provider);
+    if (!provider || !row.model) continue;
+    for (const effort of saved ? [saved.effort] : allowedEfforts) {
+      const c = {...row,provider,effort};
+      if (!matches(c,requested)) continue;
+      const skip = reason => alternatives.push({...concise(c),reason});
+      if (/(^|-)fable(-|$)/i.test(c.model)) { skip('Fable workers disabled'); continue; }
+      if (c.allowed === false || input.allowedProviders && !input.allowedProviders.some(p => canonical(p) === provider))
+        { skip('project restriction'); continue; }
+      if (entries.some(e => e.disabled && matches(c,e))) { skip('disabled in preferences'); continue; }
+      if (!c.efforts?.includes(effort)) { skip('effort unavailable'); continue; }
+      if (c.authenticated === false) { skip('sign-in required'); continue; }
+      if (c.capacity === false || c.enabled === false) { skip('disabled or no remaining capacity'); continue; }
+      if (input.requiredTools?.some(t => !c.tools?.includes(t)) || input.isolated && c.isolation === false)
+        { skip('required tools or isolation unavailable'); continue; }
+      const adapter = adapterFor(input,c,!!(pin || saved || resume || requested.instanceId));
+      if (!adapter) { skip(host === 't3' ? 'T3 adapter, instance or effort option unavailable' : 'adapter unavailable'); continue; }
+      const capacity = pressure(c,input);
+      if (capacity.blocked) { skip(capacity.blocked); continue; }
+      candidates.push({c,adapter,capacity});
+    }
+  }
+  if (!candidates.length) return block(alternatives[0]?.reason ?? 'provider, model or account unavailable');
+
+  // Model order is local to an instance. Never prefer the lead or the first
+  // provider in the discovery response. Explicit host rank survives filtering.
+  for (const candidate of candidates) {
+    const {c,capacity} = candidate;
+    const idx = entries.findIndex(e => matches(c,e));
+    const preference = idx < 0 ? 0 : 28 / (idx + 1);
+    const rank = learned.findIndex(e => matches(c,e));
+    const recommendation = prefs.learning && !learned.length && !requested.model && !pin && !resume &&
+      recommend(input,c.provider,c.effort,candidates.map(x=>x.c).filter(v =>
+        v.provider === c.provider && v.effort === c.effort));
+    const proven = rank >= 0 ? 1/(rank+1) : recommendation?.model === c.model ? 1 : 0;
+    if (recommendation?.model === c.model) candidate.recommendation = recommendation;
+    const accountKey = (c.provider === 'codex' ? 'chatgpt' : c.provider) + '/' + (c.account ?? 'default');
+    const ladder = prefs.ladder.indexOf(accountKey);
+    const mode = prefs.mode;
+    const family = c.model.toLowerCase().split('-');
+    const preferred = work === 'design' || base.effort === 'high' ? ['opus','astra','neon'] :
+      ['mechanical','tiny'].includes(work) || mode === 'conserve' ? ['haiku','sol','hydrogen'] :
+      ['sonnet','astra','neon'];
+    const fit = preferred.some(name => family.includes(name)) ? 3 : 0;
+    candidate.score = preference + fit + proven*(mode === 'quality' ? 45 : 20)
+      - capacity.cost*(mode === 'quality' ? 0.2 : 1) - Math.min(10,c.active ?? 0)
+      + (mode === 'conserve' && c.effort === 'low' ? 35 : 0)
+      + (mode === 'use-up' ? 45*capacity.expiry : 0);
+    candidate.tie = JSON.stringify([['codex','claude','antigravity'].indexOf(c.provider),
+      String(c.modelRank ?? 999999).padStart(6,'0'),c.model,c.effort,String(ladder < 0 ? 999999 : ladder).padStart(6,'0'),c.account,c.instanceId,c.pool]);
+    candidate.reason = [mode, saved || pin ? 'pinned' : resume ? 'resume' : idx >= 0 ? 'preference '+(idx+1) : '',
+      rank >= 0 ? learned[rank].reason : candidate.recommendation?.reason,capacity.note].filter(Boolean).join(' · ');
+  }
+  candidates.sort((a,b) => b.score-a.score || a.tie.localeCompare(b.tie));
+  const [winner,...others] = candidates;
+  for (const other of others) alternatives.push({...concise(other.c),reason:other.reason});
+  return {...result,...concise(winner.c),adapter:winner.adapter,reason:winner.reason,alternatives,
+    ...(winner.c.effortOption ? {effortOption:winner.c.effortOption} : {}),
+    ...(winner.recommendation ? {recommendation:winner.recommendation} : {}),
+    dispatch:base.dispatch === 'inline' ? 'worker' : base.dispatch};
 }
 
 // Only explicit, bounded fields enter a receipt. Keep tool output, prompts and
@@ -125,14 +236,9 @@ export function receipt(request, outcome = {}) {
 export function assignment(input) {
   const choice = route(input);
   if (choice.adapter !== 'delegate_task') return choice;
-  const target = input.catalog.find(c => aliases.get(c.provider) === choice.provider &&
-    c.model === choice.model && (c.account ?? null) === choice.account &&
-    c.efforts?.includes(choice.effort) && c.enabled !== false && c.capacity !== false && c.authenticated !== false);
-  if (!target?.instanceId || !target.effortOption)
-    return {...choice, adapter:'blocked', reason:'missing T3 provider instance or effort option'};
   return {...choice, args: {
-    target: {providerInstanceId:target.instanceId, model:choice.model,
-      options:{[target.effortOption]:choice.effort}},
+    target: {providerInstanceId:choice.instanceId, model:choice.model,
+      options:{[choice.effortOption]:choice.effort}},
     isolation:input.isolated ? 'worktree' : 'shared', mode:input.background ? 'async' : 'wait',
   }};
 }
