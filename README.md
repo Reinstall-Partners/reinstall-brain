@@ -577,3 +577,15 @@ Developed and maintained by Tyler Berggren, [Reinstall Partners](https://reinsta
 ## License
 
 MIT
+
+### Shared memory for Claude Code and Codex
+
+`reinstall-brain init` and `wire` set up `brain/memory/`. The session hook repairs the local setup.
+Claude Code uses its local `autoMemoryDirectory` setting. Codex receives the same `MEMORY.md` index
+and instructions to maintain Claude-format notes and commit its own changes with the index.
+`reinstall-brain search` indexes these notes without requiring Brain record fields.
+
+Set `memory: {inRepo: false}` in `brain/brain.yaml` to disable setup. Existing notes and links stay
+in place. Public GitHub projects require explicit `memory: {inRepo: true}`. Brain honors previous
+`.claude/kit.json` preferences when no Brain setting exists. Custom memory directories are left alone.
+Migration copies missing files from Claude's default directory and keeps the original as a dated backup.

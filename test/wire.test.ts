@@ -450,3 +450,41 @@ describe('goals', () => {
     expect(issues.some((m) => /done_when/.test(m))).toBe(true);
   });
 });
+
+describe('shared memory without Kit', () => {
+  it('migrates Claude notes, keeps collisions and supplies the index to Codex', () => {
+    const root = repo('memory');
+    initBrain(root, 'memory');
+    const memory = path.join(root, 'brain/memory');
+    const old = path.join(root, '.claude/memory');
+    mkdirSync(old, { recursive: true });
+    mkdirSync(memory, { recursive: true });
+    writeFileSync(path.join(old, 'feedback_style.md'), 'old');
+    writeFileSync(path.join(memory, 'feedback_style.md'), 'current');
+    writeFileSync(path.join(old, 'MEMORY.md'), '- [Style](feedback_style.md)');
+    wire(root, 'brain');
+    expect(readFileSync(path.join(memory, 'feedback_style.md'), 'utf8')).toBe('current');
+    expect(readFileSync(path.join(old, 'feedback_style.md'), 'utf8')).toBe('old');
+    expect(openBrain(root).looseTypes.has('memory')).toBe(true);
+    const settings = '.claude/settings.local.json';
+    expect(JSON.parse(readFileSync(path.join(root, settings), 'utf8')).autoMemoryDirectory).toBe(memory);
+    execFileSync('git', ['check-ignore', settings], { cwd: root });
+    const context = execFileSync(process.execPath, [path.join(packageRoot(), 'hooks/session-start.mjs'), '--text', '--agent', 'codex'],
+      { cwd: root, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+    expect(context).toContain('feedback_style.md');
+    expect(context).toContain('commit your own note');
+  });
+
+  it.each(['brain', 'legacy', 'public', 'custom'])('respects %s memory exclusions', mode => {
+    const root = repo(mode);
+    initBrain(root, mode);
+    mkdirSync(path.join(root, '.claude'), { recursive: true });
+    const yaml = path.join(root, 'brain/brain.yaml');
+    if (mode === 'brain') writeFileSync(yaml, readFileSync(yaml, 'utf8') + '\nmemory: {inRepo: false}\n');
+    if (mode === 'legacy') writeFileSync(path.join(root, '.claude/kit.json'), '{"memory":{"inRepo":false}}');
+    if (mode === 'public') writeFileSync(path.join(root, '.claude/kit-installed.json'), '{"memory":"public"}');
+    if (mode === 'custom') writeFileSync(path.join(root, '.claude/settings.local.json'), '{"autoMemoryDirectory":"custom"}');
+    wire(root, 'brain');
+    expect(existsSync(path.join(root, 'brain/memory'))).toBe(false);
+  });
+});
