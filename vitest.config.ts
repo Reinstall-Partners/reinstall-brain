@@ -11,6 +11,7 @@ export default defineConfig({
   test: {
     // The session hook and the reminder read plan usage (hooks/usage.mjs): in tests, from the cache only,
     // never the sign-in or the network. Every process a test starts inherits this.
-    env: { REINSTALL_BRAIN_USAGE_OFFLINE: '1' },
+    // The owner's real model policy must never steer a test: point at a file that does not exist.
+    env: { REINSTALL_BRAIN_USAGE_OFFLINE: '1', REINSTALL_BRAIN_WORKERS_CONFIG: '/nonexistent/workers.json' },
   },
 });
