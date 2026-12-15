@@ -12,6 +12,7 @@ type Sub = {
 };
 type Worker = {
   id?: string; pool?: string; provider: string; role?: string; state: string; reserved?: number;
+  adapter?: string; instanceId?: string; mapping?: string;
   brain?: string; ref?: string; model?: string; effort?: string; reason?: string;
   served?: { provider?: string; model?: string; effort?: string }; alternatives?: { provider?: string; reason?: string }[];
 };
@@ -70,6 +71,16 @@ function loadText(active: Worker[]) {
   return join([active.length ? active.length + ' active' : '', reserved ? '~' + percent(reserved) + ' reserved' : '']);
 }
 
+// Older T3 reservations predate the mapping field. Today's instance identity
+// cannot establish which subscription was used when they started.
+function quotaNote(w: Worker, rows: Sub[], mappings: Mapping[]) {
+  if (w.pool && rows.some(r => r.pool === w.pool)) return '';
+  if (w.adapter === 'delegate_task' && !w.mapping && w.pool?.startsWith('unknown/') &&
+      mappings.some(m => m.instanceId === w.instanceId && m.provider === w.provider && m.status === 'verified'))
+    return 'launch account unrecorded';
+  return 'unmapped quota';
+}
+
 // The registry is the sole source for this count. Hook activity belongs to plan progress.
 export function renderSubs(rows: Sub[], width = process.stdout.columns || 100, workers = empty): string[] {
   if (!rows.length && !workers.active.length) return [];
@@ -94,9 +105,17 @@ export function renderSubs(rows: Sub[], width = process.stdout.columns || 100, w
     if (status && line.length + status.length + 3 > width) out.push(line, '  ' + status);
     else out.push(join([line, status]));
   }
-  const unmapped = workers.active.filter(w => !w.pool || !rows.some(r => r.pool === w.pool));
-  if (unmapped.length) out.push('Unmapped quota · ' + unmapped.length + ' active' +
-    (mappings.length ? ' · account unknown at launch' : ''));
+  let unmapped = 0;
+  const earlier = new Map<string, number>();
+  for (const w of workers.active) {
+    const note = quotaNote(w, rows, mappings);
+    if (!note) continue;
+    if (note === 'unmapped quota') unmapped++;
+    else earlier.set(w.provider, (earlier.get(w.provider) ?? 0) + 1);
+  }
+  for (const [provider, count] of earlier)
+    out.push(join(['Earlier T3 workers', count + ' ' + clean(provider), 'launch account unrecorded']));
+  if (unmapped) out.push('Unmapped quota · ' + unmapped + ' active');
   return out.map(s => clip(s, width));
 }
 
@@ -125,12 +144,11 @@ export function subscriptionDetails(rows: Sub[], workers: Workers, ref?: string,
   const target = ref?.includes('/') ? ref : brain && ref ? brain + '/' + ref : undefined;
   const match = (w: Worker) => target && (!w.brain || w.brain === target.split('/')[0]) &&
     (w.ref?.includes('/') ? w.ref : w.brain + '/' + w.ref) === target;
-  const mapped = (w: Worker) => w.pool && rows.some(r => r.pool === w.pool);
   if (!target) {
     out.push('Workers · all sessions');
     const counts = new Map<string, number>();
     for (const w of workers.active) {
-      const key = join([clean(w.provider), clean(w.role), mapped(w) ? '' : 'unmapped quota']);
+      const key = join([clean(w.provider), clean(w.role), quotaNote(w, rows, mappings)]);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     if (!counts.size) out.push('  No active workers');
@@ -141,7 +159,7 @@ export function subscriptionDetails(rows: Sub[], workers: Workers, ref?: string,
     const recent = workers.recent.filter(w => match(w) && !active.some(a => a.id && a.id === w.id)).slice(0, 3);
     if (!active.length) out.push('  No active workers');
     for (const w of [...active, ...recent]) {
-      out.push(join([clean(w.state), clean(w.role), clean(w.provider), mapped(w) ? '' : 'unmapped quota']));
+      out.push(join([clean(w.state), clean(w.role), clean(w.provider), quotaNote(w, rows, mappings)]));
       out.push('  Requested ' + join([clean(w.model), clean(w.effort)]));
       out.push('  Observed ' + join([clean(w.served?.provider), clean(w.served?.model) || 'unknown', clean(w.served?.effort) || 'unknown']));
       if (w.reason) out.push('  ' + clean(w.reason));

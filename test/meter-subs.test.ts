@@ -23,6 +23,19 @@ describe('worker capacity in meter', () => {
     expect(subscriptionDetails(rows,workers).join(' ')).toContain('T3 one · verified · codex/default');
     expect(subscriptionDetails([{...row,mappings,mappingOnly:true}],workers).join(' ')).toContain('T3 two · unmapped · offline');
   });
+  it('distinguishes pre-sync workers from current unmapped reservations without charging a new account', () => {
+    const mappings = [{instanceId:'codex', provider:'codex', status:'verified', account:'default'}];
+    const rows = [{...row, mappings}];
+    const old = {...worker, adapter:'delegate_task', instanceId:'codex', pool:'unknown/codex/codex'};
+    const state = {active:[old, worker], recent:[]};
+    const view = renderSubs(rows, 100, state).join('\n');
+    expect(view).toContain('Earlier T3 workers · 1 codex · launch account unrecorded');
+    expect(view).not.toContain('Unmapped quota');
+    expect(view).toContain('1 active · ~2% reserved');
+    expect(subscriptionDetails(rows, state).join(' ')).toContain('codex · review · launch account unrecorded');
+    const mixed = [old, {...old, mapping:'unmapped'}, {...old, instanceId:'another'}];
+    expect(renderSubs(rows, 100, {active:mixed, recent:[]}).join(' ')).toContain('Unmapped quota · 2 active');
+  });
   it('separates assignments from measured use, including unverified accounts', () => {
     const lines = renderSubs([row], 100, workers);
     expect(lines[1]).toContain('2 active');
