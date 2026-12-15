@@ -84,7 +84,7 @@ Live progress (events in brain/.local/progress.jsonl; the hooks wire adds record
                                      it a count still for 4 x --stall (at least an hour) ends the watch;
                                      --stall: minutes without a change before it is called stalled (15).
                                      A notification goes out once when it finishes, ends or stalls. No --total: no
-                                     bar, only count, rate and elapsed. meter shows it under the item, else in Jobs
+                                     bar, only count, rate and elapsed. meter shows active jobs at the top
   job stop <id> [--state done|failed] end a job's watch (its monitor exits at its next sample; nothing is killed)
   job list                           this machine's running jobs, in any brain
 

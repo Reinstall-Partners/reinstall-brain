@@ -221,7 +221,7 @@ describe('the monitor (in this process, short samples)', () => {
 });
 
 describe('meter, the overview and the navigator', () => {
-  it('a job for an item hangs under its row; one without an item is in Jobs; no total, no bar', () => {
+  it('active jobs lead each view, finished jobs stay below, and only totals get bars', () => {
     const out = path.join(tmp, 'rows.txt');
     writeFileSync(out, 'a\nb\nc\n');
     const scope = openBrain(root);
@@ -232,36 +232,43 @@ describe('meter, the overview and the navigator', () => {
     const text = renderMeter(meter(scope, 'plan:001'), OPTS);
     const lines = text.split('\n');
     const phase2 = lines.findIndex((l) => /^\s*◆?\s*2\s/.test(l));
-    expect(lines[phase2 + 1]).toMatch(/^ {4}⧗ primer rows \(U1\) {2}███░░░░░░░ {2}3\/12 25% · \d+s elapsed · running · /);
-    const jobsAt = lines.indexOf('Jobs');
-    expect(jobsAt).toBeGreaterThan(phase2);
-    expect(lines[jobsAt + 1]).toMatch(/^ {2}⧗ tiles {2}\d+ · \d+s elapsed · running/);
-    expect(lines[jobsAt + 1]).not.toMatch(/[█░%]/);
-    // A job of the same brain shows under its item in any ref; --json carries them.
+    expect(lines[0]).toBe('Active jobs');
+    expect(lines[1]).toMatch(/^ {2}⧗ primer rows \(U1\) {2}███░░░░░░░ {2}3\/12 25%/);
+    expect(lines[2]).toMatch(/^ {2}⧗ tiles {2}\d+ · \d+s elapsed · running/);
+    expect(lines[2]).not.toMatch(/[█░%]/);
+    expect(phase2).toBeGreaterThan(2);
+    expect(text.match(/⧗/g)).toHaveLength(2);
     expect(meter(scope, 'plan:001').jobs!.map((j) => j.name)).toEqual(['tiles']);
 
     const o = meterOverview(scope);
     expect(o.jobs.map((j) => j.name)).toEqual(['primer rows', 'tiles']);
     const ov = renderOverview(o, OPTS);
-    expect(ov).toMatch(/\nJobs\n {2}⧗ primer rows \(plan:001 U1\) {2}███/);
+    expect(ov).toMatch(/^Active jobs\n {2}⧗ primer rows \(plan:001 U1\) {2}███/);
 
-    // The navigator's brain level: a Jobs row that opens to one row per job.
     const tree = buildMachine([], [root]);
     const b = tree.loose[0];
-    expect(b.overview.jobs).toHaveLength(2);
-    let state: NavState = { path: [b.id], sel: {}, expanded: [], detail: false };
-    let frame = renderFrame(frameFor(tree, state, null), { width: 100, height: 30, color: false });
-    expect(frame.some((l) => /▸ Jobs: 2 running/.test(l))).toBe(true);
-    state = step(tree, state, 'bottom').state;
-    state = step(tree, state, 'open').state;
-    frame = renderFrame(frameFor(tree, state, null), { width: 100, height: 30, color: false });
-    expect(frame.some((l) => /▾ Jobs/.test(l))).toBe(true);
-    expect(frame.some((l) => /⧗ primer rows \(plan:001 U1\)/.test(l))).toBe(true);
+    const state: NavState = { path: [b.id], sel: {}, expanded: [], detail: false };
+    const screen = { width: 100, height: 12, color: false };
+    for (const path of [[], [b.id]]) {
+      const frame = renderFrame(frameFor(tree, { ...state, path }, null), screen);
+      expect(frame[2]).toContain('⧗ primer rows');
+      expect(frame[3]).toContain('⧗ tiles');
+    }
+    const hubTree = buildMachine([root], []);
+    const hubFrame = frameFor(hubTree, { ...state, path: [hubTree.hubs[0].id] }, null);
+    expect(hubFrame.rows?.[0].note).toBe(`${b.name} plan:001 U1`);
     expect(brainOverview(scope).jobs).toHaveLength(2);
 
     // job list and job stop work from anywhere on the machine.
     expect(machineJobs().map((j) => j.name).sort()).toEqual(['primer rows', 'tiles']);
     expect(jobCommand(['stop', id], { state: 'done' }, tmp, null).lines[0]).toMatch(/primer rows\): done/);
+    const mixed = renderOverview(meterOverview(scope), OPTS);
+    expect(mixed.indexOf('⧗ tiles')).toBeLessThan(mixed.indexOf('progress'));
+    expect(mixed.indexOf('⧗ primer rows')).toBeGreaterThan(mixed.indexOf('progress'));
+    const updated = buildMachine([], [root]);
+    const bottom = step(updated, state, 'bottom').state;
+    const opened = step(updated, bottom, 'open').state;
+    expect(renderFrame(frameFor(updated, opened, null), screen).join('\n')).toMatch(/▾ Jobs: 1 done\n.*⧗ primer rows/);
     expect(jobCommand(['list'], {}, tmp, null).lines).toHaveLength(1);
     expect(() => jobCommand(['stop', id], {}, tmp, null)).toThrow(/already ended/);
     expect(() => jobCommand(['start', 'x'], {}, root, null)).toThrow(/one of --count/);
@@ -290,7 +297,7 @@ describe('job start through the built CLI: a detached monitor', () => {
     const monitorUp = () => spawnSync('pgrep', ['-f', `job monitor ${id}`]).status === 0;
     expect(monitorUp()).toBe(true);
     const once = spawnSync(process.execPath, [cli, 'meter', 'plan:001', '--once'], { cwd: root, env, encoding: 'utf8' }).stdout;
-    expect(once).toMatch(/⧗ toy {2}\S+ {2}\d\/6 /);
+    expect(once).toMatch(/^Active jobs\n  ⧗ toy \(1\) {2}\S+ {2}\d\/6 /);
     if (toy.exitCode === null) await new Promise((res) => toy.once('exit', res));
     const until = Date.now() + 5000;
     while (monitorUp() && Date.now() < until) await new Promise((res) => setTimeout(res, 100));
@@ -476,9 +483,7 @@ describe('review fixes', () => {
     const tree = buildMachine([], [root]);
     appendEvent([log()], { ev: 'job_start', session: 's', job: 'nav1', spec: { ...j, measure: { kind: 'lines', file: '/x' } } as never });
     const t2 = buildMachine([], [root]);
-    let state: NavState = { path: [t2.loose[0].id], sel: {}, expanded: [], detail: false };
-    state = step(t2, state, 'bottom').state;
-    state = step(t2, state, 'open').state;
+    const state: NavState = { path: [t2.loose[0].id], sel: {}, expanded: [], detail: false };
     const frame = renderFrame(frameFor(t2, state, null), { width: 80, height: 30, color: false });
     expect(frame.some((l) => /⧗ import of the/.test(l))).toBe(true);
     for (const l of frame) expect(l.length, l).toBeLessThanOrEqual(80);

@@ -8,7 +8,7 @@
 import { DEFAULT_HOURS_ITEMS, type MeterFigures, type MeterLive, type MeterNode, type MeterReport } from './meter.js';
 import { elapsedText } from './progress.js';
 import type { MeterOverview } from './meter-hub.js';
-import { jobFigureParts, jobShare, jobTone, type Job } from './jobs.js';
+import { ENDED_STATES, jobFigureParts, jobShare, jobTone, type Job } from './jobs.js';
 
 const JOB = '⧗';
 
@@ -162,6 +162,19 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
   const critical = new Set(r.critical_path.map((c) => c.key));
   const onCritical = (n: MeterNode) => critical.has(n.key) || [...critical].some((k) => k.startsWith(`${n.key}/`));
 
+  const active = new Map<string, Job>();
+  const collect = (node: MeterNode) => {
+    for (const j of node.jobs ?? []) if (!ENDED_STATES.has(j.state)) active.set(j.id, j);
+    node.children.forEach(collect);
+  };
+  collect(r.root);
+  for (const j of r.jobs ?? []) if (!ENDED_STATES.has(j.state)) active.set(j.id, j);
+  if (active.size) {
+    out.push(paint('1', 'Active jobs'));
+    for (const j of active.values()) out.push(jobLine(j, 2, width, paint, j.item ?? ''));
+    out.push('');
+  }
+
   // Header.
   out.push(paint('1', truncateWords(r.title, width)));
   const pct = percentText(f);
@@ -225,12 +238,12 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
   };
 
   if (!rows.length) out.push('  nothing to measure (no tracks or phases found)');
-  // Jobs hang under their item's row; under the top row when the item has no row of its own here.
+  // Finished jobs hang under their item's row; under the top row when the item has no row of its own here.
   const jobsUnder = (n: MeterNode, skip: Set<MeterNode>): { j: Job; item: string }[] => {
     const got: { j: Job; item: string }[] = [];
     const visit = (x: MeterNode) => {
       if (x !== n && skip.has(x)) return;
-      for (const j of x.jobs ?? []) got.push({ j, item: x === n ? '' : x.id });
+      for (const j of x.jobs ?? []) if (ENDED_STATES.has(j.state)) got.push({ j, item: x === n ? '' : x.id });
       x.children.forEach(visit);
     };
     visit(n);
@@ -305,9 +318,10 @@ export function renderMeter(r: MeterReport, opts: RenderOptions): string {
     block('notes', `${r.notes.length}${opts.detail ? '' : ' (--detail shows them)'}`, '2');
     if (opts.detail) for (const n of r.notes) block('', truncateWords(n, 300), '2');
   }
-  if (r.jobs?.length) {
+  const ended = r.jobs?.filter(j => ENDED_STATES.has(j.state));
+  if (ended?.length) {
     out.push('', paint('1', 'Jobs'));
-    for (const j of r.jobs) out.push(jobLine(j, 2, width, paint));
+    for (const j of ended) out.push(jobLine(j, 2, width, paint));
   }
   while (out[out.length - 1] === '') out.pop();
   return out.join('\n');
@@ -329,6 +343,14 @@ export function renderOverview(o: MeterOverview, opts: RenderOptions): string {
   const paint: Paint = opts.color ? (code, s) => (s ? `\x1b[${code}m${s}\x1b[0m` : s) : (_c, s) => s;
   const out: string[] = [];
   const num = (x: number) => (x > 0 ? String(Math.round(x * 10) / 10) : '–');
+  const active: string[] = [];
+  const ended: string[] = [];
+  for (const j of o.jobs ?? []) {
+    const where = [o.hub ? j.brain : '', j.ref, j.item].filter(Boolean).join(' ');
+    const lines = ENDED_STATES.has(j.state) ? ended : active;
+    lines.push(jobLine(j, 2, opts.width, paint, where));
+  }
+  if (active.length) out.push(paint('1', 'Active jobs'), ...active, '');
   const brainW = Math.max(5, ...o.rows.map((r) => r.brain.length));
   const refOf = (r: MeterOverview['rows'][number]) => (o.hub ? r.ref.slice(r.brain.length + 1) : r.ref);
   const refW = Math.max(3, ...o.rows.map((r) => refOf(r).length));
@@ -349,12 +371,6 @@ export function renderOverview(o: MeterOverview, opts: RenderOptions): string {
   if (o.rows.some((r) => (r.agent_hours_waiting ?? 0) > 0)) tail.push(WAITING_LEGEND);
   if (o.unmeasurable) tail.push(`${o.unmeasurable} open plan${o.unmeasurable === 1 ? '' : 's'} or epic${o.unmeasurable === 1 ? '' : 's'} with nothing sized, not shown`);
   if (tail.length) out.push('', paint('2', tail.join(' · ')));
-  if (o.jobs?.length) {
-    out.push('', paint('1', 'Jobs'));
-    for (const j of o.jobs) {
-      const where = j.ref ? `${j.ref} ${j.item}` : '';
-      out.push(jobLine(j, 2, opts.width, paint, o.hub ? [j.brain, where].filter(Boolean).join(' ') : where));
-    }
-  }
+  if (ended.length) out.push('', paint('1', 'Jobs'), ...ended);
   return out.join('\n');
 }

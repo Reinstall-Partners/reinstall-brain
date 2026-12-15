@@ -528,8 +528,8 @@ The count can be lines, bytes or files in a folder (`files:tiles:*.png`), the la
 count; the last number on its last line counts). A small detached monitor reads the count every 10 seconds and
 sends one desktop notification when the job finishes, ends short of its total, or stalls (no change for `--stall`
 minutes, 15 by default). It exits when the job does, and it never kills anything; without `--alive`, a count that
-stays still for 4 times `--stall` (at least an hour) ends the watch. `meter` draws the job under its item, or in a
-Jobs block: `⧗ import rows  ████░░░░░░  21,400/50,000 42% · 1,200/min · 24m left · running · 6s ago`. Without
+stays still for 4 times `--stall` (at least an hour) ends the watch. `meter` shows active jobs at the top of each view,
+with one line per job, like `⧗ import rows  ████░░░░░░  21,400/50,000 42% · 1,200/min · 24m left · running · 6s ago`. Without
 `--total` there is no bar or percent, only the count, rate and elapsed time. `job list` shows this machine's
 running jobs; `job stop <id>` ends a watch.
 

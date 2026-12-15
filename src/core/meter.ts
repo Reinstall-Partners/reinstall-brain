@@ -193,7 +193,7 @@ export interface MeterReport {
   /** Claimed items (progress.jsonl), in tree order. */
   live: (MeterItemRef & MeterLive)[];
   /**
-   * Background jobs of this brain with no item (`job start` without --for): the Jobs block at the end. Jobs
+   * Background jobs of this brain with no item (`job start` without --for): shown separately from item jobs. Jobs
    * started for an item are on its node (`jobs`). Running, stalled and lost ones, and ones ended in the last hour.
    */
   jobs?: Job[];

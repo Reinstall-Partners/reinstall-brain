@@ -601,11 +601,11 @@ reinstall-brain job list
 - **meter** shows a job as one line, `⧗ <name>  <bar>  1,234/5,000 24% · 120/min · 31m left · running · 8s ago`
   (rate over the last 10 minutes of samples; the time left at that rate; the age of the count). The line always
   fits the width and never wraps: when it is too wide it drops the count's age, then the time left (or
-  elapsed), then the rate, and only then cuts the name. It goes under its item's
-  row (under the top row when the item has no row of its own in the view, with the item's id), or in a **Jobs**
-  block at the end of `meter <ref>` for any ref of its brain. The bare overview lists every job of its brains in a
-  Jobs block, and the navigator's brain level has a Jobs row that opens to one row per job. Running, stalled and
-  lost jobs show, and ended ones for an hour. `meter` only reads the samples, and re-reads a file-based measure
+  elapsed), then the rate, and only then cuts the name. Running, stalled and lost jobs appear first in each
+  meter view. Machine and hub lists include jobs across their brains. A plan or epic includes its item jobs
+  and jobs without an item from its brain. For an hour after finishing, jobs remain under their item or in
+  the Jobs block below the list. In the navigator, expand Jobs at the brain level to see finished jobs.
+  `meter` only reads the samples, and re-reads a file-based measure
   for a fresher count; it never runs a `--count-cmd`. `job list` prints this machine's running jobs in any brain
   (from a list kept in the config folder, `~/.config/reinstall-brain/jobs.jsonl`); `job stop` finds any job in
   that list, however old, and writes the end of one that only reads as expired; `--json` on any of them.
