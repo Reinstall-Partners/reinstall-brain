@@ -264,3 +264,73 @@ describe('plan usage: what the agent hears', () => {
     expect(json.hookSpecificOutput.additionalContext).toMatch(/Plan usage \(account default\)/);
   });
 });
+
+describe('shared worker subscription inventory', () => {
+  const limits = (reset: number) => ({
+    accountId: 'private-account-identity',
+    rateLimitsByLimitId: {
+      codex: { primary: { windowDurationMins: 10080, usedPercent: 34, resetsAt: reset }, planType: 'plus' },
+    },
+  });
+  function codexHome(name = 'default') {
+    const dir = path.join(home, name === 'default' ? '.codex' : '.codex-' + name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'auth.json'), JSON.stringify({ tokens: { account_id: 'private-account-identity' } }));
+    return { dir, name, brand: 'chatgpt' };
+  }
+  it('coalesces simultaneous reads, preserves a weekly-only plan, and refreshes on reset', async () => {
+    const a = codexHome();
+    const now = Date.now();
+    let calls = 0;
+    const deps = { codexLimits: async (_bin: string, dir: string) => {
+      expect(dir).toBe(a.dir);
+      calls++;
+      await new Promise(r => setTimeout(r, 60));
+      return limits(Math.floor(now / 1000) + 10);
+    } };
+    const read = () => usage.accountFigures(a, { env, now, deps });
+    const results = await Promise.all([read(), read(), read()]);
+    expect(calls).toBe(1);
+    for (const f of results) expect(f).toMatchObject({ five_hour: null, weekly: { used: 34 }, source: 'app-server' });
+    expect(JSON.stringify(results)).not.toContain('private-account-identity');
+    await usage.accountFigures(a, { env, now: now + 12000, deps });
+    expect(calls).toBe(2);
+    await usage.accountFigures(a, { env, now, deps, fresh: true });
+    expect(calls).toBe(3);
+    for (const file of readdirSync(cache)) expect(readFileSync(path.join(cache, file), 'utf8')).not.toContain('private-account-identity');
+  });
+  it('deduplicates aliases and distinguishes an expired offline reading from spare capacity', async () => {
+    const now = Date.now();
+    const a = codexHome(), b = codexHome('other');
+    const deps = { codexLimits: async () => limits(Math.floor(now / 1000) + 10) };
+    for (const acct of [a, b]) await usage.accountFigures(acct, { env, deps, now });
+    const offline = { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' };
+    const rows = await usage.workerSubscriptions({ env: offline, now });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ account: 'default', aliases: ['other'], week: 34, five: null,
+      availability: 'available', windows: [{ minutes: 10080, used: 0.34 }] });
+    expect(await usage.workerSubscriptions({ env: offline, now: now + 12000 }))
+      .toMatchObject([{ week: null, stale: true, availability: 'expired' }]);
+  });
+  it('keeps a rollout labeled stale even if the log is recent and the live lookup failed', async () => {
+    const a = codexHome();
+    const dir = path.join(a.dir, 'sessions', '2026', '01', '01');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'rollout-sample.jsonl'), JSON.stringify({
+      payload: { rate_limits: { primary: { window_minutes: 300, used_percent: 7 } } },
+    }));
+    const f = await usage.accountFigures(a, { env, deps: { codexLimits: async () => null } });
+    expect(f).toMatchObject({ source: 'rollout', stale: true, five_hour: { used: 7 } });
+  });
+});
+
+it('does not reuse a fresh-looking sample after a rejected dispatch and a failed forced refresh', async () => {
+  const a = { brand: 'chatgpt', name: 'default', dir: path.join(home, '.codex') };
+  const snapshot = { rateLimits: { primary: { usedPercent: 3, windowDurationMins: 300 } } };
+  const deps = { codexLimits: async () => snapshot };
+  await usage.accountFigures(a, { env, deps });
+  const offline = { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' };
+  await usage.accountFigures(a, { env, fresh: true, deps: { codexLimits: async () => null } });
+  expect(await usage.accountFigures(a, { env: offline })).toMatchObject({ stale: true, five_hour: { used: 3 } });
+  expect(await usage.accountFigures(a, { env, deps })).not.toHaveProperty('stale');
+});

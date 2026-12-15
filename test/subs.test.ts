@@ -213,10 +213,10 @@ describe('ChatGPT usage', () => {
     expect(f).toMatchObject({ five_hour: { used: 0 }, weekly: { used: 17 }, plan: 'plus', age: '1h ago' });
   });
 
-  it('room: the account with the most room, a ChatGPT account with no figure counting only when asked', async () => {
+  it('room: unknown usage never counts as verified room', async () => {
     sub.addAccount('acme', 'chatgpt', {}, env);
     expect(await usage.roomFor('chatgpt', { env })).toBeNull();
-    expect(await usage.roomFor('chatgpt', { env, unknownHasRoom: true })).toMatchObject({ brand: 'chatgpt' });
+    expect(await usage.roomFor('chatgpt', { env, unknownHasRoom: true })).toBeNull();
   });
 });
 
@@ -236,10 +236,16 @@ describe('the ladder', () => {
     expect(() => core.setLadder(reg, ['claude/nope'], env)).toThrow(/no such account/);
   });
 
-  it('next: the highest account with room; a Claude account with no figure has none, a ChatGPT one counts as room', async () => {
+  it('next: only accounts with measured room qualify, respecting ladder exclusions', async () => {
     sub.addAccount('acme', 'chatgpt', {}, env);
+    expect(await sub.nextWithRoom(env)).toBeNull();
+    const deps = { codexLimits: async () => ({ rateLimits: { primary: { usedPercent: 10, windowDurationMins: 300 } } }) };
+    await usage.accountFigures(core.findAccount('chatgpt', 'default', env), {
+      env: { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '0' }, deps,
+    });
     expect(await sub.nextWithRoom(env)).toMatchObject({ key: 'chatgpt/default' });
-    expect(await sub.nextWithRoom(env, { after: 'chatgpt/default' })).toMatchObject({ key: 'chatgpt/acme' });
+    expect(await sub.nextWithRoom(env, { after: 'chatgpt/default' })).toBeNull();
+    expect((await sub.usageLines(env)).join('\n')).toContain('5-hour 10%');
     expect(await sub.nextWithRoom(env, { brand: 'claude' })).toBeNull();
   });
 });

@@ -265,18 +265,10 @@ function syncProfileField(profile, accts, env) {
 
 // ---- the ladder ----
 
-/** The highest account on the ladder with room: { brand, name, figures } or null. A ChatGPT account with no figure counts as room. */
+/** The highest account on the ladder with confirmed room under the threshold. */
 export async function nextWithRoom(env = process.env, { after, brand } = {}) {
   const usage = await import('../../hooks/usage.mjs');
-  const { threshold } = usage.settings(env);
-  for (const a of ladder(env)) {
-    if (after && keyOf(a) === after) continue;
-    if (brand && a.brand !== brand) continue;
-    const f = await usage.accountFigures(a, { env, budgetMs: 4000 }).catch(() => null);
-    const used = f ? usage.peak(f)?.used ?? 0 : null;
-    if (used === null ? a.brand === 'chatgpt' : used < threshold) return { brand: a.brand, name: a.name, key: keyOf(a), figures: f };
-  }
-  return null;
+  return usage.roomFor(brand, { env, except: after ? [after] : [], budgetMs: 4000 });
 }
 
 // ---- sign-in ----
@@ -427,12 +419,21 @@ export function requestSwitch(lines, env = process.env) {
 
 export async function usageLines(env = process.env) {
   const usage = await import('../../hooks/usage.mjs');
-  const out = [];
-  for (const [i, a] of ladder(env).entries()) {
-    const f = await usage.accountFigures(a, { env, budgetMs: 5000 }).catch(() => null);
+  const rows = await usage.workerSubscriptions({ env, budgetMs: 5000 });
+  const describe = row => {
+    const window = (used, resets_at) => used == null ? null : { used, resets_at };
+    const words = usage.figureWords({ five_hour: window(row.five, row.fiveReset), weekly: window(row.week, row.weekReset) });
+    const status = row.availability === 'available' ? '' : ' (' + row.availability + ')';
+    return (row.five == null && row.week == null ? 'no figure' : words) + status;
+  };
+  const out = ladder(env).map((a, i) => {
     const mark = activeName(a.brand, env) === a.name ? '*' : ' ';
-    out.push(`${mark}${String(i + 1).padStart(2)}. ${BRANDS[a.brand].label} ${a.name}: ${f ? usage.figureWords(f) + (f.age ? ` (as of ${f.age})` : '') : 'no figure'}`);
-  }
+    const provider = a.brand === 'claude' ? 'Claude' : 'Codex';
+    const matches = rows.filter(r => r.provider === provider && (r.account === a.name || r.aliases.includes(a.name)));
+    const summary = matches.map(r => (matches.length > 1 ? r.group + ' ' : '') + describe(r)).join(' · ');
+    return `${mark}${String(i + 1).padStart(2)}. ${BRANDS[a.brand].label} ${a.name}: ${summary || 'no figure'}`;
+  });
+  for (const r of rows.filter(r => r.provider === 'Antigravity')) out.push(`    Antigravity ${r.group}: ${describe(r)}`);
   return out;
 }
 

@@ -75,10 +75,8 @@ export async function resolveAccount(a, env = process.env) {
   let name = a.account;
   if (name === 'auto') {
     const usage = await import('../../../hooks/usage.mjs');
-    // The highest account of the brand on the priority ladder with room. A ChatGPT account with no recent
-    // session has no figure; it counts as having room.
-    const room = await usage.roomFor(brand, { env, unknownHasRoom: brand === 'chatgpt', budgetMs: 4000 });
-    if (!room) throw new Error(`no ${brand === 'claude' ? 'Claude' : 'ChatGPT'} account has room under the usage threshold`);
+    const room = await usage.roomFor(brand, { env, budgetMs: 4000 });
+    if (!room) throw new Error(`no ${brand === 'claude' ? 'Claude' : 'ChatGPT'} account has confirmed room under the usage threshold`);
     name = room.name;
   }
   if (!subs.findAccount(brand, name, env)) throw new Error(`no ${brand === 'claude' ? 'Claude' : 'ChatGPT'} account named ${name} (reinstall-brain sub lists them)`);

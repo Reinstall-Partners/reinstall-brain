@@ -25,10 +25,7 @@
 // <config>/usage.json as { "accounts": [{ "name": "work", "dir": "~/.claude-work" }] }, else sub-switcher's
 // accounts (tools/sub-switcher/core.mjs: its registry plus ~/.claude and every ~/.claude-<name> folder).
 //
-// ChatGPT accounts (Codex, one per CODEX_HOME) have no usage endpoint we can ask; Codex writes the figures
-// into each session's rollout (`rate_limits`: primary is the 5-hour window, secondary the weekly one). So a
-// ChatGPT account's figure is as fresh as its last run, and carries that age.
-//
+// Codex: account/rateLimits/read per CODEX_HOME, with dated rollouts as a stale fallback.
 // Antigravity (Gemini) exposes quota via `agy usage --json` (5-hour and weekly remaining fractions per model
 // group). Cached for a minute at <config>/usage/antigravity.json; fails silent when `agy` is absent or signed out.
 //
@@ -47,6 +44,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { codexLimits, parseCodexLimits, poolKey } from './codex-limits.mjs';
 import * as subs from '../tools/sub-switcher/core.mjs';
 
 export const DEFAULT_THRESHOLD = 90;
@@ -206,7 +204,7 @@ async function ask(token, deps) {
       redirect: 'error',
       signal: ac.signal,
     });
-    if (r.status !== 200) return { failed: true }; // a refusal or outage is not "no figure": keep what we had
+    if (r.status !== 200) return { failed: true, noToken: r.status === 401 }; // a refusal or outage is not "no figure": keep what we had
     const figures = parse(await r.json());
     return figures ? { figures } : { none: true };
   } catch (e) {
@@ -242,12 +240,63 @@ const SIGNIN_STALE_MS = 12 * 3600_000;
 function rolled(w, now) {
   return w && w.resets_at && Date.parse(w.resets_at) <= now ? { used: 0, resets_at: null } : w;
 }
-export async function figures(account, opts = {}) {
+function expired(f, now) {
+  return (f?.groups || [f]).some(g => [g?.five_hour, g?.weekly].some(w => w?.resets_at && Date.parse(w.resets_at) <= now));
+}
+
+// Each provider writes its reduced snapshot atomically. A second process waits only
+// within its own budget and then reads that snapshot, never launching a duplicate.
+async function coordinated(file, opts, read) {
+  const env = opts.env || process.env;
+  const now = opts.now ?? Date.now();
+  const cached = readJson(file);
+  if (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1' ||
+      (!opts.fresh && cached && !cached.stale && now >= cached.at && now - cached.at < FRESH_MS && !expired(cached, now)))
+    return read(opts);
+  const lock = file + '.lock';
+  const deadline = Date.now() + (opts.budgetMs ?? 4000);
+  let waited = false;
+  for (;;) {
+    try {
+      fs.mkdirSync(path.dirname(lock), { recursive: true });
+      fs.mkdirSync(lock, { mode: 0o700 });
+      break;
+    } catch (err) {
+      if (err.code !== 'EEXIST') return read(opts);
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 30000) { fs.rmdirSync(lock); continue; }
+      } catch {}
+      waited = true;
+      if (Date.now() >= deadline) return read({ ...opts, env: { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' } });
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+  }
+  try {
+    // A rejected dispatch invalidates the old snapshot even if the forced probe fails.
+    // Retain its timestamp and figures for stale display and offline recovery.
+    if (opts.fresh && !waited && cached && !cached.stale) {
+      const tmp = file + '.' + process.pid + '.invalid';
+      try {
+        fs.writeFileSync(tmp, JSON.stringify({ ...cached, stale: true }), { mode: 0o600 });
+        fs.renameSync(tmp, file);
+      } catch {}
+    }
+    return await read(waited ? { ...opts, fresh: false, env: { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' },
+      now: opts.now ?? Date.now() } : opts);
+  } finally {
+    try { fs.rmdirSync(lock); } catch {}
+  }
+}
+
+export function figures(account, opts = {}) {
+  return coordinated(cacheFile(account, opts.env), opts, config => readClaude(account, config));
+}
+async function readClaude(account, opts) {
   const env = opts.env || process.env;
   const now = opts.now ?? Date.now();
   const cached = readCache(account, env);
-  if (cached && !opts.fresh && now - cached.at < FRESH_MS && now >= cached.at) return cached.none ? null : cached;
-  const stale = () => (cached && !cached.none && now - cached.at < (opts.staleMs ?? 0) ? cached : null);
+  if (cached && !cached.stale && !opts.fresh && now - cached.at < FRESH_MS && now >= cached.at && (!expired(cached, now) || env.REINSTALL_BRAIN_USAGE_OFFLINE === '1')) return cached.none ? null : cached;
+  const stale = () => (cached && !cached.none && now - cached.at < (opts.staleMs ?? 0) ? { ...cached, stale: true } : null);
   if (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1') return stale();
   const budget = opts.budgetMs ?? 4000;
   const live = (async () => {
@@ -269,7 +318,7 @@ export async function figures(account, opts = {}) {
     // No usable sign-in (an account Claude Code hasn't run lately has an expired token it alone refreshes):
     // keep answering from the last good figures for hours, with any window that reset since shown as empty.
     if (cached && !cached.none && now >= cached.at && now - cached.at < Math.max(opts.staleMs ?? 0, SIGNIN_STALE_MS)) {
-      return { account: account.name, at: cached.at, five_hour: rolled(cached.five_hour, now), weekly: rolled(cached.weekly, now) };
+      return { account: account.name, at: cached.at, unauthenticated: true, five_hour: rolled(cached.five_hour, now), weekly: rolled(cached.weekly, now) };
     }
     if (!cached || cached.none) writeCache(account, { at: now, none: true }, env);
     return null;
@@ -282,6 +331,26 @@ export async function figures(account, opts = {}) {
   }
   if (opts.background) refreshInBackground(env);
   return stale();
+}
+
+// Warm all connected subscriptions without adding a network wait to session start.
+// A machine-wide stamp avoids spawning one probe per concurrently starting agent.
+export function warmSubscriptions(env = process.env) {
+  if (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1') return;
+  const stamp = path.join(cacheDir(env), '.inventory-warm');
+  try {
+    fs.mkdirSync(cacheDir(env), { recursive: true });
+    if (fs.existsSync(stamp)) {
+      if (Date.now() - fs.statSync(stamp).mtimeMs < FRESH_MS) return;
+      fs.unlinkSync(stamp);
+    }
+    fs.writeFileSync(stamp, '', { flag: 'wx', mode: 0o600 });
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--all', '--json'], {
+      env, detached: true, stdio: 'ignore',
+    });
+    child.on('error', () => {});
+    child.unref();
+  } catch {}
 }
 
 /** Start `node usage.mjs --refresh` detached, so a slow answer still lands in the cache for the next read. */
@@ -317,13 +386,13 @@ export function newestRollout(codexHome) {
   };
   return down(root, 0);
 }
-function codexWindow(w, now) {
+function codexWindow(w, now, preserveExpired) {
   if (!w || typeof w !== 'object') return null;
   const used = pct(w.used_percent);
   if (used === null) return null;
   const at = typeof w.resets_at === 'number' ? new Date(w.resets_at * 1000).toISOString() : iso(w.resets_at);
   // A window that has reset since the run that wrote it starts again from nothing.
-  return at && Date.parse(at) <= now ? { used: 0, resets_at: null } : { used, resets_at: at };
+  return !preserveExpired && at && Date.parse(at) <= now ? { used: 0, resets_at: null } : { used, resets_at: at };
 }
 /** A ChatGPT account's figures from its newest rollout: { account, at, five_hour, weekly, plan, age } or null. */
 export function codexFigures(account, opts = {}) {
@@ -346,7 +415,7 @@ export function codexFigures(account, opts = {}) {
       // Weekly-only plans put the week in primary. Older logs omit durations.
       const windows = [rl.primary, rl.secondary];
       const pick = (minutes, index) => codexWindow(windows.find(w => w?.window_minutes === minutes)
-        ?? (windows[index]?.window_minutes == null ? windows[index] : null), now);
+        ?? (windows[index]?.window_minutes == null ? windows[index] : null), now, opts.preserveExpired);
       const at = Date.parse(o.timestamp) || fs.statSync(file).mtimeMs;
       const f = { account: account.name, at, five_hour: pick(300, 0), weekly: pick(10080, 1), plan: rl.plan_type || '' };
       if (!f.five_hour && !f.weekly) continue;
@@ -410,15 +479,18 @@ function writeAgyCache(data, env) {
  * Antigravity (Gemini) quota figures from `agy usage --json`:
  * `{ account: 'antigravity', at, groups, five_hour, weekly }` or null.
  */
-export async function antigravityFigures(opts = {}) {
+export function antigravityFigures(opts = {}) {
+  return coordinated(agyCacheFile(opts.env), opts, readAntigravity);
+}
+async function readAntigravity(opts) {
   const env = opts.env || process.env;
   const now = opts.now ?? Date.now();
   const cached = (() => {
     const c = readJson(agyCacheFile(env));
     return c && typeof c.at === 'number' ? c : null;
   })();
-  if (cached && !opts.fresh && now - cached.at < FRESH_MS && now >= cached.at) return cached.none ? null : cached;
-  const stale = () => (cached && !cached.none && now - cached.at < (opts.staleMs ?? 0) ? cached : null);
+  if (cached && !cached.stale && !opts.fresh && now - cached.at < FRESH_MS && now >= cached.at && (!expired(cached, now) || env.REINSTALL_BRAIN_USAGE_OFFLINE === '1')) return cached.none ? null : cached;
+  const stale = () => (cached && !cached.none && now - cached.at < (opts.staleMs ?? 0) ? { ...cached, stale: true } : null);
   if (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1') return stale();
   const budget = opts.budgetMs ?? 5000;
   const exec = opts.deps?.exec || run;
@@ -441,53 +513,122 @@ export async function antigravityFigures(opts = {}) {
   return null;
 }
 
-// Only display fields cross into the meter. Never pass through identity or credentials.
-export async function meterSubscriptions(opts = {}) {
+function liveCodexFigures(a, opts) {
+  const key = { ...a, name: 'codex-' + a.name };
+  return coordinated(cacheFile(key, opts.env), opts, async config => {
+    const env = config.env || process.env;
+    const now = config.now ?? Date.now();
+    const cached = readCache(key, env);
+    const identity = readJson(path.join(a.dir, 'auth.json'))?.tokens?.account_id || a.dir;
+    const binding = poolKey('home', identity);
+    const valid = cached?.binding === binding && now >= cached.at;
+    if (valid && !cached.stale && !config.fresh && now - cached.at < FRESH_MS && !expired(cached, now))
+      return { ...cached, account: a.name };
+    if (env.REINSTALL_BRAIN_USAGE_OFFLINE !== '1') {
+      const query = config.deps?.codexLimits || codexLimits;
+      const result = await query(subs.codexBin(env), a.dir, env, config.budgetMs ?? 4000).catch(() => null);
+      const parsed = parseCodexLimits(result, identity);
+      if (parsed) {
+        const data = { ...parsed, at: now, binding, source: 'app-server' };
+        writeCache(key, data, env);
+        return { ...data, account: a.name };
+      }
+    }
+    const log = codexFigures(a, { ...config, preserveExpired: true });
+    if (valid && (!log || log.at <= cached.at))
+      return { ...cached, account: a.name, stale: true, age: 'cached, stale' };
+    return log ? { ...log, source: 'rollout', stale: true, pool: poolKey('codex', identity, 'codex') } : null;
+  });
+}
+
+function subscriptionRow(info, f, g, now, legacy) {
+  const isExpired = expired(g, now);
+  const at = Number.isFinite(f?.at) ? f.at : null;
+  const stale = !at || info.unauthenticated || f.stale || f.unauthenticated || now < at || now - at >= FRESH_MS || isExpired;
+  const availability = info.unauthenticated || f?.unauthenticated ? 'unauthenticated' :
+    !at ? 'unknown' : isExpired ? 'expired' : stale ? 'stale' : g?.blocked ? 'blocked' : 'available';
+  const reset = w => w?.resets_at ?? null;
+  const used = w => !legacy && reset(w) && Date.parse(reset(w)) <= now ? null : w?.used ?? null;
+  const five = used(g?.five_hour), week = used(g?.weekly);
+  return {
+    provider: info.provider, account: info.account, aliases: [], nickname: info.nickname,
+    plan: g?.plan || info.plan || '', group: info.group, pool: g?.pool || info.pool,
+    five, week, fiveReset: reset(g?.five_hour), weekReset: reset(g?.weekly),
+    windows: [ [300, five, reset(g?.five_hour)], [10080, week, reset(g?.weekly)] ]
+      .filter(([, value, reset]) => value !== null || reset !== null)
+      .map(([minutes, value, reset]) => ({ minutes, used: value === null ? null : value / 100, reset })),
+    observedAt: at ? new Date(at).toISOString() : null, source: f?.source || (at ? info.source : 'unknown'),
+    stale: Boolean(stale), availability,
+  };
+}
+
+// This inventory is private to the machine. Only aliases and one-way pool keys
+// cross the boundary. The same account under two names consumes one allowance.
+export async function workerSubscriptions(opts = {}) {
   const env = opts.env || process.env;
   const accounts = subs.accounts(env);
   for (const a of [...(env.CLAUDE_CONFIG_DIR ? [currentAccount(env)] : []), ...otherAccounts(env)]) {
     if (!accounts.some(b => b.brand === 'claude' && same(b.dir, a.dir))) accounts.push({ ...a, brand: 'claude' });
   }
   if (env.CODEX_HOME && !accounts.some(a => a.brand === 'chatgpt' && same(a.dir, env.CODEX_HOME))) {
-    accounts.push({ brand: 'chatgpt', name: 'default', dir: env.CODEX_HOME });
+    accounts.push({ brand: 'chatgpt', name: accounts.some(a => a.brand === 'chatgpt' && a.name === 'default') ? 'current' : 'default', dir: env.CODEX_HOME });
   }
   const [subRows, agy] = await Promise.all([
     Promise.allSettled(accounts.map(async a => {
       const codex = a.brand === 'chatgpt';
       const tokens = codex && readJson(path.join(a.dir, 'auth.json'))?.tokens;
       const offline = env.REINSTALL_BRAIN_USAGE_OFFLINE === '1';
-      const status = offline || tokens ? null : await subs.signedIn(a, env, { timeoutMs: 2000, subscriptionOnly: true });
-      if (codex && !tokens && !status?.signedIn) return null;
-      const f = await accountFigures(a, { staleMs: 300000, budgetMs: 2000, ...opts });
-      if (!f && !status?.signedIn && !tokens) return null;
-      return {
-        provider: codex ? 'Codex' : 'Claude',
+      const [status, f] = await Promise.all([
+        offline || tokens ? null : subs.signedIn(a, env, { timeoutMs: opts.budgetMs ?? 2000, subscriptionOnly: true }),
+        accountFigures(a, { staleMs: 300000, budgetMs: 4000, ...opts }),
+      ]);
+      if (!f && !status?.signedIn && !tokens && !a.registered) return [];
+      const claudeConfig = a.name === 'default' ? path.join(env.HOME || os.homedir(), '.claude.json') : path.join(a.dir, '.claude.json');
+      const identity = codex ? tokens?.account_id : readJson(claudeConfig)?.oauthAccount?.accountUuid;
+      const info = {
+        provider: codex ? 'Codex' : 'Claude', account: a.name,
         nickname: a.label || (a.name === 'default' ? '' : a.name),
         plan: f?.plan || status?.plan || (tokens && subs.jwtIdentity(tokens.id_token).plan) || '',
-        five: f?.five_hour?.used ?? null,
-        week: f?.weekly?.used ?? null,
+        pool: poolKey(a.brand, identity || a.dir, codex ? 'codex' : 'Claude'),
+        unauthenticated: status?.signedIn === false && !status.unsure && (!f || f.stale),
+        source: codex ? 'app-server' : 'oauth',
       };
+      // Legacy Claude output zeroes rolled windows. Keep the original reset for routing.
+      const sample = f?.unauthenticated ? readCache(a, env) || f : f;
+      return (sample?.groups || [sample]).map(g => subscriptionRow({
+        ...info, group: codex ? g?.name || 'codex' : 'Claude',
+      }, f, g, opts.now ?? Date.now(), opts.legacy));
     })),
     antigravityFigures({ staleMs: 300000, budgetMs: 4000, ...opts }).catch(() => null),
   ]);
-  const out = subRows.flatMap(r => r.status === 'fulfilled' && r.value ? [r.value] : []);
-  if (agy?.groups?.length) {
-    for (const g of agy.groups) {
-      out.push({
-        provider: 'Antigravity',
-        nickname: '',
-        plan: g.plan || g.name,
-        five: g.five_hour?.used ?? null,
-        week: g.weekly?.used ?? null,
-      });
-    }
+  const rows = subRows.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+  for (const g of agy?.groups || []) {
+    rows.push(subscriptionRow({
+      provider: 'Antigravity', account: 'default', nickname: '', group: g.plan,
+      pool: poolKey('antigravity', g.name), source: 'agy',
+    }, agy, g, opts.now ?? Date.now(), opts.legacy));
   }
-  return out;
+  const unique = new Map();
+  for (const row of rows) {
+    const prior = unique.get(row.pool);
+    if (!prior) unique.set(row.pool, row);
+    else if (prior.stale && !row.stale) {
+      row.aliases = [prior.account, ...prior.aliases];
+      unique.set(row.pool, row);
+    } else prior.aliases.push(row.account);
+  }
+  return [...unique.values()];
+}
+
+// Retain the legacy display-only API for older consumers.
+export async function meterSubscriptions(opts = {}) {
+  const rows = await workerSubscriptions({ ...opts, legacy: !opts.details });
+  return opts.details ? rows : rows.map(({ provider, nickname, plan, five, week }) => ({ provider, nickname, plan, five, week }));
 }
 
 /** Figures for a sub-switcher account of either brand ({ brand, name, dir }). */
 export async function accountFigures(acct, opts = {}) {
-  if (acct.brand === 'chatgpt') return codexFigures(acct, opts);
+  if (acct.brand === 'chatgpt') return liveCodexFigures(acct, opts);
   const env = opts.env || process.env;
   const current = currentAccount(env);
   const a = same(acct.dir, current.dir) ? current : { dir: acct.dir, name: acct.name, configEnv: acct.name === 'default' ? null : acct.dir };
@@ -497,18 +638,18 @@ export async function accountFigures(acct, opts = {}) {
 /**
  * The highest account on sub-switcher's priority ladder with room (every window under the threshold),
  * optionally of one brand, skipping `except` (keys like "claude/default" or bare names).
- * { brand, name, key, figures } or null. An account with no figure counts as having room only when
- * opts.unknownHasRoom (a ChatGPT account that hasn't run lately).
+ * { brand, name, key, figures } or null. Missing or stale usage is not spare capacity.
  */
 export async function roomFor(brand, opts = {}) {
   const env = opts.env || process.env;
   const { threshold } = settings(env);
   const except = new Set(opts.except || []);
-  for (const a of subs.ladder(env)) {
-    if (brand && a.brand !== brand) continue;
-    if (except.has(subs.keyOf(a)) || except.has(a.name)) continue;
-    const f = await accountFigures(a, { ...opts, background: false }).catch(() => null);
-    if (f ? !over(f, threshold) : opts.unknownHasRoom === true || (opts.unknownHasRoom === 'chatgpt' && a.brand === 'chatgpt')) {
+  const eligible = subs.ladder(env).filter(a =>
+    (!brand || a.brand === brand) && !except.has(subs.keyOf(a)) && !except.has(a.name));
+  const samples = await Promise.all(eligible.map(a => accountFigures(a, { ...opts, background: false }).catch(() => null)));
+  for (const [i, a] of eligible.entries()) {
+    const f = samples[i];
+    if (f && peak(f) && !f.stale && !f.blocked && !f.unauthenticated && !expired(f, opts.now ?? Date.now()) && !over(f, threshold)) {
       return { brand: a.brand, name: a.name, key: subs.keyOf(a), figures: f };
     }
   }
@@ -548,7 +689,7 @@ export async function roomElsewhere(current, threshold, opts = {}) {
   const env = opts.env || process.env;
   const others = opts.others || otherAccounts(env, current);
   const read = await Promise.all(others.map((a) => figures(a, { ...opts, background: false }).catch(() => null)));
-  const ok = read.filter((f) => f && !over(f, threshold)).sort((a, b) => (peak(a)?.used ?? 0) - (peak(b)?.used ?? 0));
+  const ok = read.filter((f) => f && !f.stale && !f.unauthenticated && !expired(f, opts.now ?? Date.now()) && !over(f, threshold)).sort((a, b) => (peak(a)?.used ?? 0) - (peak(b)?.used ?? 0));
   return ok[0] || null;
 }
 
@@ -577,7 +718,7 @@ export function reminderText(f, threshold, room, now = Date.now()) {
   if (p.used >= 95) {
     s = `Plan usage: the ${p.label} window is at ${p.used}% (${when}) on account ${f.account}. The session can be cut off any moment. Spawn only what the unit in hand needs to finish; then write the handoff, start nothing new, and tell the owner the window ${when}.`;
   } else {
-    s = `Plan usage: the ${p.label} window is at ${p.used}% (${when}) on account ${f.account}, past the ${threshold}% line. Finish the unit in hand at a clean boundary; do not start a new wave or unit. Write the handoff and tell the owner the window ${when}.`;
+    s = `Plan usage: the ${p.label} window is at ${p.used}% (${when}) on account ${f.account}, past the ${threshold}% line. Finish the unit in hand at a clean boundary; do not start a new wave or unit on this account. Use rb workers for eligible alternatives. If none remain, write the handoff and tell the owner the window ${when}.`;
   }
   if (room) s += ` Account ${room.account}, next on the ladder, has room (${room.five_hour || room.weekly ? figureWords(room, now) : 'no recent figure'}): /orchestrate and /swarm can hand new work to it (/swarm, Model tiers, Other accounts); moving this session is the owner's call.`;
   return s;
@@ -592,7 +733,7 @@ export async function look(opts = {}) {
     const f = await figures(current, opts);
     let room = null;
     if (f && over(f, threshold)) {
-      const hit = await roomFor(null, { ...opts, env, except: [`claude/${current.name}`], unknownHasRoom: 'chatgpt', budgetMs: Math.min(opts.budgetMs ?? 4000, 2500) }).catch(() => null);
+      const hit = await roomFor(null, { ...opts, env, except: [`claude/${current.name}`], budgetMs: Math.min(opts.budgetMs ?? 4000, 2500) }).catch(() => null);
       if (hit) room = { account: hit.brand === 'claude' ? hit.name : `chatgpt/${hit.name}`, five_hour: hit.figures?.five_hour ?? null, weekly: hit.figures?.weekly ?? null, brand: hit.brand, name: hit.name };
     }
     return { figures: f, threshold, room };
@@ -620,16 +761,23 @@ if (isMain) {
       await figures(currentAccount(), { fresh: true, budgetMs: 8000 });
     } else if (args.includes('--all')) {
       const { threshold } = settings();
-      for (const a of subs.accounts()) {
-        const f = await accountFigures(a, { fresh: args.includes('--fresh'), budgetMs: 5000 });
-        const mark = subs.activeName(a.brand) === a.name ? '* ' : '  ';
-        const who = a.brand === 'claude' ? a.name : `chatgpt ${a.name}`;
-        if (f) process.stdout.write(`${mark}${who}: ${figureWords(f)}${f.age ? ` (as of ${f.age})` : ''}${over(f, threshold) ? ` (past ${threshold}%)` : ''}\n`);
-      }
-      const agy = await antigravityFigures({ fresh: args.includes('--fresh'), budgetMs: 5000 });
-      if (agy?.groups?.length) {
-        for (const g of agy.groups) {
-          process.stdout.write(`  antigravity ${g.plan}: ${figureWords(g)}${over(g, threshold) ? ` (past ${threshold}%)` : ''}\n`);
+      const options = { fresh: args.includes('--fresh'), budgetMs: 5000 };
+      if (args.includes('--json')) {
+        process.stdout.write(JSON.stringify(await workerSubscriptions(options)) + '\n');
+      } else {
+        const [figuresByAccount, agy] = await Promise.all([
+          Promise.all(subs.accounts().map(async a => [a, await accountFigures(a, options).catch(() => null)])),
+          antigravityFigures(options),
+        ]);
+        for (const [a, f] of figuresByAccount) {
+          const mark = subs.activeName(a.brand) === a.name ? '* ' : '  ';
+          const who = a.brand === 'claude' ? a.name : `chatgpt ${a.name}`;
+          if (f) process.stdout.write(`${mark}${who}: ${figureWords(f)}${f.age ? ` (as of ${f.age})` : ''}${over(f, threshold) ? ` (past ${threshold}%)` : ''}\n`);
+        }
+        if (agy?.groups?.length) {
+          for (const g of agy.groups) {
+            process.stdout.write(`  antigravity ${g.plan}: ${figureWords(g)}${over(g, threshold) ? ` (past ${threshold}%)` : ''}\n`);
+          }
         }
       }
     } else {

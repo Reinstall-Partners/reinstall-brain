@@ -180,9 +180,11 @@ guard('project memory', () => {
 // ---- plan usage: one line (hooks/usage.mjs); nothing when there is no figure ----
 // A minute-old cache answers at once; else a live read gets a second, then a figure up to half an hour old
 // does and a background refresh fills the cache for the next read. Claude and Antigravity/Gemini accounts.
-const usageLine = AGENT !== 'claude' && !IS_ANTIGRAVITY ? '' : await (async () => {
+const usageLine = await (async () => {
   try {
     const u = await import(new URL('./usage.mjs', import.meta.url));
+    u.warmSubscriptions();
+    if (AGENT !== 'claude' && !IS_ANTIGRAVITY) return '';
     if (IS_ANTIGRAVITY) {
       const figures = await u.antigravityFigures({ budgetMs: 1500, staleMs: 30 * 60_000 });
       return u.sessionLine(figures, u.settings().threshold, null);
