@@ -18,7 +18,7 @@ run the same level unless the point of the run is to compare levels.
 
 ## Known models (December 2026)
 
-Claude models are given as aliases, which Claude Code resolves to the latest public version on the Anthropic API, so this list never needs a version bump. `peer.mjs` records the id that actually ran in `run.json` as `resolved_model`. OpenAI names are still explicit ids.
+Claude models are given as aliases, which Claude Code resolves to the latest public version on the Anthropic API, so this list never needs a version bump. `peer.mjs` records `resolved_model` when known. Multiple entries in `usage_models` alone leave the primary model unknown. OpenAI names are still explicit ids.
 
 | Provider | Model (Claude: alias) | Notes |
 |---|---|---|

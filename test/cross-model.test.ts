@@ -1,7 +1,7 @@
 // @ts-nocheck: exercises a plain .mjs module (Node standard library only)
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { parseArgs, buildCommand, buildPrompt } from '../skills/cross-model/scripts/peer.mjs';
+import { parseArgs, buildCommand, buildPrompt, reportedModel } from '../skills/cross-model/scripts/peer.mjs';
 
 const base = ['--model', 'm', '--effort', 'high', '--prompt', 'p', '--out', '/tmp/out'];
 
@@ -105,6 +105,9 @@ test('Antigravity supports streamed input, status and structured answers, with n
   assert.equal(call.bin,'agy');
   assert.deepEqual(call.args.slice(0,8),['--input-format','stream-json','--output-format','stream-json','--model','m','--effort','high']);
   assert.equal(call.args[9],'plan');
+  assert.ok(!call.args.includes('--disable-slash-commands'));
+  assert.equal(buildCommand({...a,sandbox:'write'},{}).args[9],'accept-edits');
+  assert.equal(buildPrompt(a,' /ci'), 'Assignment text:\n /ci');
   await assert.rejects(resolveAccount({...a,account:'other'}),/default account/);
   assert.throws(() => agyResult('{"event":"init"}'),/missing/);
   assert.equal(agyResult('{"event":"result","result":{"status":"ERROR"}}').is_error,true);
@@ -149,4 +152,11 @@ test('standalone peer reports timeout, missing binary and structured success wit
     assert.equal(run('success').exit,0);
     assert.equal(fs.readFileSync(path.join(root,'success','output.md'),'utf8'),'hello');
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
+});
+
+test('usage by multiple models does not identify the primary model', () => {
+  const modelUsage = {small:{},large:{}};
+  assert.equal(reportedModel({modelUsage}), undefined);
+  assert.equal(reportedModel({modelUsage,model:'large'}), 'large');
+  assert.equal(reportedModel({modelUsage:{small:{}}}), 'small');
 });

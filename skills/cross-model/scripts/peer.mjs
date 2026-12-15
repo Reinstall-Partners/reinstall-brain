@@ -98,7 +98,9 @@ export function codexBin(env = process.env) {
 
 // The prompt each CLI receives on stdin.
 export function buildPrompt(a, base) {
-  let p = base;
+  // Antigravity ignores --mode when slash expansion is disabled. Keep literal
+  // briefs from being interpreted as a leading slash command instead.
+  let p = a.provider === 'antigravity' && /^\s*\//.test(base) ? 'Assignment text:\n' + base : base;
   if (a.provider === 'antigravity' && a.image.length)
     p += '\nInspect these local images before answering. Report if unavailable.\n' + a.image.join('\n');
   if (a.provider === 'anthropic' && a.image.length) {
@@ -112,8 +114,7 @@ export function buildPrompt(a, base) {
 export function buildCommand(a, env = process.env) {
   if (a.provider === 'antigravity') {
     const args = ['--input-format', 'stream-json', '--output-format', 'stream-json',
-      '--model', a.model, '--effort', a.effort, '--mode', a.sandbox === 'write' ? 'accept-edits' : 'plan',
-      '--disable-slash-commands'];
+      '--model', a.model, '--effort', a.effort, '--mode', a.sandbox === 'write' ? 'accept-edits' : 'plan'];
     for (const d of new Set([...a.addDir, ...a.image.map(f => path.dirname(f))])) args.push('--add-dir', d);
     if (a.schema) args.push('--json-schema', a.schema);
     return {bin: env.AGY_BIN || 'agy', args};
@@ -136,6 +137,11 @@ export function buildCommand(a, env = process.env) {
   if (a.schema) args.push('--json-schema', fs.readFileSync(a.schema, 'utf8'));
   if (a.sandbox === 'write') args.push('--permission-mode', 'acceptEdits');
   return { bin: env.CLAUDE_BIN || 'claude', args };
+}
+
+export function reportedModel(d) {
+  const models = Object.keys(d.modelUsage || {});
+  return d.model || (models.length === 1 ? models[0] : undefined);
 }
 
 export function agyResult(stdout) {
@@ -214,8 +220,9 @@ async function main() {
       const d = a.provider === 'antigravity' ? agyResult(stdout) : JSON.parse(stdout);
       fs.writeFileSync(path.join(a.out, 'output.md'), d.result ?? '');
       if (d.structured_output) fs.writeFileSync(path.join(a.out, 'output.json'), JSON.stringify(d.structured_output, null, 2));
-      // An alias hides the version; the run record keeps the id that really ran.
-      run.resolved_model = d.model || Object.keys(d.modelUsage || {}).join(',') || undefined;
+      // Auxiliary calls can appear in the usage breakdown alongside the main model.
+      run.resolved_model = reportedModel(d);
+      if (d.modelUsage) run.usage_models = Object.keys(d.modelUsage);
       Object.assign(run, { is_error: d.is_error, turns: d.num_turns, usage: d.usage, cost_usd_reported: d.total_cost_usd,
         permission_denials: d.permission_denials });
       if (d.is_error && code === 0) run.exit = 1;

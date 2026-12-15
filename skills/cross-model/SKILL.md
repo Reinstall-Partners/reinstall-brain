@@ -30,7 +30,7 @@ the run's record and writes the comparison. Use the shared [delegation policy](.
 - **mode**: `team`, `compete` or `send`. When the owner names one model and a job and no mode
   ("use /cross-model to have ChatGPT generate…"), it is `send`: do not ask for a second participant.
 - **`--with <model>:<effort>`**, once per participant: e.g. `--with fable:high --with
-  gpt-6.2-astra:high`. Claude models are always the aliases `fable`, `opus`, `sonnet`, `haiku` (never a dated id), so a run uses the latest public version; `run.json` records the exact id that ran (`resolved_model`). Model names and the reasoning levels each CLI takes are in `models.md`. The
+  gpt-6.2-astra:high`. Claude models are always the aliases `fable`, `opus`, `sonnet`, `haiku` (never a dated id), so a run uses the latest public version; `run.json` records the served model when identifiable (`resolved_model`). Model names and the reasoning levels each CLI takes are in `models.md`. The
   provider follows from the model (`fable`, `opus`, `sonnet`, `haiku` and `claude-*` are Anthropic; `gpt-*`, `o*`, `codex-*` are OpenAI, Gemini models use Antigravity).
 - **Accounts**: a participant may name one of the machine's subscription accounts (`/sub-switcher`):
   `--with work/opus:high`, `--with chatgpt-2/gpt-6.2-astra:high`. Left out, it runs on its CLI's default
