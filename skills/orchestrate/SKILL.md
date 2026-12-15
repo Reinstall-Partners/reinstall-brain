@@ -71,7 +71,7 @@ it, and keep going. For example:
 - which of two workable fixes to use inside one module, a file or test layout, the wording of a
   status line or an error;
 - the order of a plan's next items, or which model a piece of work goes to;
-- anything a recorded decision or house rule already answers.
+- anything a recorded decision or project rule already answers.
 
 **Park, critical** (`/plan`, **Batches**): irreversible, outward-facing, a security or data exposure,
 money, or reversing an explicit owner decision. That item waits for a yes or no; everything that does
@@ -81,8 +81,8 @@ not depend on it carries on.
 stake, bring it to the owner as a discussion, not a yes/no: what you see, two or three directions with
 what each costs and rules out, your leaning, and questions back. Agents on unrelated work keep running
 meanwhile. For example:
-- tooling or a design others will build on: a shared kit skill, a framework module's interface, a
-  schema many features will read, anything for the whole firm or several clients;
+- tooling or a design others will build on: a shared skill, a framework module's interface, a
+  schema many features will read, anything for the whole team or several projects;
 - the direction of something people will see: a new screen's look, a proposal's angle, a page's voice;
 - strategy: re-scoping or dropping a phase, changing a data source or vendor, choosing between paths
   whose costs play out over months.

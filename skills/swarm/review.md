@@ -49,7 +49,7 @@ a checkout, and use the answer for the whole session.
 
 ### V4 — Take the hold, then tell the orchestrator
 
-- **Hold before serving.** Insert one `swarm_holds` row per tag (`reinstall-brain kitdb swarm "INSERT INTO swarm_holds (run_id, tag, holder, detail) VALUES …"`):
+- **Hold before serving.** Insert one `swarm_holds` row per tag (`reinstall-brain localdb swarm "INSERT INTO swarm_holds (run_id, tag, holder, detail) VALUES …"`):
   - one for each app served (`reviewStack.tag`);
   - one for each tag in `reviewStack.holdAlso`, such as a local database, so that nothing resets the
     fixtures mid-review.

@@ -12,7 +12,7 @@ types and fields, links).
 | Record types (note, decision, question, insight, task, milestone, goal) | `docs/brain-spec.md` (Core types) | `templates/brain/README.md`, `skills/brain/SKILL.md` |
 | Merge safety, worktrees share one brain | `docs/brain-spec.md` (Principles, Layout) | `README.md` |
 | The index | `docs/brain-spec.md` (The index) | `guide/session.md` |
-| Kits, registered types, kit folders, `schema: loose` | `docs/brain-spec.md` (Extending a brain) | `README.md` |
+| Extending a brain: registered types, workflow folders, `schema: loose` | `docs/brain-spec.md` (Extending a brain) | `README.md` |
 | Plans and phases | `docs/brain-spec.md` (Plans and phases) | `templates/hub/HUB.md`, `skills/hub/SKILL.md` |
 | What a hub is, hub and spoke, why, the demo | `docs/hub.md` | `README.md`, `docs/brain-spec.md` (Hub), `templates/hub/HUB.md` |
 | Ranking: projects, goals, plans, pins | `docs/brain-spec.md` (Hub) | `docs/hub.md`, `templates/hub/HUB.md`, `skills/hub/SKILL.md` |

@@ -6,7 +6,7 @@ import { CORE_TYPES } from './record.js';
 
 /**
  * Built-in types whose records live in a folder of their own under brain/ (searched recursively) and may
- * be named freely, like a kit's `path` type: `epic` files are `brain/epics/NNN_YYYY-MM-DD_<slug>.md` (the
+ * be named freely, like a registered `path` type: `epic` files are `brain/epics/NNN_YYYY-MM-DD_<slug>.md` (the
  * /epic skill), and `swarm-run` records sit anywhere under `brain/swarm/` (the /swarm skill). A brain.yaml that still registers one of them (written before it was built in) is harmless:
  * its entry points at the same folder.
  */
@@ -22,9 +22,8 @@ export interface TypeDef {
   name: string;
   /** Folder under brain/records/ (default <name>s). */
   folder: string;
-  /** Instead of folder: a kit-owned folder relative to brain/, searched recursively. */
+  /** Instead of folder: a folder relative to brain/ that a tool owns, searched recursively. */
   path?: string;
-  kit?: string;
   /** `loose`: files written by another tool (e.g. Claude Code memory). Indexed and searchable, never linted for brain fields. */
   schema?: 'record' | 'loose';
 }
@@ -107,7 +106,6 @@ export function loadConfig(brainDir: string): BrainConfig {
           name: String(t.name),
           folder: String(t.folder ?? `${t.name}s`),
           path: t.path ? String(t.path) : undefined,
-          kit: t.kit ? String(t.kit) : undefined,
           schema: t.schema === 'loose' ? 'loose' : 'record',
         }))
       : [],

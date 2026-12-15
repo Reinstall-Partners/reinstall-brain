@@ -17,7 +17,7 @@ it.skipIf(!havePython || process.platform === 'win32')('resumes a parallel pair 
     call('git','init','-q');
     call(exe,'init');
     call('python3',path.join(swarm,'swarm_db.py'),'init');
-    const db = (sql:string) => call(exe,'kitdb','swarm',sql);
+    const db = (sql:string) => call(exe,'localdb','swarm',sql);
     const attempt = (...args:string[]) => JSON.parse(call('python3',path.join(swarm,'attempt.py'),...args));
     db("INSERT INTO swarm_runs(plan_id,plan_path,status) VALUES('001','plan.md','running');" +
        "INSERT INTO swarm_units(run_id,unit_key,title,depends_on,resources) VALUES (1,'A','A','','db'),(1,'B','B','','ui'),(1,'C','C','A,B','db'),(1,'D','D','','db')");

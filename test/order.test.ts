@@ -175,7 +175,7 @@ describe('plans as one item', () => {
 
 describe('phase 6: managed tasks, goals kept out of ranking, kit offer, kept sections', async () => {
   const { goals, connectRepo, readPrioritiesFile } = await import('../src/core/hub.js');
-  it('carries managed_by, keeps ranking:off goals out of the waiting list, offers the kit, and keeps unknown sections', async () => {
+  it('carries managed_by, keeps ranking:off goals out of the waiting list, ignores unknown hub keys, and keeps unknown sections', async () => {
     const base = mkdtempSync(path.join(os.tmpdir(), 'rb-p6-'));
     const acme = repo('acme', base);
     const fresh = repo('fresh', base);
@@ -194,10 +194,8 @@ describe('phase 6: managed tasks, goals kept out of ranking, kit offer, kept sec
     expect(g.unranked.map((x) => x.title)).toEqual(['Project goal']);
     expect(g.not_ranked.map((x) => x.title)).toEqual(['Personal goal']);
 
-    expect(connectRepo(hub, fresh).kit).toEqual({ install: 'node ~/kit/install.mjs' });
-    mkdirSync(path.join(acme, '.claude'), { recursive: true });
-    writeFileSync(path.join(acme, '.claude', 'kit-installed.json'), '{}');
-    expect(connectRepo(hub, acme).kit).toBeNull();
+    // An older hub's install block is ignored: connect neither reads nor reports it.
+    expect(connectRepo(hub, fresh)).not.toHaveProperty('kit');
 
     const file = path.join(hubRoot, 'brain', 'priorities.md');
     writeFileSync(file, `# Priorities\n\n## Notes\n\nKeep this paragraph.\n- acme/zzzz is mentioned here, not pinned\n`);

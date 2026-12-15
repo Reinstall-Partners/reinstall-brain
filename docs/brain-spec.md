@@ -8,8 +8,8 @@ and safer to use, but a brain must stay fully usable with only a text editor.
 
 A brain may keep its own order of work: its goals ranked and a few tasks pinned, in
 `brain/priorities.md` (see [Order](#order)). A **hub** is a brain that also connects other brains, its
-**spokes**, and holds one person's ranking of what matters across all of them (see [Hub](#hub)). A **kit** is a set of skills, hooks and scripts that a team layers
-on brains for its own workflows (planning, research, agent swarms); the core never needs one (see
+**spokes**, and holds one person's ranking of what matters across all of them (see [Hub](#hub)). Teams may
+layer their own skills, hooks and scripts on brains for their workflows; the core never needs them (see
 [Extending a brain](#extending-a-brain)).
 
 ## Principles
@@ -25,7 +25,7 @@ on brains for its own workflows (planning, research, agent swarms); the core nev
    per brain, `brain/priorities.md`, never in a field: a brain's own order there, and a hub's order
    across its spokes in the hub's.
 5. **Primitives, not workflows.** The core defines records and how to find them. Workflows such as
-   planning, research or agent swarms are built on top by kits, using the extension points below.
+   planning, research or agent swarms are built on top, using the extension points below.
 
 ## Layout
 
@@ -46,9 +46,9 @@ on brains for its own workflows (planning, research, agent swarms); the core nev
     ├── priorities.md    optional: this brain's own order (ranked goals, pinned tasks; see Order)
     ├── epics/           optional: epic records, the order across many plans (see Epics)
     ├── swarm/           optional: swarm-run records, one per finished /swarm run (see Epics)
-    ├── <kit folders>/   optional folders owned by kits (for example plans/, research/)
+    ├── <tool folders>/  optional folders a workflow owns (for example plans/, research/)
     ├── .gitignore       contains `.local/`
-    └── .local/          NOT committed: index.db, progress.jsonl (live progress), jobs/ (job monitors' logs) and any kit's live state
+    └── .local/          NOT committed: index.db, progress.jsonl (live progress), jobs/ (job monitors' logs) and any skill's live state
 ```
 
 The folder is named `brain/`, not `.brain/`. Search tools such as ripgrep skip hidden folders by
@@ -184,7 +184,7 @@ concurrent updates mergeable.
 ### Epics
 
 `epic` is built in too, but its records live in their own folder, `brain/epics/` (subfolders are
-scopes), and are named freely like a kit's `path` type (see [Extending a brain](#extending-a-brain)):
+scopes), and are named freely like a registered `path` type (see [Extending a brain](#extending-a-brain)):
 `brain/epics/NNN_YYYY-MM-DD_<slug>.md`. An epic is one file that puts many plans in one order: tracks of
 slices, the owner's queue, what is parked, a decision log. It carries `meta.epic_id` (`'001'`, or
 `<scope>-001`) and the tags `epic` and `epic-NNN`; every task that carries a slice's place in its order
@@ -194,7 +194,7 @@ still list it under `types:` with `path: epics`: that entry is harmless.
 
 `swarm-run` is built in the same way: one record per finished `/swarm` run, anywhere under
 `brain/swarm/`, written by the `/swarm` skill (its live state stays in `brain/.local/swarm.db`, through
-`reinstall-brain kitdb swarm`). An older `types:` entry for it is harmless too.
+`reinstall-brain localdb swarm`). An older `types:` entry for it is harmless too.
 
 ## brain.yaml
 
@@ -208,15 +208,10 @@ scopes:                   # optional: monorepo sub-projects records may name
 types:                    # optional: extra record types (see Extending)
   - name: memory
     folder: memories        # records in brain/records/memories/
-    kit: example-kit
-  - name: swarm-run
-    path: swarm             # records anywhere under brain/swarm/ (a kit-owned folder)
-    kit: example-kit
+  - name: research-note
+    path: research          # records anywhere under brain/research/ (a folder a workflow owns)
 hub: true                 # hubs only (see Hub)
 spokes: []                # hubs only (see Hub); older hubs: connects:
-kit:                      # hubs only, optional: the toolkit its projects use
-  install: node ~/path/to/kit/install.mjs
-  marker: .claude/kit-installed.json
 settings:                 # optional: this project's settings for the brain's skills (see below)
   rules:
     epic: Keep every epic to three tracks at most.
@@ -234,23 +229,23 @@ finished items and provisional), `meter.width` (agents on one item at once, defa
 while no agent runs; an item's session hours are its agent hours / width × this) and `meter.owner` (who
 the owner's queue items `O<n>` wait on, and the name `needs <owner>` reads as) are read by
 `reinstall-brain meter`, which says whether its hours are the measured defaults or the settings (JSON:
-`hours_per_size.from`, `measured-default` or `settings`). A project set up before these skills shipped with the brain may keep the same keys
-(`plan`, `swarm`, `prune`, `issues`, `rules`) in `.claude/kit.json`: they are still read, and
-`settings:` wins key by key where both set one.
+`hours_per_size.from`, `measured-default` or `settings`). `clearCache.*` (`/disk`), `commit.author` and
+`subtrees.*` (`/commit`) live here too. `settings:` is the only place the skills read: unknown keys
+elsewhere in `brain.yaml`, and on a registered type, are ignored.
 
 ## Extending a brain
 
-Kits build workflows on a brain without changing the core:
+Workflows build on a brain without changing the core:
 
 - **Register a record type** in `brain.yaml` under `types`. Its records live in
-  `brain/records/<folder>/`, or, with `path` instead of `folder`, anywhere under a kit-owned folder
+  `brain/records/<folder>/`, or, with `path` instead of `folder`, anywhere under a folder the workflow owns,
   `brain/<path>/`. They use the same file format and core fields, and are indexed and searched like
   core records. A record under a `path` folder may be named freely (for example
   `brain/swarm/<run-id>/run.md`); its `id` field is what identifies it.
 - **Own a folder** at `brain/<folder>/` for long documents or structured output, such as
-  `brain/plans/` or `brain/research/`. The index ignores kit folders unless a registered type points
+  `brain/plans/` or `brain/research/`. The index ignores these folders unless a registered type points
   at them. Records link to these documents with `docs`.
-- **Keep live state in `brain/.local/<kit>.db`** or similar. Anything under `.local/` is local to the
+- **Keep live state in `brain/.local/<name>.db`** (`reinstall-brain localdb <name> "<sql>"`) or similar. Anything under `.local/` is local to the
   machine, never committed, and never treated as truth by other tools.
 
 - **Index another tool's files** with `schema: loose` on a registered type, for example Claude Code's
@@ -258,12 +253,12 @@ Kits build workflows on a brain without changing the core:
   searchable but never linted: their id is `<type>:<file name>`, the title comes from `title`,
   `name`, the first heading or the file name, and files without frontmatter are indexed whole.
 
-A kit must not write fields with core meanings for other purposes, and must not store data only in
+A workflow must not write fields with core meanings for other purposes, and must not store data only in
 `.local/` that other people need to see.
 
 ## Plans and phases
 
-A plan is a long piece of work written as one markdown document in a kit folder, usually
+A plan is a long piece of work written as one markdown document in a workflow's folder, usually
 `brain/plans/` (a team may group plans in subfolders, such as `brain/plans/<project>/`). The core does not
 define what a plan says, only how tasks point at it, because a hub groups and orders work by plan:
 

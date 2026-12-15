@@ -124,7 +124,6 @@ async function main(argv: string[]): Promise<number> {
       console.log(`${r.already ? 'already connected' : 'connected'}: ${r.name} (${r.root})${r.createdBrain ? ', with a new brain' : ''}`);
       const w = formatWire(r.wired);
       if (w) console.log(w);
-      if (r.kit) console.log(`[kit] this hub's kit is not installed there yet. To install it: cd ${r.root} && ${r.kit.install}`);
     });
     return 0;
   }

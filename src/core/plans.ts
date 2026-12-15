@@ -101,7 +101,7 @@ export function fenceMask(lines: string[]): boolean[] {
 }
 
 /**
- * Read a plan file loosely: every marker is optional, so a plan written without any kit still reads.
+ * Read a plan file loosely: every marker is optional, so a plan written by hand still reads.
  * Phases are headings `## Phase N …` (`###`, `####` too); a phase is done when a line under it starts
  * `**Status:** done`; items are `- [ ]` / `- [x]` lines under a phase.
  */

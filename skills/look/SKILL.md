@@ -276,7 +276,7 @@ curl -s http://127.0.0.1:<port>/json/list    # its tabs
 - **The user signs in by hand.** The login is that profile's own cookie and survives a restart, so
   it is done once per profile.
 - **Attach, don't launch.** Read its tabs over CDP (`puppeteer.connect({browserURL:
-  'http://127.0.0.1:<port>'})`, or the `/json` endpoints). Read and save what the user asked for.
+  'http://127.0.0.1:<port>'})`, or its `http://127.0.0.1:<port>/json` endpoints). Read and save what the user asked for.
   Do not click or navigate the user's signed-in tabs: the viewport rule below applies here too.
 - **Close it with Cmd-Q or `Browser.close`, never a kill.** A kill can leave the sign-in unwritten.
 

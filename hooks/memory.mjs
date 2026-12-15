@@ -98,7 +98,6 @@ function trackedPaths(root, rels) {
 //   - the default folder becomes a link to the same place, so anything still using it (a worktree
 //     shares the main checkout's default) lands in the brain too. Memories already there are copied
 //     across first, never overwriting, and the old folder is kept as memory.moved-<time>.
-//   - the old kit's location, .claude/memory, is moved into brain/memory.
 // brain.yaml "memory": {"inRepo": false} turns it off. A PUBLIC GitHub repo is left alone unless
 // inRepo is true, since memories hold personal notes.
 
@@ -141,11 +140,8 @@ export function ensureMemory(root, { dryRun = false, install = false } = {}) {
   const cfg = parse(fs.readFileSync(config, 'utf8')) || {};
   const custom = cfg.types?.find(t => t.name === 'memory');
   if (custom && (custom.path !== 'memory' || custom.schema !== 'loose')) return out('custom');
-  const legacy = readJson(path.join(root, '.claude', 'kit.json'), {});
-  cfg.memory ??= legacy?.memory;
   const inRepo = cfg.memory && typeof cfg.memory === 'object' ? cfg.memory.inRepo : null;
   const memDir = path.join(root, 'brain', 'memory');
-  const oldDir = path.join(root, '.claude', 'memory');
   const localSettings = path.join(root, '.claude', 'settings.local.json');
 
   if (inRepo === false) {
@@ -173,8 +169,7 @@ export function ensureMemory(root, { dryRun = false, install = false } = {}) {
   }
   const cur = typeof settings.autoMemoryDirectory === 'string' ? path.resolve(expandHome(settings.autoMemoryDirectory)) : null;
   const ours = cur && norm(cur) === norm(memDir);
-  const oldKit = cur && norm(cur) === norm(oldDir);
-  if (cur && !ours && !oldKit) {
+  if (cur && !ours) {
     lines.push(`autoMemoryDirectory already points at ${tilde(cur)}: left alone`);
     return out('custom');
   }
@@ -183,8 +178,6 @@ export function ensureMemory(root, { dryRun = false, install = false } = {}) {
     return out('blocked');
   }
   if (inRepo !== true && (!ours || install)) {
-    const previous = readJson(path.join(root, '.claude', 'kit-installed.json'))?.memory;
-    if (previous === 'public') return out('public');
     const vis = githubVisibility(root);
     if (vis === 'PUBLIC' || vis === 'UNKNOWN') {
       lines.push('left in Claude Code\'s config folder: origin is public or its visibility could not be checked and memories hold personal notes. To keep them in brain/memory anyway, set "memory": {"inRepo": true} in brain/brain.yaml');
@@ -192,19 +185,7 @@ export function ensureMemory(root, { dryRun = false, install = false } = {}) {
     }
   }
 
-  if (!fs.existsSync(memDir) && !dryRun) {
-    const oldSt = lstat(oldDir);
-    if (oldSt && oldSt.isDirectory() && !isLink(oldSt)) {
-      fs.renameSync(oldDir, memDir);
-      lines.push('moved .claude/memory (the old kit\'s place) to brain/memory');
-    } else fs.mkdirSync(memDir, { recursive: true });
-  } else {
-    const oldSt = lstat(oldDir);
-    if (oldSt && oldSt.isDirectory() && !isLink(oldSt)) {
-      const n = copyMissing(oldDir, memDir, dryRun);
-      lines.push(`.claude/memory still exists (the old kit's place)${n ? `: copied ${n} file(s) brain/memory lacked` : ''}. Remove it once you have checked brain/memory`);
-    }
-  }
+  if (!fs.existsSync(memDir) && !dryRun) fs.mkdirSync(memDir, { recursive: true });
   if (!ours) {
     if (!dryRun && gd && git(root, 'check-ignore', '.claude/settings.local.json') === null) {
       // Older wired checkouts lack the local settings exclusion. Keep it across unwire too.
@@ -230,7 +211,7 @@ export function ensureMemory(root, { dryRun = false, install = false } = {}) {
       // already linked
     } else if (st && isLink(st)) {
       const dangling = !fs.existsSync(def);
-      if (dangling || norm(tgt) === norm(oldDir)) {
+      if (dangling) {
         if (!dryRun) {
           removeLink(def);
           linkDir(memDir, def);

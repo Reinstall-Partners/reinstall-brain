@@ -14,7 +14,7 @@ import { cleanup } from './cleanup.js';
 import { refreshCommand, showRefresh } from './refresh.js';
 import { planCommand, syncEpic, runCheck } from './workflow.js';
 import { VERSION } from '../core/version.js';
-import { readSettings, getSetting, LEGACY_SETTINGS } from '../core/settings.js';
+import { readSettings, getSetting } from '../core/settings.js';
 import { meter } from '../core/meter.js';
 import { meterOverview, overviewJson } from '../core/meter-hub.js';
 import { subsSuffix } from '../core/meter-subs.js';
@@ -135,11 +135,11 @@ Maintain
                                      goals; a hub's ranking), for agents with no session hook
   where                              print the brain this folder uses
   settings [<key>] [--json]          this project's settings for the brain's skills (rules.epic, swarm.maxAgents…):
-                                     brain.yaml's settings:, over the older .claude/kit.json keys; nothing when unset
+                                     brain.yaml's settings:; nothing when unset
   feedback "<what>" [--body TEXT|--body-file F] [--kind bug|nit|idea] [--command CMD] [--yes]
                                      report a rough edge to this tool's GitHub repo, as you (your gh login),
                                      with version and OS. Shows the issue; files it only with --yes
-  kitdb <name> "<sql>" [--json]      read/write SQL on a kit's own live-state database, brain/.local/<name>.db
+  localdb <name> "<sql>" [--json]    read/write SQL on a skill's own live-state database, brain/.local/<name>.db
   doctor [--fetch]                   check this machine can run the brain, and that it runs the clone's current
                                      build, level with GitHub (--fetch checks GitHub now), with no other copy on PATH
   version
@@ -328,9 +328,9 @@ async function main(argv: string[]): Promise<number> {
       run(process.execPath, [path.join(pkg, 'dist', 'cli', 'hub.js'), 'sync', '--all']);
       return 0;
     }
-    case 'kitdb': {
+    case 'localdb': {
       const [name, ...sqlParts] = pos;
-      if (!name || !/^[a-z0-9-]+$/.test(name) || !sqlParts.length) throw new Error('usage: reinstall-brain kitdb <name> "<sql>"');
+      if (!name || !/^[a-z0-9-]+$/.test(name) || !sqlParts.length) throw new Error('usage: reinstall-brain localdb <name> "<sql>"');
       const brain = requireBrain();
       mkdirSync(path.join(brain.dir, '.local'), { recursive: true });
       const db = await openDb(path.join(brain.dir, '.local', `${name}.db`));
@@ -410,7 +410,6 @@ async function main(argv: string[]): Promise<number> {
       const v = getSetting(s, pos[0]);
       if (json) console.log(JSON.stringify(v ?? null, null, 2));
       else if (v !== undefined) console.log(typeof v === 'string' ? v : JSON.stringify(v, null, 2));
-      if (!json && !pos[0] && s.legacy.length) console.error(`(${s.legacy.join(', ')} read from ${LEGACY_SETTINGS}; brain.yaml's settings: is their home)`);
       return 0;
     }
   }

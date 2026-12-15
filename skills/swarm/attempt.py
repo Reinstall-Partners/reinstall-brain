@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Reserve, checkpoint and reconcile swarm workers through Brain's local kitdb."""
+"""Reserve, checkpoint and reconcile swarm workers through Brain's local localdb."""
 import argparse
 import json
 import os
 import uuid
-from swarm_db import kitdb, lit
+from swarm_db import localdb, lit
 
 
 def keys(value):
@@ -12,7 +12,7 @@ def keys(value):
 
 
 def inspect(run_id, stacked=False):
-    units = kitdb(f"""SELECT u.*, run.status AS run_status, coalesce(r.revision,0) AS revision, a.token, a.host, a.owner, a.base, a.worker, a.checkout,
+    units = localdb(f"""SELECT u.*, run.status AS run_status, coalesce(r.revision,0) AS revision, a.token, a.host, a.owner, a.base, a.worker, a.checkout,
         a.checkpoint, a.evidence, a.at FROM swarm_units u
         JOIN swarm_runs run ON run.id=u.run_id
         LEFT JOIN swarm_revisions r ON r.run_id=u.run_id
@@ -43,7 +43,7 @@ def reserve(args):
         raise SystemExit("unit is missing, busy or waiting on dependencies")
     token = uuid.uuid4().hex
     # Compare the snapshot under a write lock so racing leads cannot reserve conflicting resources.
-    kitdb(f"""BEGIN IMMEDIATE;
+    localdb(f"""BEGIN IMMEDIATE;
         INSERT INTO swarm_attempts(token,unit_id,host,owner,base)
         SELECT {lit(token)},{unit['id']},{lit(args.host)},{lit(args.owner)},{lit(args.base)}
         WHERE EXISTS (SELECT 1 FROM swarm_runs WHERE id={args.run} AND status='running')
@@ -51,7 +51,7 @@ def reserve(args):
         UPDATE swarm_units SET status='working',updated_at=datetime('now','localtime')
         WHERE id={unit['id']} AND EXISTS (SELECT 1 FROM swarm_attempts WHERE token={lit(token)});
         COMMIT;""")
-    if not kitdb(f"SELECT token FROM swarm_attempts WHERE token={lit(token)} AND closed_at IS NULL", True):
+    if not localdb(f"SELECT token FROM swarm_attempts WHERE token={lit(token)} AND closed_at IS NULL", True):
         raise SystemExit("run changed, inspect again")
     return {"token": token, "unit": args.unit}
 
@@ -65,8 +65,8 @@ def checkpoint(args):
         if value:
             fields.append(field + "=" + lit(value))
     active = f"token={lit(args.token)} AND closed_at IS NULL"
-    # kitdb returns rows for a WITH statement. A superseded token cannot update a new attempt.
-    rows = kitdb(f"""WITH current_attempt AS (SELECT token FROM swarm_attempts WHERE {active})
+    # localdb returns rows for a WITH statement. A superseded token cannot update a new attempt.
+    rows = localdb(f"""WITH current_attempt AS (SELECT token FROM swarm_attempts WHERE {active})
         UPDATE swarm_attempts SET {','.join(fields)} WHERE token IN current_attempt RETURNING unit_id""", True)
     if not rows:
         raise SystemExit("attempt is closed or unknown, discard stale output")

@@ -65,7 +65,7 @@ describe('docs match the code', () => {
     const missing = [
       ...[...brainCmds].filter((c) => !new RegExp(`reinstall-brain ${c}\\b`).test(all)).map((c) => `reinstall-brain ${c}`),
       ...[...hubCmds].filter((c) => !new RegExp(`reinstall-hub ${c}\\b`).test(all)).map((c) => `reinstall-hub ${c}`),
-    ].filter((c) => !/ (version|index|kitdb|where)$/.test(c));
+    ].filter((c) => !/ (version|index|localdb|where)$/.test(c));
     expect(missing).toEqual([]);
   });
 
@@ -92,9 +92,23 @@ describe('docs match the code', () => {
       if (statSync(abs).isDirectory()) for (const n of readdirSync(abs)) add(path.join(rel, n));
       else if (!/__pycache__|\.pyc$/.test(rel)) files.push(rel);
     };
-    for (const f of [...shipped, 'src', 'templates']) add(f);
-    const bad = files.filter((f) => /reinstall-kit|\.reinstall-kit|config\/reinstall-kit/.test(readFileSync(path.join(ROOT, f), 'utf8')));
+    for (const f of [...shipped, 'src', 'templates', 'docs']) add(f);
+    // No layer on top is named at all: not its word, its files, its commands or its folders. The word is
+    // matched whole, so "skit" and "kitchen" pass.
+    const named = /\bkits?\b|kitdb|kit\.json|kit-installed|reinstall-kit/i;
+    const bad = files.filter((f) => named.test(readFileSync(path.join(ROOT, f), 'utf8')));
     expect(bad).toEqual([]);
+
+    // Every slash command a document names is a skill this package ships, or the host's own command.
+    const skills = new Set(readdirSync(path.join(ROOT, 'skills')).filter((n) => existsSync(path.join(ROOT, 'skills', n, 'SKILL.md'))));
+    const host = new Set(['loop', 'rc', 'usage', 'hooks', 'mcp', 'status', 'config', 'model', 'clear', 'compact', 'init', 'help', 'resume', 'agents', 'permissions', 'memory', 'fast', 'review', 'context']);
+    const unknown: string[] = [];
+    for (const f of files.filter((x) => x.endsWith('.md'))) {
+      for (const m of readFileSync(path.join(ROOT, f), 'utf8').matchAll(/`\/([a-z][a-z0-9-]*)(?=[`\s])/g)) {
+        if (!skills.has(m[1]) && !host.has(m[1])) unknown.push(`${f}: /${m[1]}`);
+      }
+    }
+    expect(unknown).toEqual([]);
   });
 
   it('every ~/.reinstall-brain path the skills, agents and tools name exists in this package', () => {

@@ -1,4 +1,4 @@
--- Swarm live state: brain/.local/swarm.db, reached only through `reinstall-brain kitdb swarm "<sql>"`.
+-- Swarm live state: brain/.local/swarm.db, reached only through `reinstall-brain localdb swarm "<sql>"`.
 -- Applied by `swarm_db.py init` (idempotent). Keep this file free of the percent sign: on Windows
 -- the CLI is a .cmd shim, and cmd.exe expands %…% inside arguments.
 CREATE TABLE IF NOT EXISTS swarm_runs (

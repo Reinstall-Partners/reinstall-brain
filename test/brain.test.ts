@@ -293,7 +293,7 @@ describe('epics', () => {
 });
 
 describe('settings for the brain\'s skills', () => {
-  it('reads brain.yaml settings: over the older .claude/kit.json keys, and only the keys the skills use', async () => {
+  it('reads brain.yaml settings: and nothing else, so another tool\'s settings file never steers a skill', async () => {
     const { readSettings, getSetting } = await import('../src/core/settings.js');
     const root = tempRepo();
     initBrain(root, 's');
@@ -304,11 +304,10 @@ describe('settings for the brain\'s skills', () => {
     writeFileSync(path.join(b0.dir, 'brain.yaml'), 'format: 1\nname: s\nsettings:\n  swarm:\n    maxAgents: 5\n  rules:\n    epic: new epic rule\n');
     const s = readSettings(openBrain(root));
     expect(getSetting(s, 'swarm.maxAgents')).toBe(5);
-    expect(getSetting(s, 'swarm.checks')).toEqual(['npm test']);
-    expect(getSetting(s, 'rules.plan')).toBe('old plan rule');
+    expect(getSetting(s, 'swarm.checks')).toBeUndefined();
+    expect(getSetting(s, 'rules.plan')).toBeUndefined();
     expect(getSetting(s, 'rules.epic')).toBe('new epic rule');
     expect(getSetting(s, 'fork')).toBeUndefined();
-    expect(s.legacy).toEqual([]);
   });
 
   it('reads the named check and test commands, for the repository or per package folder', async () => {

@@ -322,27 +322,6 @@ export interface ConnectResult {
   createdBrain: boolean;
   already: boolean;
   wired: WireLine[];
-  /** When the hub names a kit (`kit:` in its brain.yaml) and this repo does not have it yet: the command to install it. */
-  kit: { install: string } | null;
-}
-
-/**
- * A hub may name a toolkit its projects use, in brain.yaml:
- *   kit:
- *     install: node ~/path/to/kit/install.mjs   # run inside a project
- *     marker: .claude/kit-installed.json         # a file that exists once it is installed
- * connect then reports a repo that lacks it, so the owner can install it there.
- */
-function kitFor(hub: Brain, root: string): { install: string } | null {
-  try {
-    const doc = parseDocument(readFileSync(path.join(hub.dir, 'brain.yaml'), 'utf8')).toJS() as { kit?: { install?: string; marker?: string } };
-    const k = doc?.kit;
-    if (!k?.install) return null;
-    if (k.marker && existsSync(path.join(root, k.marker))) return null;
-    return { install: String(k.install) };
-  } catch {
-    return null;
-  }
 }
 
 /** Connect a project repo to a hub: set up its brain if it has none, list it in spokes:, and wire it. */
@@ -377,7 +356,7 @@ export function connectRepo(hub: Brain, repo: string, opts: { name?: string } = 
     });
   }
   const wired = wire(root, 'brain');
-  return { name, root, createdBrain, already: !!existing, wired, kit: kitFor(hub, root) };
+  return { name, root, createdBrain, already: !!existing, wired };
 }
 
 /** Remove a brain from the hub's spokes:. Its own wiring stays: it may belong to another hub. */

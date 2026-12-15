@@ -19,7 +19,7 @@ export async function selfUpdate(pkg) {
   const git = (...args) => run('git', args, GIT_TIMEOUT);
   const npm = (...args) => run('npm', args, NPM_TIMEOUT, process.platform === 'win32');
 
-  // Use the existing lock name so older Kit hooks can still run during the transition.
+  // The lock name is shared with other tools that update this checkout, so only one runs at a time.
   const lock = path.join(git('rev-parse', '--absolute-git-dir'), 'reinstall-sync.lock');
   const deadline = Date.now() + GIT_TIMEOUT;
   for (;;) {

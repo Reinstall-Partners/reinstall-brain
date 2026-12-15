@@ -487,14 +487,12 @@ describe('shared memory without Kit', () => {
     expect(context).toContain('commit your own note');
   });
 
-  it.each(['brain', 'legacy', 'public', 'custom'])('respects %s memory exclusions', mode => {
+  it.each(['brain', 'custom'])('respects %s memory exclusions', mode => {
     const root = repo(mode);
     initBrain(root, mode);
     mkdirSync(path.join(root, '.claude'), { recursive: true });
     const yaml = path.join(root, 'brain/brain.yaml');
     if (mode === 'brain') writeFileSync(yaml, readFileSync(yaml, 'utf8') + '\nmemory: {inRepo: false}\n');
-    if (mode === 'legacy') writeFileSync(path.join(root, '.claude/kit.json'), '{"memory":{"inRepo":false}}');
-    if (mode === 'public') writeFileSync(path.join(root, '.claude/kit-installed.json'), '{"memory":"public"}');
     if (mode === 'custom') writeFileSync(path.join(root, '.claude/settings.local.json'), '{"autoMemoryDirectory":"custom"}');
     wire(root, 'brain');
     expect(existsSync(path.join(root, 'brain/memory'))).toBe(false);

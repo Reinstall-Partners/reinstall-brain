@@ -237,7 +237,7 @@ It doesn't replace a team's issue tracker; plenty of teams use both.
 | `brain/` | the records, the guide (`brain/README.md`), record templates | yes |
 | `CLAUDE.md`, `AGENTS.md` | a short block between `reinstall-brain` markers pointing the agent at `brain/README.md` | yes |
 | `.claude/settings.json` | a session-start hook that loads the brain's goals, open tasks, questions and decisions, with one line of plan usage; and a hook on subagent spawns that reminds the agent when that usage is near the limit ([Plan usage](docs/brain-spec.md#plan-usage)); the live-progress hooks (subagents, Stop, SessionEnd: [Live progress](docs/brain-spec.md#live-progress)). Each runs only when its script is there, so a teammate without the tool gets silence | yes |
-| `.claude/skills/` and `.agents/skills/`: `brain`, `ci`, `next`, `epic`, `plan`, `orchestrate`, `swarm`, `cross-model`, `sub-switcher` (and `hub` in a hub) | links to the skills in the clone, for Claude Code and for every agent that reads the open `.agents/skills` folder | no: git-ignored (managed block in `.gitignore`) |
+| `.claude/skills/` and `.agents/skills/`: `brain`, `ci`, `next`, `epic`, `plan`, `orchestrate`, `swarm`, `cross-model`, `sub-switcher`, `look`, `disk`, `commit`, `brainstorm` (and `hub` in a hub) | links to the skills in the clone, for Claude Code and for every agent that reads the open `.agents/skills` folder | no: git-ignored (managed block in `.gitignore`) |
 | `.claude/agents/swarm-agent.md` | a link to the Claude Code agent type `/swarm` can dispatch (a copy on Windows) | no: git-ignored (same block) |
 | in a hub only: `brain/HUB.md`, `brain/priorities.md` | the hub's agent guide, and the owner's goal ranking | yes |
 | `brain/priorities.md` in a repo, once something is ranked there | that repo's own goal ranking and pins | yes |
@@ -256,7 +256,7 @@ Antigravity/Gemini (`~/.gemini/config/hooks.json`) when installed.
 | | Claude Code | Codex | Antigravity / Gemini | Cursor, Copilot and others |
 |---|---|---|---|---|
 | Reads the guide block | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
-| `/brain`, `/ci`, `/next`, `/epic`, `/refresh`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$ci`, `$next`, `$plan`…) | `.agents/skills/` | `.agents/skills/` |
+| `/brain`, `/ci`, `/next`, `/epic`, `/refresh`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher`, `/look`, `/disk`, `/commit`, `/brainstorm` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$ci`, `$next`, `$plan`…) | `.agents/skills/` | `.agents/skills/` |
 | Brain loaded at session start | hook in `.claude/settings.json` | hook in `~/.codex/hooks.json`, added by `setup.mjs` (trust it once: `/hooks`) | hook in `~/.gemini/config/hooks.json`, added by `setup.mjs` (also loads Antigravity plan usage) | `reinstall-brain context`, which the guide block tells the agent to run |
 
 Claude Code, Codex and Antigravity have been tested. Other agents can use the plain Markdown
@@ -420,6 +420,23 @@ Run `rb workers` to see each weight and its source. Use `rb workers explain -` w
 [JSON routing request](docs/delegation.md) on standard input to preview a choice without
 reserving a worker. See [policy settings and plan weights](docs/delegation.md#set-your-model-policy)
 for details.
+
+## Browser, disk, commits and brainstorms
+
+- [`/look`](skills/look/SKILL.md) inspects a page for an agent: in a shared Chrome window the person drives
+  (computed styles, the DOM, one confirming screenshot), or in a headless Chrome of the agent's own that
+  can click, type and collect errors. In T3 Code, work on a live site the person signs into runs in T3's
+  built-in browser, with one sign-in profile per project. The server is `tools/look-server.cjs`;
+  `tools/look-port` prints a project's browser port. Projects add `puppeteer` themselves.
+- [`/disk`](skills/disk/SKILL.md) says where a Mac's disk space went and wins it back (`tools/disk`), clears
+  dev caches, and can keep agent worktrees on an always-attached drive. `tools/shared-chrome` keeps one
+  Chrome for every project's Puppeteer.
+- [`/commit`](skills/commit/SKILL.md) commits with a generated message; [`/brainstorm`](skills/brainstorm/SKILL.md)
+  works through an idea and logs what came of it in the brain.
+
+Their project settings are in `settings:` in `brain/brain.yaml` (`rules.<skill>`, `clearCache`,
+`commit.author`, `subtrees`). The brain reads no other settings file: tooling built on top keeps its own,
+and moves anything the brain's skills should read into `settings:`.
 
 ## Refreshing work before the next batch
 
@@ -751,6 +768,5 @@ and instructions to maintain Claude-format notes and commit their own changes wi
 `reinstall-brain search` indexes these notes without requiring Brain record fields.
 
 Set `memory: {inRepo: false}` in `brain/brain.yaml` to disable setup. Existing notes and links stay
-in place. Public GitHub projects require explicit `memory: {inRepo: true}`. Brain honors previous
-`.claude/kit.json` preferences when no Brain setting exists. Custom memory directories are left alone.
+in place. Public GitHub projects require explicit `memory: {inRepo: true}`. Custom memory directories are left alone.
 Migration copies missing files from Claude's default directory and keeps the original as a dated backup.

@@ -72,7 +72,7 @@ they name a thing, `reinstall-brain next <their words> --json`, then confirm the
 
 Once the user agrees:
 
-- **Plan work:** resume the plan at the phase and item `next` named: with the kit's `/plan` installed,
+- **Plan work:** resume the plan at the phase and item `next` named: with `/plan`,
   run it on that plan (`/plan <plan id>`); otherwise open the plan file and work from that item, ticking
   items and marking the phase done as the plan's own rules say.
 - **A task:** work it directly, in its repo (in a hub, by path).

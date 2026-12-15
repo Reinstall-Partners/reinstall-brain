@@ -268,7 +268,7 @@ async function main() {
   process.exit(run.exit);
 }
 
-// Run main only when executed, not imported (tests import it). Compare real paths: the kit installs
+// Run main only when executed, not imported (tests import it). Compare real paths: wiring installs
 // this file through a symlink (.claude/skills, .agents/skills), so argv[1] is often the link.
 const isMain = (() => { try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 if (isMain) main().catch(e => { console.error('peer:', e.message); process.exitCode = 2; });

@@ -68,7 +68,7 @@ Create `brain/swarm-docs/<plan_id>/SWARM.md` (own directory — never inside a p
 
 Then:
 - Ensure the live tables (`swarm_db.py init`) and register the `swarm-run` type (`swarm_db.py register`), both in **Brain schema**. A registration that changed `brain/brain.yaml` is part of the package the owner commits
-- Insert the `swarm_runs` row (`status = 'ready'`, `swarm_dir` = `brain/swarm-docs/<plan_id>`, `plan_id`, `plan_path`) with `reinstall-brain kitdb swarm "INSERT INTO swarm_runs …"`, read its id back with a `SELECT`, then insert one `swarm_units` row per unit (several rows in one `INSERT … VALUES (…), (…)`)
+- Insert the `swarm_runs` row (`status = 'ready'`, `swarm_dir` = `brain/swarm-docs/<plan_id>`, `plan_id`, `plan_path`) with `reinstall-brain localdb swarm "INSERT INTO swarm_runs …"`, read its id back with a `SELECT`, then insert one `swarm_units` row per unit (several rows in one `INSERT … VALUES (…), (…)`)
 - Add one line under the plan's title: `> **Swarm:** prepared YYYY-MM-DD — see brain/swarm-docs/<plan_id>/SWARM.md`
 - Beyond the answers S3 wrote into it, do not rewrite the plan — it stays the source of truth for *what*; SWARM.md owns *who and in what order*
 

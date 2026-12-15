@@ -58,18 +58,6 @@ A task with `managed_by: <tool>` is created, re-dated and closed by that tool (a
 say). The hub orders it like any other task, and the owner may pin it, but never offer to drop or
 finish it from the hub: say which tool owns it instead.
 
-## A kit for every project
-
-A hub may name a toolkit its projects use, in its `brain/brain.yaml`:
-
-```yaml
-kit:
-  install: node ~/path/to/kit/install.mjs   # run inside a project
-  marker: .claude/kit-installed.json         # exists once it is installed
-```
-
-`reinstall-hub connect` then reports a repo that lacks it, with the command to install it.
-
 ## With the CLI (preferred)
 
 | To | Run |

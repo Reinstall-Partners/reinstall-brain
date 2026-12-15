@@ -7,7 +7,7 @@
 # worktrees), and for any tool that asks it:
 #   - REINSTALL_WORKTREE_DIR, when set (set but empty: the repo itself), else worktreeDir in
 #     ~/.config/reinstall-brain/worktrees.json (REINSTALL_WORKTREE_CONFIG names another file), as
-#     <dir>/<repo>-<hash>/<slug>; a toolkit that manages this machine's drives writes that file;
+#     <dir>/<repo>-<hash>/<slug>; tools/worktree-config writes that file from /disk's settings;
 #   - otherwise, or when that drive isn't mounted, <repo>/.claude/worktrees/<slug>.
 # Always anchored on the main checkout, so a call from inside a worktree gives the same answer.
 set -euo pipefail

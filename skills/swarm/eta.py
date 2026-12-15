@@ -2,7 +2,7 @@
 """Dynamic time estimates for a /swarm run, printed as a text block for a progress display.
 
 Read-only. It reads swarm_units and swarm_unit_events (the status-change log the swarm schema's
-triggers keep) from the brain's swarm state, through `reinstall-brain kitdb swarm … --json`,
+triggers keep) from the brain's swarm state, through `reinstall-brain localdb swarm … --json`,
 learns how long each stage takes from history, and simulates the rest of the run: every in-flight
 unit, every lane, and the whole run get an estimated finish. Pure Python: macOS, Linux, Windows.
 
@@ -60,12 +60,12 @@ def fmt_clock(now, h):
     return datetime.fromtimestamp(t).strftime("%a %H:%M")
 
 
-def kitdb(sql):
+def localdb(sql):
     """Rows of a SELECT on the brain's swarm state, as dicts. No sqlite3 binary, no database path."""
     exe = shutil.which("reinstall-brain")
     if not exe:
         sys.exit("eta.py: reinstall-brain is not on PATH")
-    r = subprocess.run([exe, "kitdb", "swarm", sql, "--json"], capture_output=True, text=True)
+    r = subprocess.run([exe, "localdb", "swarm", sql, "--json"], capture_output=True, text=True)
     if r.returncode:
         sys.exit("eta.py: " + (r.stderr.strip() or r.stdout.strip()))
     return json.loads(r.stdout or "[]")
@@ -242,9 +242,9 @@ def main():
     a = ap.parse_args()
 
     now = datetime.now(timezone.utc)
-    all_units = kitdb("SELECT run_id, unit_key, coalesce(lane,'') AS lane, coalesce(kind,'') AS kind, status, "
+    all_units = localdb("SELECT run_id, unit_key, coalesce(lane,'') AS lane, coalesce(kind,'') AS kind, status, "
                       "coalesce(depends_on,'') AS deps, updated_at, coalesce(result,'') AS result, coalesce(reviewer_model,'') AS route FROM swarm_units")
-    events = kitdb("SELECT run_id, unit_key, to_status, at FROM swarm_unit_events ORDER BY at")
+    events = localdb("SELECT run_id, unit_key, to_status, at FROM swarm_unit_events ORDER BY at")
     rows = [(u["unit_key"], u["lane"], u["kind"], u["status"], u["deps"], u["updated_at"], u["result"], u["route"])
             for u in all_units if u["run_id"] == a.run]
     units, state = {}, {}

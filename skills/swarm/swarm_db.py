@@ -3,11 +3,11 @@
 
   swarm_db.py init       create the live-state tables in brain/.local/swarm.db (idempotent), and on
                          first use import the swarm history `reinstall-brain migrate` exported from
-                         the previous kit's brain database (brain/.local/legacy-swarm.json)
+                         an older install's swarm database (brain/.local/legacy-swarm.json)
   swarm_db.py register   nothing to do: `swarm-run` is a built-in record type of reinstall-brain
                          (records under brain/swarm/); kept so older instructions still run
 
-Everything goes through `reinstall-brain kitdb swarm "<sql>"`; nothing here opens a database file
+Everything goes through `reinstall-brain localdb swarm "<sql>"`; nothing here opens a database file
 itself, and no sqlite3 binary is needed. Run it from the primary checkout or any of its worktrees:
 reinstall-brain resolves the primary checkout's brain either way.
 """
@@ -35,8 +35,8 @@ def brain(*args):
     return r.stdout
 
 
-def kitdb(sql, as_json=False):
-    out = brain("kitdb", "swarm", sql, *(["--json"] if as_json else []))
+def localdb(sql, as_json=False):
+    out = brain("localdb", "swarm", sql, *(["--json"] if as_json else []))
     return json.loads(out) if as_json else out
 
 
@@ -52,14 +52,14 @@ def lit(v):
 
 
 def columns(table):
-    return [r["name"] for r in kitdb(f"PRAGMA table_info({table})", as_json=True)]
+    return [r["name"] for r in localdb(f"PRAGMA table_info({table})", as_json=True)]
 
 
 def import_legacy(local):
     src = os.path.join(local, "legacy-swarm.json")
     if not os.path.isfile(src):
         return "no legacy swarm history"
-    if kitdb("SELECT count(*) AS n FROM swarm_runs", as_json=True)[0]["n"]:
+    if localdb("SELECT count(*) AS n FROM swarm_runs", as_json=True)[0]["n"]:
         return "legacy swarm history left alone: swarm.db already has runs"
     data = json.load(open(src, encoding="utf-8"))
     counts = {}
@@ -68,13 +68,13 @@ def import_legacy(local):
     for table in ("swarm_runs", "swarm_units", "swarm_holds", "swarm_unit_events"):
         rows = data.get(table) or []
         if table == "swarm_unit_events":
-            kitdb("DELETE FROM swarm_unit_events")
+            localdb("DELETE FROM swarm_unit_events")
         if not rows:
             continue
         cols = [c for c in columns(table) if c in rows[0]]
         for i in range(0, len(rows), 50):
             values = ", ".join("(" + ", ".join(lit(r.get(c)) for c in cols) + ")" for r in rows[i:i + 50])
-            kitdb(f"INSERT INTO {table} ({', '.join(cols)}) VALUES {values}")
+            localdb(f"INSERT INTO {table} ({', '.join(cols)}) VALUES {values}")
         counts[table] = len(rows)
     os.replace(src, os.path.join(local, "legacy-swarm.imported.json"))
     return "imported legacy swarm history: " + ", ".join(f"{t} {n}" for t, n in counts.items())
@@ -83,10 +83,10 @@ def import_legacy(local):
 def init():
     with open(os.path.join(HERE, "schema.sql"), encoding="utf-8") as f:
         sql = "\n".join(l for l in f.read().splitlines() if not l.lstrip().startswith("--"))
-    kitdb(sql)
+    localdb(sql)
     # Columns added after a database was made (CREATE TABLE IF NOT EXISTS leaves an old table as it was).
     if "account" not in columns("swarm_units"):
-        kitdb("ALTER TABLE swarm_units ADD COLUMN account TEXT")
+        localdb("ALTER TABLE swarm_units ADD COLUMN account TEXT")
     where = json.loads(brain("where", "--json"))
     print("swarm.db ready at " + os.path.join(where["dir"], ".local", "swarm.db"))
     print(import_legacy(os.path.join(where["dir"], ".local")))

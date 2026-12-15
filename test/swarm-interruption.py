@@ -13,7 +13,7 @@ def call(*args):
 
 
 def db(sql):
-    return call("reinstall-brain", "kitdb", "swarm", sql)
+    return call("reinstall-brain", "localdb", "swarm", sql)
 
 
 def attempt(*args):

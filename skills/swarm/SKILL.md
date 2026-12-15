@@ -13,7 +13,7 @@ below apply only when that adapter is selected. Keep the registered swarm and it
 even when available capacity permits only one unit at a time.
 
 ## Swarm State
-!`reinstall-brain kitdb swarm "SELECT id, plan_id, status, substr(created_at,1,10) AS created FROM swarm_runs ORDER BY id DESC LIMIT 8" 2>/dev/null | grep . || echo "No swarm runs on this machine yet"`
+!`reinstall-brain localdb swarm "SELECT id, plan_id, status, substr(created_at,1,10) AS created FROM swarm_runs ORDER BY id DESC LIMIT 8" 2>/dev/null | grep . || echo "No swarm runs on this machine yet"`
 
 ## Past Runs (records)
 !`reinstall-brain list --type swarm-run --limit 8 2>/dev/null || echo "No swarm-run records yet"`
@@ -124,7 +124,7 @@ touches a brain any other way than through `reinstall-brain`:
 
 | What | Where | Committed | How |
 |---|---|---|---|
-| **Live state:** runs, units, review holds, status events | `brain/.local/swarm.db` | no, local to this machine | `reinstall-brain kitdb swarm "<sql>" [--json]` |
+| **Live state:** runs, units, review holds, status events | `brain/.local/swarm.db` | no, local to this machine | `reinstall-brain localdb swarm "<sql>" [--json]` |
 | **Durable outcome:** one record per finished run | `brain/swarm/<id>-<slug>.md`, type `swarm-run` | yes | `reinstall-brain new swarm-run …` at the run's end (R4, Abort) |
 | **Working documents:** `SWARM.md`, `REPORT.md`, review handoffs | `brain/swarm-docs/<plan_id>/` | yes | ordinary files the orchestrator writes |
 
@@ -137,19 +137,19 @@ as a record of the registered type, and one without frontmatter fails `reinstall
 python3 <this skill's folder>/swarm_db.py init
 ```
 
-It applies `<this skill's folder>/schema.sql` through `kitdb`, and on first use imports any swarm
-history an older kit left in `brain/.local/legacy-swarm.json`, so time estimates keep learning from
+It applies `<this skill's folder>/schema.sql` through `localdb`, and on first use imports any swarm
+history an older install left in `brain/.local/legacy-swarm.json`, so time estimates keep learning from
 earlier runs. Every other
-read and write is a plain `kitdb` call, from the primary checkout or any of its worktrees:
+read and write is a plain `localdb` call, from the primary checkout or any of its worktrees:
 
 ```bash
-reinstall-brain kitdb swarm "SELECT id, status FROM swarm_runs WHERE plan_path = 'brain/plans/002_….md' ORDER BY id DESC LIMIT 1" --json
-reinstall-brain kitdb swarm "UPDATE swarm_units SET status = 'working', model = 'sonnet/medium', updated_at = datetime('now','localtime') WHERE run_id = 3 AND unit_key = 'U2'"
+reinstall-brain localdb swarm "SELECT id, status FROM swarm_runs WHERE plan_path = 'brain/plans/002_….md' ORDER BY id DESC LIMIT 1" --json
+reinstall-brain localdb swarm "UPDATE swarm_units SET status = 'working', model = 'sonnet/medium', updated_at = datetime('now','localtime') WHERE run_id = 3 AND unit_key = 'U2'"
 ```
 
 - **A write prints nothing, and `INSERT … RETURNING` returns nothing.** After inserting a run, read
   its id back with a `SELECT` (`… WHERE plan_path = '…' ORDER BY id DESC LIMIT 1`).
-- **Keep the percent sign out of `kitdb` SQL** where you can (use `instr()` rather than `LIKE '%x%'`):
+- **Keep the percent sign out of `localdb` SQL** where you can (use `instr()` rather than `LIKE '%x%'`):
   on Windows the CLI is a `.cmd` shim and cmd.exe expands `%…%` in its arguments.
 - **`swarm_runs.id` is local to this machine.** Two people's run 1 are different runs. Anything
   meant for other people names a run by its record id or by plan and date, never by that number.
@@ -164,14 +164,14 @@ The tables (`schema.sql` holds the exact DDL):
   `territory`, `model`, `model_reason`, `reviewer_model`, `status` (`pending`, `working`, `review`,
   `parked`, `shipped`, `merged`, `failed`, `skipped`), `branch`, `updated_at`, `result`, `lane`,
   `kind`, `pr`.
-- `swarm_activity` — the lead logs one row with kitdb for each dispatch (builder, fixer or reviewer),
+- `swarm_activity` — the lead logs one row with localdb for each dispatch (builder, fixer or reviewer),
   review outcome (including skipped), and reopened defect. Store run_id, unit_key, role, event,
   route (direct, independent, shared or team), requested and served pairs (unknown when unavailable),
   reason and, for a review, outcome (pass, fail or skipped), minutes and actionable findings count.
   Use NULL for unmeasured figures. For a shared review use the group key once per event, and
   preserve its members in SWARM.md. Keep reason generic, without prompts or private data.
   Check prior events on resume. Append only new activity. Example for a proven direct acceptance:
-  `reinstall-brain kitdb swarm "INSERT INTO swarm_activity(run_id,unit_key,role,event,route,outcome) VALUES(3,'U2','reviewer','review','direct','skipped')"`
+  `reinstall-brain localdb swarm "INSERT INTO swarm_activity(run_id,unit_key,role,event,route,outcome) VALUES(3,'U2','reviewer','review','direct','skipped')"`
 - `swarm_holds` — shared state a review session has borrowed from a live run.
 - `swarm_unit_events` — every unit status change, with its UTC time.
 

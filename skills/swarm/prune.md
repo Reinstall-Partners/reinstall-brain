@@ -94,7 +94,7 @@ Also check for a **running swarm**, whose worktrees must never be touched (its i
 worktree `swarm-<plan_id>`, its unit branches `swarm/<plan_id>-*`, and its review worktrees):
 
 ```bash
-reinstall-brain kitdb swarm "SELECT plan_id, status, integration_branch FROM swarm_runs WHERE status IN ('running','ready')" --json 2>/dev/null
+reinstall-brain localdb swarm "SELECT plan_id, status, integration_branch FROM swarm_runs WHERE status IN ('running','ready')" --json 2>/dev/null
 ```
 
 For a repo given by path, run it there (`env -C <path> reinstall-brain …`). No brain, or no swarm
