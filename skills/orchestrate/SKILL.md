@@ -169,10 +169,9 @@ with path-limited commits.
 ## How many at once
 
 As many as the work needs and the machine can carry now, by `/swarm`'s **Machine budget**
-(`~/.reinstall-brain/skills/swarm/machine-budget.md`): read `machine.sh pressure` before each dispatch.
-On `short`, hold new work except for the single read-only reviewer allowed under **Machine budget**.
-On `ok`, agents that build or run checks count against `swarm.maxAgents`.
-Launch independent agents in one message when the budget allows, and while
+(`~/.reinstall-brain/skills/swarm/machine-budget.md`): read `machine.sh pressure` before each dispatch and
+launch nothing new while memory is short; agents that build or run checks count against
+`swarm.maxAgents`, read-only agents are cheap. Launch independent agents in one message, and while
 they run, talk with the owner or check what has come back; never poll.
 
 **Hand over to `/swarm`** when the work outgrows a session: a handful of units the orchestrator runs
