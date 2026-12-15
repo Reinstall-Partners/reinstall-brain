@@ -233,6 +233,41 @@ Codex is tested; the others read the same files by their docs. Whatever the agen
 files and `brain/README.md` says how to work it by hand. Two agents from different vendors can work the
 same repo and read each other's records.
 
+## Delegation and review
+
+Use [`/orchestrate`](skills/orchestrate/SKILL.md) to lead a session and delegate independent
+work when the handoff saves time. Use [`/swarm`](skills/swarm/SKILL.md) to run one registered
+plan in parallel. Claude Code (`.claude/skills`) and Codex (`.agents/skills`) follow the same
+rules. A host without native delegation works sequentially. If a required independent reviewer
+is unavailable, the affected work waits.
+
+**How much effort?** Keep tiny edits in the current session. For a handoff, give the worker
+a specific scope, the files it owns and the checks that will show the work is complete.
+
+| Work | Default effort |
+|---|---|
+| Mechanical work with a known procedure | Low |
+| Normal implementation, design and most judgment calls | Medium |
+| A specific unresolved problem, such as a race that still reproduces after a medium attempt | High only with the reason recorded |
+| Extra-high (`xhigh`) or `max` | Only at the owner's explicit direction |
+
+Model and effort are separate choices. On Claude, mechanical work defaults to Sonnet low,
+standard work to Sonnet medium and design to Opus medium. Other hosts use the closest
+supported settings. Preserve explicit settings across retries. After an
+infrastructure failure, resume with the same model and effort.
+
+**When does a second person or agent review it?** The lead checks the diff against the brief
+and verifies the required checks. Ask the worker for any missing evidence. For routine work
+that meets the acceptance criteria and stays in scope, skip a separate review.
+
+- Give an independent reviewer one concrete question when a risk remains. For example,
+  can two sessions claim the same phase? Other examples include permissions, money,
+  destructive data changes and changes to a shared interface.
+- If several independent units share one interface risk, review the combined diff and its
+  consumers once before merging any unit. Count a team review that covers the same question.
+- Required project reviews, pre-push checks and PR rules still apply. Critical actions such
+  as publishing externally or reversing an owner decision wait for the owner.
+
 ## Several subscriptions on one machine: sub-switcher
 
 Many people who work with agents hold more than one subscription: a personal plan and an employer's, an
@@ -389,9 +424,51 @@ asks and keep the rest, set `meter.stop_ask: off` under `settings:` in `brain/br
 
 ## Handing work between sessions
 
-Open [the workflow guide](docs/workflows.md) for plan commands, session ownership,
-handoffs, health reports and recoverable loops. Press **o** in the meter navigator for
-a snapshot of current work, completed items, blockers and review evidence.
+Start with `reinstall-brain working` to see current sessions, stale claims and jobs. In a
+shell without a host session ID, set `REINSTALL_BRAIN_SESSION` to a unique value for each
+session. The examples use `rb`, the short name for `reinstall-brain`. Replace `012` with
+your plan's number, or use a scoped ID like `widgets-012` if several plans share a number.
+
+**Leaving work for another session.** Claim phase 1 before editing. After verifying the
+first checklist item, tick it, write a one-line handoff and release just that phase.
+
+```sh
+rb claim plan:012 1
+rb plan tick 012 1 1
+rb plan handoff 012 1 --note "Import tests pass. Check empty rows next. No review pending."
+rb claim --clear plan:012 1
+```
+
+**Picking it up.** Run `rb plan resume 012 --json` and compare the recorded revision, handoff,
+claims and task state with the checkout. Claim the phase again before continuing. Once all
+items are checked and open questions and blockers are resolved, finish with evidence.
+
+```sh
+rb plan finish 012 1 --proof "Import tests pass, including empty rows"
+rb claim plan:012 1 --state done
+```
+
+`plan finish` updates the plan and its linked phase task. The last command ends the live
+claim. Commit the plan and records to share them through Git. Live claims stay on the machine.
+
+### Concurrent sessions
+
+The CLI rejects another session's claim on the same item, including a whole phase when
+someone holds one of its units and vice versa. If a claim looks stale, check the branch
+and handoff before resuming. Claims coordinate agents using the same brain on this machine.
+They cannot prevent manual edits or coordinate separate clones.
+
+The CLI serializes record edits per brain and replaces files atomically. A local journal
+lets it finish interrupted updates to multiple files. If a file changed in the meantime,
+recovery stops and names the conflict. Compare the file with the pending edit before retrying.
+
+### Resuming a loop
+
+The agent checks the agreed stop condition before each step. The CLI tracks scope and
+progress. Use the exact `current` value from `rb loop status --json` as a single quoted
+argument wherever the command list shows `TOKEN`. Mark an item done only after updating
+the plan. Two consecutive failures pause the loop. Check live claims and resolve the
+blocker before resuming. See the [workflow guide](docs/workflows.md) for more examples.
 
 ## Commands
 
@@ -406,6 +483,32 @@ reinstall-brain meter epic:001             how far an epic (or plan:012) has com
                                            `meter` is the overview, or on a terminal a navigator (see Progress: meter)
 reinstall-brain claim epic:001 S12         this session works on slice S12 (or plan:012 8, a phase; U4, a unit):
                                            meter shows it running, with its agents and time in (see Progress: meter)
+
+Choosing and tracking work
+rb explain --within plan:012              see why work was selected or excluded
+rb presented KEY                          acknowledge a deadline after showing it
+rb response KEY accepted                  log the owner's reply (bare response shows recent replies)
+rb context --plan 012                     focus startup context (also --goal ID, --topic TEXT or --full)
+rb working --json                         inspect claims and jobs before assigning work
+rb meter --overview                       see progress, blockers and review evidence (o in the navigator)
+rb health                                 report drift without editing records
+
+Plans and checks
+rb plan new Import --phase Read --phase Map     create a plan skeleton with linked tasks
+rb plan resume 012 --json                 inspect the plan before continuing (see handoff above)
+rb claim task:<id>                        claim a standalone task
+rb epic sync 001                          reconcile explicit task cells without reordering pins
+rb check test packages/import             run the configured tests for a package
+
+Loops (agree on scope and a stop condition first)
+rb loop start plan:012 --stop "Finish the importer"
+rb loop status                            inspect progress before resuming
+rb loop resume                            resume after reconciling live work
+rb loop next                              get the next item and its token
+rb loop done --item TOKEN                 record progress after updating the plan
+rb loop fail --item TOKEN --note "Import test failed"
+rb loop pause --item TOKEN --note "Waiting for a sample file"
+rb loop stop                              end the loop when the agreed condition is met
 
 Records
 reinstall-brain new task "Ship the importer" --tag import     # also: decision, question, goal, …
@@ -456,7 +559,7 @@ refreshes the index from the files first, so hand edits are always picked up.
 - [The `/next` skill](skills/next/SKILL.md): exactly what the agent says and does, and the loop.
 - [The `/epic` skill](skills/epic/SKILL.md): one order across many plans, and how `/next` follows it.
 - [The `/plan` skill](skills/plan/SKILL.md): write a plan, resume it, hand it off, or run it as a team's pull-request slices.
-- [The `/orchestrate` skill](skills/orchestrate/SKILL.md) and [the `/swarm` skill](skills/swarm/SKILL.md): a plan worked through subagents, one lead at a time or as a parallel swarm (Claude Code).
+- [The `/orchestrate` skill](skills/orchestrate/SKILL.md) and [the `/swarm` skill](skills/swarm/SKILL.md): [delegation, effort and review](#delegation-and-review) in Claude Code and Codex.
 - [The `/sub-switcher` skill](skills/sub-switcher/SKILL.md): what an agent does with several subscriptions (above: [how sub-switcher works](#several-subscriptions-on-one-machine-sub-switcher)).
 - [The `/cross-model` skill](skills/cross-model/SKILL.md): Claude and OpenAI models on one job, as a team, in a blind competition, or one job sent to the other model; on any of the machine's accounts.
 - [Where each idea is explained](docs/MAP.md): for contributors keeping the docs in step.
