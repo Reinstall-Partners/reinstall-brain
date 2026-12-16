@@ -56,6 +56,8 @@ of direction identify impacted assignments, increment their versions and cancel 
 only those workers. Let unaffected work continue. Wait for the stop or reconcile remaining
 edits before reassigning territory. Reject results with a superseded version, even if they
 passed checks. Compare the current revision, scope and proof before integrating anything.
+Refill open slots as each worker finishes rather than waiting for the slowest job in a wave
+to drain, keeping exclusive file territories and one-writer limits intact.
 Keep the lead available for decisions on asynchronous hosts. Explain blocking calls before
 starting them on synchronous hosts. Save active assignments and outstanding verification
 in the handoff on interruption. On off, stop assigning and account for remaining workers.
@@ -171,6 +173,11 @@ launch nothing new while memory is short; agents that build or run checks count 
 `swarm.maxAgents`, read-only agents are cheap. Launch independent agents in one message, and while
 they run, talk with the owner or check what has come back; never poll.
 
+**Keep parallel slots filled.** Do not sit idle waiting on one slow worker, build or cloud job while
+disjoint ready work waits in the queue. Whenever a worker finishes or a long background or cloud job
+is in flight, check `machine.sh pressure` and immediately refill open slots up to the machine budget
+and `swarm.maxAgents`, respecting exclusive file territories and one-writer limits.
+
 **Hand over to `/swarm`** when the work outgrows a session: a handful of units the orchestrator runs
 itself, but a plan with more than about six independent units is suggested for `/swarm` in a fresh
 session.
@@ -195,6 +202,9 @@ was simply oversized; "seven projects in the account" were two live ones.
 
 - **No waiting periods.** Ship when it is proven; never wait for measurements. That binds the mode:
   once a step is proven, the next one starts.
+- **Keep parallel work moving.** Refill open disjoint ready slots as workers finish and while long
+  cloud or background jobs run, bounded by `machine.sh pressure`, `swarm.maxAgents`, exclusive file
+  territories and one-writer limits.
 - **Plan usage.** Run the portable worker selection for every handoff. If all eligible pools
   are full, checkpoint work in flight and report the next local reset. Never switch the lead.
 - **Status notes stay short and in plain words.** Name records and plans by file link, never by a bare id.
