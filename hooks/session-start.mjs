@@ -451,7 +451,7 @@ guard('brain', () => {
     // Active tasks & open questions
     if (tasks.length) s += `\n\n### Active tasks\n${capped(tasks, LIMITS.tasks, 'reinstall-brain list --type task --status active')}`;
     if (questions.length) s += `\n\n### Open questions\n${capped(questions, LIMITS.questions, 'reinstall-brain list --type question --status active')}`;
-    if (!FULL) s += '\n\nMore: rb context --full | --topic | --goal | --plan | --task';
+    if (!FULL) s += '\n\nMore: rb context --full | --plan | --task';
   } else {
     if (goals.length) {
       s += `\n\n### Goals\n${goals.slice(0, LIMITS.ranked).map((g) => {
@@ -468,7 +468,7 @@ guard('brain', () => {
     }
     if (questions.length) s += `\n\n### Open questions\n${capped(questions, LIMITS.questions, 'reinstall-brain list --type question --status active')}`;
     if (decisions.length) s += `\n\n### Recent decisions\n${capped(decisions, LIMITS.decisions, 'reinstall-brain list --type decision --status active')}`;
-    if (!FULL) s += '\n\nMore: rb context --full | --topic | --goal | --plan | --task';
+    if (!FULL) s += '\n\nMore: rb context --full | --plan | --task';
   }
   sections.push(s);
 });

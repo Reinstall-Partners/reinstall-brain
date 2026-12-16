@@ -50,7 +50,55 @@ A changed, ambiguous or blocked item needs reconciliation.
 ## Overview
 
 Press o in the meter navigator or run `reinstall-brain meter --overview`. Use --json for
-a snapshot without advancing the last visit. Capacity is an estimate from claims. Check
-machine pressure and available accounts before launching a worker. The review figures group
-local swarm observations by role, route, requested and served effort. Missing samples are unknown.
-Use `reinstall-brain context --plan 000`, --goal ID, --topic TEXT or --full to expand startup context.
+a snapshot without advancing the last visit. Meter joins active worker reservations, phase
+claims and jobs by work identity, deduplicating a worker that has both a reservation and a
+claim so active capacity counts it once. Each row names the project, phase, provider/model,
+elapsed time, state (`active`, `waiting`, `stale`, `unknown`) and the plan or task destination.
+Check machine pressure and available accounts before launching a worker. The review figures
+group local swarm observations by role, route, requested and served effort. Missing samples
+are unknown.
+
+## Scoped startup and host detection
+
+The session-start hook traces hook-time inputs separately from later shell signals: if neither
+live host tools nor host session variables are present at hook time, host stays `unknown` until
+tools are rechecked at dispatch. Pass `--plan <ref>`, `--task <id>`, `--goal <id>`, `--topic <text>`
+or `--full` to `reinstall-brain context` (or set `REINSTALL_BRAIN_PLAN` / `REINSTALL_BRAIN_TASK`)
+to load focused scope — goal, relevant decisions, blockers, current ownership and the next
+unchecked step — without relying on conversation history. Without an explicit scope, a hub
+loads its normal overview.
+
+## Prerequisite proof and blocker reconciliation
+
+Tasks can declare explicit `meta.prerequisites` (`pr_merge` by repository, PR number, target
+branch and checkout; `installed_build` verified separately from the local checkout). Squash
+merges are checked by merge-commit ancestry on the target branch rather than feature-branch tips.
+`reinstall-brain refresh` collapses phases sharing the same prerequisites into one grouped
+blocker finding, keeps incomplete checks pending, and leaves inaccessible or conflicting evidence
+unresolved. Apply manually with `reinstall-brain refresh --select blocker:<id> --yes`, or
+reconcile opted-in work with `--select enrolled --yes`. Every applied change logs prior state
+and proof so replay makes zero edits and rollback is auditable.
+
+## Durable checkpoints and recovery
+
+Use `reinstall-brain workflow` to checkpoint and recover explicitly started runs from Brain
+records alone, identically from a host workflow or a standalone terminal:
+
+```sh
+reinstall-brain workflow start plan:000 1 --run run-1 --provider codex --pinned
+reinstall-brain workflow checkpoint run-1 --step write-1 --effect-path out.txt --effect-hash <sha256>
+reinstall-brain workflow resume run-1 --available-providers codex,claude
+reinstall-brain workflow event run-1 --step pr-5 --kind pr --reconcile --yes
+reinstall-brain workflow cancel run-1 --reason "owner stopped"
+reinstall-brain workflow status
+```
+
+Events are deduplicated by `(run, step)`. Resuming after an interruption inspects unacknowledged
+side effects on disk before retrying so a completed write is not repeated, rechecks claims and
+stop rules, pauses on conflicting ownership or an unavailable pinned provider, and supports an
+explicit `--provider <name>` switch from saved progress. Cancellation clears the run's claim and
+stays stopped on subsequent resume or event replays.
+
+If a host integration ever causes duplicate execution, wrong scope or an incorrect closure,
+disable only that trigger (or remove only the managed host scripts), keep Brain usable directly
+from the terminal, and reconcile affected records from the logged prior state and evidence.
