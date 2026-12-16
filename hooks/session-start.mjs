@@ -205,39 +205,141 @@ const usageLine = await (async () => {
 })();
 
 // ---- the brain ----
+const cleanRef = (val, prefix) => {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed) return undefined;
+  return prefix && trimmed.startsWith(prefix) ? trimmed.slice(prefix.length) : trimmed;
+};
+const scopePlan =
+  cleanRef(option('--plan'), 'plan:') ||
+  cleanRef(input?.plan, 'plan:') ||
+  (typeof input?.scope === 'string' && input.scope.trim().startsWith('plan:') ? cleanRef(input.scope, 'plan:') : undefined) ||
+  cleanRef(input?.scope?.plan, 'plan:') ||
+  cleanRef(process.env.REINSTALL_BRAIN_PLAN, 'plan:');
+const scopeTask =
+  cleanRef(option('--task'), 'task:') ||
+  cleanRef(input?.task, 'task:') ||
+  (typeof input?.scope === 'string' && input.scope.trim().startsWith('task:') ? cleanRef(input.scope, 'task:') : undefined) ||
+  cleanRef(input?.scope?.task, 'task:') ||
+  cleanRef(process.env.REINSTALL_BRAIN_TASK, 'task:');
+const scopeGoal = option('--goal');
+const scopeTopic = option('--topic');
+
+const working = guard('activity', () => cli(BRAIN_CLI, ['working', '--json'])) || { claims: [], jobs: [] };
+let scoped = false;
+
 guard('brain', () => {
   const all = cli(BRAIN_CLI, ['list', '--status', 'active', '--json']);
   const blocked = cli(BRAIN_CLI, ['list', '--status', 'blocked', '--json']);
-  const plan=option('--plan'), goal=option('--goal'), topic=option('--topic');
-  const matches=new Set();
-  if (topic) for(const r of cli(BRAIN_CLI,['search',topic,'--limit','100','--json'])) {
-    matches.add(r.id);
-    let current=r;
-    const seen=new Set();
-    while(current.status==='superseded'&&current.fields?.superseded_by&&!seen.has(current.id)){
-      seen.add(current.id);
-      current=cli(BRAIN_CLI,['show',String(current.fields.superseded_by),'--json']);
-      matches.add(current.id);
+  const byId = new Map([...all, ...blocked].map((r) => [r.id, r]));
+  const matches = new Set();
+  const normPath = (p) => typeof p === 'string' ? p.replace(/^brain\//, '') : '';
+  const tryResume = (ref) => {
+    if (!ref) return null;
+    try {
+      return cli(BRAIN_CLI, ['plan', 'resume', ref, '--json']);
+    } catch {
+      return null;
+    }
+  };
+  const matchesPlanRecord = (r, ref, resumeFile) => {
+    const m = r.fields?.meta ?? {};
+    const docs = r.fields?.docs;
+    const targets = new Set([ref, resumeFile, normPath(resumeFile)].filter(Boolean));
+    return (
+      (m.plan_id && targets.has(String(m.plan_id))) ||
+      (m.plan_path && (targets.has(String(m.plan_path)) || targets.has(normPath(m.plan_path)))) ||
+      (docs && (targets.has(String(docs)) || targets.has(normPath(docs))))
+    );
+  };
+
+  let taskRec = null;
+  if (scopeTask) {
+    taskRec = byId.get(scopeTask) ?? (() => {
+      try {
+        return cli(BRAIN_CLI, ['show', scopeTask, '--json']);
+      } catch {
+        return null;
+      }
+    })();
+    if (taskRec) {
+      matches.add(taskRec.id);
+      if (!byId.has(taskRec.id)) byId.set(taskRec.id, taskRec);
     }
   }
-  if(plan || goal) for(const r of [...all,...blocked]) {
-    const f=r.fields??{}, m=f.meta??{};
-    if ((plan && [m.plan_id,m.plan_path].includes(plan)) || (goal && [r.id,f.serves].includes(goal))) matches.add(r.id);
-  }
-  if(plan || goal || topic) {
-    for(const r of all) if(matches.has(r.id)) {
-      for(const id of [r.fields?.serves,r.fields?.parent,...(r.fields?.blocked_by??[])]) if(id) matches.add(id);
+
+  const effectivePlanRef =
+    scopePlan ||
+    (taskRec?.fields?.meta?.plan_id ? String(taskRec.fields.meta.plan_id) : undefined) ||
+    (taskRec?.fields?.meta?.plan_path ? String(taskRec.fields.meta.plan_path) : undefined);
+  const resume = tryResume(effectivePlanRef);
+
+  if (scopePlan) {
+    for (const r of [...all, ...blocked]) {
+      if (matchesPlanRecord(r, scopePlan, resume?.file)) matches.add(r.id);
     }
-    for(const r of all) if(matches.has(r.fields?.parent)) matches.add(r.id);
   }
-  const active=(plan||goal||topic)?all.filter(r=>matches.has(r.id)):all;
-  active.sort((a,b)=>Number(!!b.fields?.left_off)-Number(!!a.fields?.left_off)||String(a.fields?.due??'9999').localeCompare(String(b.fields?.due??'9999')));
+
+  const explicitScope = Boolean(scopePlan || scopeTask);
+  scoped = explicitScope && (Boolean(resume) || matches.size > 0);
+
+  if (!scoped && scopeTopic) {
+    for (const r of cli(BRAIN_CLI, ['search', scopeTopic, '--limit', '100', '--json'])) {
+      matches.add(r.id);
+      let current = r;
+      const seen = new Set();
+      while (current.status === 'superseded' && current.fields?.superseded_by && !seen.has(current.id)) {
+        seen.add(current.id);
+        current = cli(BRAIN_CLI, ['show', String(current.fields.superseded_by), '--json']);
+        matches.add(current.id);
+      }
+    }
+  }
+  if (!scoped && scopeGoal) {
+    for (const r of [...all, ...blocked]) {
+      const f = r.fields ?? {};
+      if ([r.id, f.serves].includes(scopeGoal)) matches.add(r.id);
+    }
+  }
+
+  const filtered = scoped || (!explicitScope && Boolean(scopeGoal || scopeTopic));
+  if (filtered) {
+    const pool = [...all, ...blocked, ...(taskRec && !all.some((r) => r.id === taskRec.id) && !blocked.some((r) => r.id === taskRec.id) ? [taskRec] : [])];
+    const goalIds = new Set();
+    for (const r of pool) {
+      if (!matches.has(r.id)) continue;
+      if (r.type === 'goal') goalIds.add(r.id);
+      if (r.fields?.serves) goalIds.add(r.fields.serves);
+      for (const id of [r.fields?.serves, r.fields?.parent, ...(r.fields?.blocked_by ?? [])]) if (id) matches.add(id);
+    }
+    if (scoped) {
+      if (effectivePlanRef) {
+        for (const r of [...all, ...blocked]) {
+          if (r.type === 'goal' && matchesPlanRecord(r, effectivePlanRef, resume?.file)) {
+            matches.add(r.id);
+            goalIds.add(r.id);
+          }
+        }
+      }
+      for (const r of all) {
+        if (r.type === 'decision' && (goalIds.has(r.fields?.serves) || (effectivePlanRef && matchesPlanRecord(r, effectivePlanRef, resume?.file)))) {
+          matches.add(r.id);
+        }
+      }
+    } else {
+      for (const r of all) if (matches.has(r.fields?.parent)) matches.add(r.id);
+    }
+  }
+
+  const active = filtered ? all.filter((r) => matches.has(r.id)) : all;
+  active.sort((a, b) => Number(!!b.fields?.left_off) - Number(!!a.fields?.left_off) || String(a.fields?.due ?? '9999').localeCompare(String(b.fields?.due ?? '9999')));
 
   const line = (r, extra = '') => {
     const f = r.fields || {};
     const who = f.assignee ? ` @${f.assignee}` : '';
     const legacy = f.legacy_id ? ` (#${f.legacy_id})` : '';
-    return `- ${r.id}${legacy} ${r.title}${f.left_off?' · '+f.left_off:''}${who}${extra} · ${r.path}`;
+    return `- ${r.id}${legacy} ${r.title}${f.left_off ? ' · ' + f.left_off : ''}${who}${extra} · ${r.path}`;
   };
   const capped = (rows, n, more, fmt = (r) => line(r)) => {
     const out = rows.slice(0, n).map(fmt);
@@ -245,39 +347,142 @@ guard('brain', () => {
     return out.join('\n');
   };
   const tasks = active.filter((r) => r.type === 'task');
-  const blockedTasks = blocked.filter((r) => r.type === 'task' && (!(topic||plan||goal) || matches.has(r.id) || goal && r.fields?.serves===goal || plan && r.fields?.meta?.plan_id===plan));
+  const blockedTasks = blocked.filter((r) => r.type === 'task' && (!filtered || matches.has(r.id) || (scopeGoal && r.fields?.serves === scopeGoal) || (scopePlan && matchesPlanRecord(r, scopePlan, resume?.file))));
   const questions = active.filter((r) => r.type === 'question');
   const decisions = active.filter((r) => r.type === 'decision');
   const goals = active.filter((r) => r.type === 'goal');
-  let s = `## ${isHub ? 'Hub' : 'Brain'}: ${where.name} (auto-loaded at session start)\n\nRecords are in brain/, one markdown file each.`;
+  const heading = scoped
+    ? `## ${isHub ? 'Hub' : 'Brain'}: ${where.name} (scoped to ${scopePlan ? `plan ${scopePlan}` : `task ${scopeTask}`})`
+    : `## ${isHub ? 'Hub' : 'Brain'}: ${where.name} (auto-loaded at session start)`;
+  let s = `${heading}\n\nRecords are in brain/, one markdown file each.`;
   const owner = git(['config', 'user.name'], root);
   if (owner) s += ` Write as \`--author "${AGENT} (for ${owner})"\`.`;
-  if (goals.length) {
-    s += `\n\n### Goals\n${goals.slice(0,LIMITS.ranked).map((g) => {
-      const f = g.fields || {};
-      return `- ${g.id} ${g.title}${f.due ? ` (due ${f.due})` : ''}${f.measure ? `; measure: ${f.measure}` : ''} · ${g.path}`;
-    }).join('\n')}\nA task names the goal it serves with \`serves: <goal id>\`.`;
-  }
-  s += `\n\n### Active tasks\n${tasks.length ? capped(tasks, LIMITS.tasks, 'reinstall-brain list --type task --status active') : 'None.'}`;
-  if (blockedTasks.length) {
-    s += `\n\n### Blocked tasks\n${capped(blockedTasks, LIMITS.tasks, 'reinstall-brain list --type task --status blocked', (r) => {
+
+  if (scoped) {
+    // Goal
+    if (goals.length) {
+      s += `\n\n### Goal\n${goals.slice(0, LIMITS.ranked).map((g) => {
+        const f = g.fields || {};
+        return `- ${g.id} ${g.title}${f.due ? ` (due ${f.due})` : ''}${f.measure ? `; measure: ${f.measure}` : ''} · ${g.path}`;
+      }).join('\n')}`;
+    } else if (resume?.done_when) {
+      s += `\n\n### Goal\n- ${resume.done_when} · ${resume.file}`;
+    } else {
+      s += '\n\n### Goal\nNone linked.';
+    }
+
+    // Next unchecked step
+    let targetPhase = null;
+    if (resume && Array.isArray(resume.phases)) {
+      const taskPhaseMatch = taskRec ? /\bPhase\s+(\d+[a-z]?)\b/i.exec(taskRec.title || '') : null;
+      if (taskPhaseMatch) {
+        targetPhase = resume.phases.find((p) => p.num.toLowerCase() === taskPhaseMatch[1].toLowerCase()) ?? null;
+      }
+      if (!targetPhase) targetPhase = resume.next ?? resume.phases.find((p) => !p.done) ?? null;
+    }
+    let nextStep = 'None.';
+    if (resume) {
+      if (targetPhase) {
+        const nextItem = (targetPhase.items || []).find((it) => !it.done);
+        if (nextItem) nextStep = `Phase ${targetPhase.num} (${targetPhase.title}): ${nextItem.text} · ${resume.file}`;
+        else if (!targetPhase.done) nextStep = `Phase ${targetPhase.num} (${targetPhase.title}) · ${resume.file}`;
+        else nextStep = `Phase ${targetPhase.num} (${targetPhase.title}) complete · ${resume.file}`;
+      } else {
+        nextStep = `All plan steps checked · ${resume.file}`;
+      }
+    } else if (taskRec) {
+      if (taskRec.status === 'done') nextStep = `Task already done · ${taskRec.path}`;
+      else if (taskRec.fields?.left_off) nextStep = `${taskRec.title} — ${taskRec.fields.left_off} · ${taskRec.path}`;
+      else nextStep = `${taskRec.title} · ${taskRec.path}`;
+    }
+    s += `\n\n### Next unchecked step\n- ${nextStep}`;
+
+    // Ownership
+    const ownershipLines = [];
+    const absPlanFile = resume?.file ? path.resolve(root, resume.file) : null;
+    const planRefs = new Set([effectivePlanRef, effectivePlanRef ? 'plan:' + effectivePlanRef : '', resume?.file].filter(Boolean));
+    const taskRefs = new Set([scopeTask, scopeTask ? 'task:' + scopeTask : ''].filter(Boolean));
+    const claimKey = (c) => `${c.ref}|${c.item}|${c.session}`;
+    const seenClaims = new Set();
+    const scopedClaims = [];
+    for (const c of [...(working.claims || []), ...(resume?.claims || [])]) {
+      if (c.status !== 'live') continue;
+      const matchesPlanClaim = (absPlanFile && c.file && path.resolve(c.file) === absPlanFile) || planRefs.has(c.ref);
+      const matchesTaskClaim = taskRefs.has(c.ref) || taskRefs.has(c.item);
+      if (!matchesPlanClaim && !matchesTaskClaim) continue;
+      const k = claimKey(c);
+      if (seenClaims.has(k)) continue;
+      seenClaims.add(k);
+      scopedClaims.push(c);
+    }
+    for (const c of scopedClaims) {
+      const who = c.worker || (c.session ? c.session.slice(0, 8) : 'unknown');
+      ownershipLines.push(`- ${c.ref} ${c.item} · ${who} · ${c.word ?? 'working'}`);
+    }
+    if (targetPhase?.owner) ownershipLines.push(`- Phase ${targetPhase.num} owner: ${targetPhase.owner}`);
+    for (const t of [...tasks, ...blockedTasks]) {
+      if (t.fields?.assignee) ownershipLines.push(`- ${t.id} assignee: @${t.fields.assignee}`);
+    }
+    for (const j of working.jobs || []) {
+      const haystack = `${j.name || ''} ${j.for || ''} ${j.ref || ''}`;
+      if ((effectivePlanRef && haystack.includes(effectivePlanRef)) || (scopeTask && haystack.includes(scopeTask))) {
+        ownershipLines.push(`- job ${j.name} · ${j.state}`);
+      }
+    }
+    s += `\n\n### Ownership\n${ownershipLines.length ? ownershipLines.join('\n') : 'Unassigned (no live claims).'}`;
+
+    // Blockers
+    const blockerLines = blockedTasks.map((r) => {
       const by = (r.fields && r.fields.blocked_by) || [];
       return line(r, by.length ? ` (waits on ${by.join(', ')})` : '');
-    })}`;
+    });
+    const blockedIds = new Set(blockedTasks.map((r) => r.id));
+    for (const t of tasks) {
+      const by = (t.fields && t.fields.blocked_by) || [];
+      if (by.length && !blockedIds.has(t.id)) {
+        blockerLines.push(line(t, ` (waits on ${by.join(', ')})`));
+      }
+    }
+    s += `\n\n### Blockers\n${blockerLines.length ? blockerLines.join('\n') : 'None.'}`;
+
+    // Decisions
+    s += `\n\n### Decisions\n${decisions.length ? capped(decisions, LIMITS.decisions, 'reinstall-brain list --type decision --status active') : 'None linked.'}`;
+
+    // Active tasks & open questions
+    if (tasks.length) s += `\n\n### Active tasks\n${capped(tasks, LIMITS.tasks, 'reinstall-brain list --type task --status active')}`;
+    if (questions.length) s += `\n\n### Open questions\n${capped(questions, LIMITS.questions, 'reinstall-brain list --type question --status active')}`;
+    if (!FULL) s += '\n\nMore: rb context --full | --topic | --goal | --plan | --task';
+  } else {
+    if (goals.length) {
+      s += `\n\n### Goals\n${goals.slice(0, LIMITS.ranked).map((g) => {
+        const f = g.fields || {};
+        return `- ${g.id} ${g.title}${f.due ? ` (due ${f.due})` : ''}${f.measure ? `; measure: ${f.measure}` : ''} · ${g.path}`;
+      }).join('\n')}\nA task names the goal it serves with \`serves: <goal id>\`.`;
+    }
+    s += `\n\n### Active tasks\n${tasks.length ? capped(tasks, LIMITS.tasks, 'reinstall-brain list --type task --status active') : 'None.'}`;
+    if (blockedTasks.length) {
+      s += `\n\n### Blocked tasks\n${capped(blockedTasks, LIMITS.tasks, 'reinstall-brain list --type task --status blocked', (r) => {
+        const by = (r.fields && r.fields.blocked_by) || [];
+        return line(r, by.length ? ` (waits on ${by.join(', ')})` : '');
+      })}`;
+    }
+    if (questions.length) s += `\n\n### Open questions\n${capped(questions, LIMITS.questions, 'reinstall-brain list --type question --status active')}`;
+    if (decisions.length) s += `\n\n### Recent decisions\n${capped(decisions, LIMITS.decisions, 'reinstall-brain list --type decision --status active')}`;
+    if (!FULL) s += '\n\nMore: rb context --full | --topic | --goal | --plan | --task';
   }
-  if (questions.length) s += `\n\n### Open questions\n${capped(questions, LIMITS.questions, 'reinstall-brain list --type question --status active')}`;
-  if (decisions.length) s += `\n\n### Recent decisions\n${capped(decisions, LIMITS.decisions, 'reinstall-brain list --type decision --status active')}`;
-  if(!FULL) s+='\n\nMore: rb context --full | --topic | --goal | --plan';
   sections.push(s);
 });
-guard('activity',()=>{
-  const w=cli(BRAIN_CLI,['working','--json']);
-  const lines=[...w.claims.filter(c=>c.status==='live').map(c=>c.ref+' '+c.item+' · '+c.session.slice(0,8)+' · '+(c.word??'working')),...w.jobs.map(j=>j.name+' · '+j.state)];
-  if(lines.length) sections.push('### Concurrent work\n'+lines.slice(0,LIMITS.tasks).join('\n'));
-});
+
+if (!scoped) {
+  const lines = [
+    ...(working.claims || []).filter((c) => c.status === 'live').map((c) => c.ref + ' ' + c.item + ' · ' + c.session.slice(0, 8) + ' · ' + (c.word ?? 'working')),
+    ...(working.jobs || []).map((j) => j.name + ' · ' + j.state),
+  ];
+  if (lines.length) sections.push('### Concurrent work\n' + lines.slice(0, LIMITS.tasks).join('\n'));
+}
 
 // ---- a brain's own order (parity): when it ranks goals or pins tasks in its own priorities.md ----
-if (!isHub && fs.existsSync(path.join(root, 'brain', 'priorities.md'))) {
+if (!isHub && !scoped && fs.existsSync(path.join(root, 'brain', 'priorities.md'))) {
   guard('order', () => {
     const goals = cli(BRAIN_CLI, ['goals', '--json']).goals.filter((g) => g.rank);
     const pr = cli(BRAIN_CLI, ['priorities', '--json']);
@@ -291,7 +496,7 @@ if (!isHub && fs.existsSync(path.join(root, 'brain', 'priorities.md'))) {
 }
 
 // ---- the hub ----
-if (isHub) {
+if (isHub && !scoped) {
   guard('hub', () => {
     const pr = cli(HUB_CLI, ['priorities', '--json', '--hub', root]);
     const projects = cli(HUB_CLI, ['projects', '--json', '--hub', root]) || [];
@@ -317,7 +522,7 @@ if (isHub) {
   });
 }
 
-sections.push(environmentContext({ agent: AGENT, input }));
+sections.push(environmentContext({ agent: AGENT, input, source: TEXT ? 'shell' : 'hook' }));
 const guide = guard('guide', () => fs.readFileSync(path.join(PKG, 'guide', 'session.md'), 'utf8').trim());
 if (guide) sections.push(guide.replaceAll('<agent>', () => AGENT));
 emit([notices.join('\n\n'), usageLine, ...sections].filter(Boolean).join('\n\n'));
