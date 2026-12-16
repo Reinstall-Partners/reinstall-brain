@@ -5,14 +5,27 @@
 
 import path from 'node:path';
 import type { Opened } from '../core/ops.js';
-import { updateRecord } from '../core/ops.js';
-import { planDrift } from '../core/indexer.js';
+import { findRecord, listRecords, updateRecord } from '../core/ops.js';
+import { planDrift, refresh as refreshIndex } from '../core/indexer.js';
 import { withBrainLock } from '../core/write.js';
 import { activity, appendEvent, progressLog, readEvents, sessionId } from '../core/progress.js';
 import { jobsFrom, processAlive } from '../core/jobs.js';
 import { removeWorktree } from '../core/refresh-worktrees.js';
-import { gatherRefresh, monitorOf, type Finding, type RefreshReport } from '../core/refresh.js';
-import type { Args } from './args.js';
+import {
+  gatherRefresh,
+  monitorOf,
+  prerequisiteId,
+  readPrerequisites,
+  taskAlreadyReconciled,
+  taskPreservedReason,
+  taskTargetStatus,
+  verifyPrerequisite,
+  type Finding,
+  type PrerequisiteCheck,
+  type RefreshOptions,
+  type RefreshReport,
+} from '../core/refresh.js';
+import { parseArgs, type Args } from './args.js';
 
 export interface Applied {
   id: string;
@@ -64,14 +77,171 @@ function stopJob(o: Opened, f: Finding): Applied {
   });
 }
 
-export async function refreshCommand(o: Opened, pos: string[], a: Args): Promise<RefreshResult> {
+function sameList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+async function reconcileBlocker(
+  o: Opened,
+  report: RefreshReport,
+  f: Finding,
+  author: string,
+  opts: RefreshOptions | undefined,
+  enrolledOnly: boolean,
+): Promise<Applied> {
+  const group = report.blockers.find((g) => g.id === f.id);
+  if (!group) return { id: f.id, kind: 'reconcile-blocker', ok: false, result: 'blocker group no longer present' };
+
+  // Re-verify every prerequisite fresh outside the write lock.
+  const freshChecks: PrerequisiteCheck[] = [];
+  for (const p of group.prerequisites) {
+    freshChecks.push(await verifyPrerequisite(p, o.brain.root, opts?.verifier));
+  }
+  const failed = freshChecks.filter((c) => c.state !== 'verified');
+  if (failed.length) {
+    return {
+      id: f.id,
+      kind: 'reconcile-blocker',
+      ok: false,
+      result: `prerequisites not verified: ${failed.map((c) => `[${c.state}] ${c.summary}`).join('; ')}`,
+    };
+  }
+
+  const prereqIds = group.prerequisites.map(prerequisiteId).sort();
+  const verifiedAt = new Date(opts?.now ?? Date.now()).toISOString();
+  const evidenceLine = freshChecks.map((c) => c.summary).join('; ');
+
+  return withBrainLock(o.brain.dir, () => {
+    refreshIndex(o.brain, o.db);
+    const byId = new Map(listRecords(o, {}).map((r) => [r.id, r]));
+    const updated: string[] = [];
+    const preserved: string[] = [];
+    const conflicts: string[] = [];
+    const skipped: string[] = [];
+
+    for (const entry of group.tasks) {
+      if (enrolledOnly && !entry.enrolled) {
+        skipped.push(`${entry.id} (not enrolled)`);
+        continue;
+      }
+      const current = findRecord(o, entry.id);
+      if (!current) {
+        conflicts.push(`${entry.id} (missing)`);
+        continue;
+      }
+      const freshPreserved = taskPreservedReason(current, byId);
+      if (freshPreserved) {
+        preserved.push(`${entry.id} (${freshPreserved})`);
+        continue;
+      }
+      const currentTags = Array.isArray(current.fields.tags) ? current.fields.tags.map(String) : [];
+      const currentPrereqIds = readPrerequisites(current.fields.meta as Record<string, unknown> | undefined)
+        .map(prerequisiteId)
+        .sort();
+      if (
+        current.status !== entry.status ||
+        current.title !== entry.title ||
+        !sameList(currentTags, entry.tags) ||
+        !sameList(currentPrereqIds, prereqIds)
+      ) {
+        conflicts.push(`${entry.id} (concurrent edit)`);
+        continue;
+      }
+      if (taskAlreadyReconciled(current, prereqIds)) {
+        skipped.push(`${entry.id} (already reconciled)`);
+        continue;
+      }
+
+      const existingMeta = (current.fields.meta as Record<string, unknown> | undefined) ?? {};
+      const existingProof =
+        existingMeta.proof && typeof existingMeta.proof === 'object' && !Array.isArray(existingMeta.proof)
+          ? { ...(existingMeta.proof as Record<string, unknown>) }
+          : {};
+      for (const c of freshChecks) {
+        existingProof[c.id] = {
+          kind: c.kind,
+          state: c.state,
+          verified_at: verifiedAt,
+          summary: c.summary,
+          ...(c.details ? { details: c.details } : {}),
+        };
+      }
+      const priorStatus = current.status;
+      const nextTags = currentTags.filter((t) => !t.startsWith('waiting:'));
+      const nextStatus = taskTargetStatus(current);
+      const priorState: Record<string, unknown> = {
+        finding: f.id,
+        status: priorStatus,
+        ...(currentTags.length ? { tags: currentTags } : {}),
+        reconciled_at: verifiedAt,
+      };
+      const logLine =
+        `${author}: reconciled ${f.id} ` +
+        `(prior: status=${priorStatus}${currentTags.length ? ` tags=[${currentTags.join(',')}]` : ''} -> status=${nextStatus}); ` +
+        `evidence: ${evidenceLine}`;
+      updateRecord(
+        o,
+        current.id,
+        {
+          status: nextStatus,
+          tags: nextTags.length ? nextTags : undefined,
+          meta: { proof: existingProof, last_reconcile: priorState },
+        },
+        logLine,
+        undefined,
+        current,
+      );
+      updated.push(`${current.id}->${nextStatus}`);
+    }
+
+    const parts: string[] = [];
+    if (updated.length) parts.push(`updated ${updated.length}: ${updated.join(', ')}`);
+    if (preserved.length) parts.push(`preserved ${preserved.length}: ${preserved.join(', ')}`);
+    if (conflicts.length) parts.push(`skipped ${conflicts.length}: ${conflicts.join(', ')}`);
+    if (skipped.length) parts.push(`unchanged ${skipped.length}: ${skipped.join(', ')}`);
+    return {
+      id: f.id,
+      kind: 'reconcile-blocker',
+      ok: updated.length > 0,
+      result: parts.join('; ') || 'no eligible tasks to update',
+    };
+  });
+}
+
+export async function refreshCommand(o: Opened, pos: string[], a: Args, opts?: RefreshOptions): Promise<RefreshResult> {
   const select = a.values('select');
   if (pos.length > 1 || (pos[0] && !/(^|\/)(plan|epic):/.test(pos[0])))
     throw new Error('use refresh [epic:REF|plan:REF] [--select ID ...] [--owner-confirmed] [--yes]');
   if ((a.flag('yes') || a.flag('owner-confirmed')) && !select.length) throw new Error('--yes and --owner-confirmed need --select ID');
-  const report = await gatherRefresh(o, pos[0] ?? null);
+  const report = await gatherRefresh(o, pos[0] ?? null, opts);
   if (!select.length) return { report, selected: [], applied: null };
-  const selected = [...new Set(select)].map((id) => {
+
+  const explicitIds = new Set(select.filter((id) => id !== 'enrolled'));
+  const wantEnrolled = select.includes('enrolled');
+  const selectedIds: string[] = [];
+  const seen = new Set<string>();
+  const enrolledOnlyIds = new Set<string>();
+
+  for (const id of select) {
+    if (id === 'enrolled') {
+      for (const g of report.blockers) {
+        if (g.state !== 'verified') continue;
+        if (!g.tasks.some((t) => t.eligible && t.enrolled)) continue;
+        if (!seen.has(g.id)) {
+          seen.add(g.id);
+          selectedIds.push(g.id);
+          if (!explicitIds.has(g.id)) enrolledOnlyIds.add(g.id);
+        }
+      }
+      continue;
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      selectedIds.push(id);
+    }
+  }
+
+  const selected = selectedIds.map((id) => {
     const f = report.findings.find((x) => x.id === id);
     if (!f) throw new Error(`no finding ${id} now (refresh again: the facts may have changed)`);
     if (!f.action) throw new Error(`${id} has no safe change: it needs judgement (${f.message})`);
@@ -80,6 +250,7 @@ export async function refreshCommand(o: Opened, pos: string[], a: Args): Promise
     return f;
   });
   if (!a.flag('yes')) return { report, selected, applied: null };
+  if (wantEnrolled && !selected.length) return { report, selected: [], applied: [] };
   const author = a.value('author') ?? 'reinstall-brain refresh';
   const apply = async (f: Finding): Promise<Applied> => {
     try {
@@ -87,9 +258,10 @@ export async function refreshCommand(o: Opened, pos: string[], a: Args): Promise
         case 'close-task': return closeTask(o, f, author);
         case 'clear-claim': return clearClaim(o, report, f);
         case 'stop-job': return stopJob(o, f);
+        case 'reconcile-blocker': return await reconcileBlocker(o, report, f, author, opts, enrolledOnlyIds.has(f.id));
         case 'remove-worktree': {
           // The user may have selected several items. Earlier removals can take minutes.
-          const fresh = await gatherRefresh(o, pos[0] ?? null);
+          const fresh = await gatherRefresh(o, pos[0] ?? null, opts);
           if (!fresh.worktrees.rows.some((w) => w.path === f.subject && w.removable))
             throw new Error('worktree is no longer eligible');
           const r = removeWorktree(o.brain, f.subject);
@@ -105,6 +277,17 @@ export async function refreshCommand(o: Opened, pos: string[], a: Args): Promise
   return { report, selected, applied };
 }
 
+/** Convenience entry point for enrolled automatic blocker reconciliation (reuses refresh selection and fresh checks). */
+export async function reconcileEnrolledBlockers(
+  o: Opened,
+  ref: string | null,
+  opts?: RefreshOptions & { author?: string },
+): Promise<RefreshResult> {
+  const argv = [...(ref ? [ref] : []), '--select', 'enrolled', '--yes', ...(opts?.author ? ['--author', opts.author] : [])];
+  const a = parseArgs(argv);
+  return refreshCommand(o, a.positional, a, opts);
+}
+
 /** The human view: scope and git in one line each, then findings, safe changes first. */
 export function showRefresh(r: RefreshResult): string {
   const { report: p } = r;
@@ -117,7 +300,8 @@ export function showRefresh(r: RefreshResult): string {
       (x.phases.some((ph) => ph.ready) ? ` · ready: ${x.phases.filter((ph) => ph.ready).map((ph) => ph.num).join(', ')}` : '')),
     ...p.epics.map((x) => `epic ${x.ref} · ${x.percent_done ?? 0}%`),
     `${p.claims.filter((c) => c.status === 'live').length} live claim(s) · ${p.jobs.length} job(s) · ${p.swarm.runs.length} swarm run(s) · ` +
-      (p.worktrees.available ? `${p.worktrees.rows.length} worktree(s)` : p.worktrees.note ?? 'worktrees unavailable'),
+      (p.worktrees.available ? `${p.worktrees.rows.length} worktree(s)` : p.worktrees.note ?? 'worktrees unavailable') +
+      (p.blockers.length ? ` · ${p.blockers.length} blocker group(s)` : ''),
   ];
   const safe = p.findings.filter((f) => f.action), judge = p.findings.filter((f) => !f.action);
   if (safe.length) out.push('', 'Safe changes (name one with --select ID; --yes applies):',

@@ -50,6 +50,7 @@ Never act on a finding's message alone. Open what it points at:
 | `job-lost` | A job with no heartbeat. Its process may still run: say so. |
 | `swarm-attempts` | Open swarm attempts. `/swarm status` and `/swarm resume` own them; refresh never changes swarm state. |
 | `worktree-landed`, `worktree-ask` | The sweep's verdict and why, and any protection refresh adds. |
+| `blocker-verified`, `blocker-pending`, `blocker-unresolved`, `blocker-preserved` | Tasks sharing explicit `meta.prerequisites` (`pr_merge` on repository + number + intended branch + checkout, including squash merges; `installed_build` verified separately). Grouped into one finding per shared blocker set. Incomplete, conflicting, or inaccessible evidence stays unresolved. |
 
 When the evidence conflicts (git says shipped, a reviewer note says reopened), resolve it before writing, or ask.
 
@@ -91,6 +92,7 @@ If any named id is unknown or no longer actionable, the whole call is refused an
 |---|---|---|
 | `close-task` | closes a task whose plan already marks its phase done | No: show the list, then apply |
 | `stop-job` | ends the watch of a lost job whose monitor is confirmed gone (kills nothing) | No: show the list, then apply |
+| `reconcile-blocker` | clears proven waits (or finishes tasks with `on_prerequisites_met: done`) once every prerequisite passes, logging prior state and evidence; preserves owner decisions, managed tasks, unrelated `blocked_by`, and concurrent edits | No for enrolled work (`--select enrolled --yes`); preview and confirm for manual `--select blocker:<id>` |
 | `clear-claim` (`needs: evidence`) | clears another session's claim on an item its file marks done or dropped, or whose file or worktree is gone | Yes: name the session and item |
 | `clear-claim` (`needs: owner-confirmation`) | a claim resting on age alone | Only after the owner confirms that session ended; then add `--owner-confirmed` |
 | `remove-worktree` | removes a landed, clean, idle, unlocked worktree through `worktree-sweep`, which re-checks it | Yes, always |
