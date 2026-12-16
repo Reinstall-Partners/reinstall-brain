@@ -12,7 +12,7 @@ import { doctor } from '../core/doctor.js';
 import { dashboard, showDashboard, working, showWorking, health } from '../core/overview.js';
 import { cleanup } from './cleanup.js';
 import { refreshCommand, showRefresh } from './refresh.js';
-import { planCommand, syncEpic, runCheck } from './workflow.js';
+import { planCommand, syncEpic, runCheck, workflowCommand, normalizeWorkflowArgv } from './workflow.js';
 import { VERSION } from '../core/version.js';
 import { readSettings, getSetting } from '../core/settings.js';
 import { meter } from '../core/meter.js';
@@ -104,6 +104,12 @@ Write
   plan tick REF PHASE ITEM           mark one checklist item (1-based)
   plan finish REF PHASE --proof TEXT [--author WHO] [--agent NAME]
   plan handoff REF PHASE --note TEXT save evidence, open reviews and next step
+  workflow start <plan-ref> <phase> [--run ID] [--run-id ID] [--provider NAME] [--pinned] [--stop TEXT] [--next TEXT] [--worktree PATH]
+  workflow checkpoint <run-id> --step <key> [--next TEXT] [--proof TEXT] [--effect-path PATH] [--effect-hash HEX] [--ack]
+  workflow event <run-id> --step <key> [--kind pr|manual] [--reconcile] [--yes] [--author WHO]
+  workflow resume <run-id> [--step KEY] [--provider NAME] [--available-providers a,b] [--stop-met] [--complete] [--proof TEXT]
+  workflow cancel <run-id> [--reason TEXT]
+  workflow status [run-id]
   epic sync REF                      reconcile explicit task cells without moving pins
   check [check|test|build] [package] [--inputs DIGEST]   run the project's configured command
   new <type> "<title>" [--body TEXT|--body-file F] [--tag X]... [--parent ID] [--scope P] [--author WHO] [--set field=value]...
@@ -203,7 +209,7 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (argv[0] === 'sub' || argv[0] === 'sub-switcher' || argv[0] === 'subs') return subSwitcher(argv);
-  const a = parseArgs(argv);
+  const a = parseArgs(argv[0] === 'workflow' ? normalizeWorkflowArgv(argv) : argv);
   const [cmd, ...pos] = a.positional;
   const stop = preflight(a, 'reinstall-brain', HELP, cmd);
   if (stop !== null) return stop;
@@ -452,6 +458,11 @@ async function main(argv: string[]): Promise<number> {
         if(cmd==='epic' && pos[0]!=='sync') throw Error('epic sync <ref>');
         const result=cmd==='plan'?planCommand(opened,pos,a):cmd==='epic'?syncEpic(opened,pos[1]):runCheck(opened,pos[0]??'check',pos[1],a);
         out(result,()=>console.log(JSON.stringify(result,null,2)));
+        return 0;
+      }
+      case 'workflow': {
+        const result = await workflowCommand(opened, pos, a);
+        out(result, () => console.log(JSON.stringify(result, null, 2)));
         return 0;
       }
       case 'index': {

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { type Opened, listRecords, createRecord, updateRecord, updateRecordWithFile, findRecord } from '../core/ops.js';
 import { appendPace } from '../core/hub.js';
 import { nowIso, slugify } from '../core/record.js';
@@ -10,8 +10,10 @@ import { readPlan, dependenciesMet, readyPhases, phaseId as phaseOf } from '../c
 import { meter, resolveMeterRef } from '../core/meter.js';
 import { readSettings } from '../core/settings.js';
 import { atomicWrite, withBrainLock } from '../core/write.js';
-import { activity, progressLog, readEvents, sessionId } from '../core/progress.js';
-import type { Args } from './args.js';
+import { activity, appendEvent, progressLog, readEvents, sessionId } from '../core/progress.js';
+import type { RefreshOptions } from '../core/refresh.js';
+import { reconcileEnrolledBlockers, refreshCommand } from './refresh.js';
+import { parseArgs, type Args } from './args.js';
 
 function git(root: string, ...args: string[]) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
@@ -277,4 +279,564 @@ export function runCheck(o: Opened, kind: string, pkg: string | undefined, a: Ar
   const result = { key, kind, package: pkg ?? '.', passed: true, at: nowIso() };
   if (input) atomicWrite(file, JSON.stringify(result));
   return { ...result, reused: false };
+}
+
+// ---- Durable workflow checkpoints and recovery ----
+
+export type WorkflowStatus = 'running' | 'paused' | 'completed' | 'cancelled';
+
+export interface ProcessedWorkflowEvent {
+  at: string;
+  step: string;
+  kind: string;
+  outcome: string;
+}
+
+export interface PendingWorkflowEffect {
+  path: string;
+  expected_hash?: string;
+  written_at: string;
+  acknowledged: boolean;
+}
+
+export interface WorkflowCheckpoint {
+  run_id: string;
+  plan_ref: string;
+  plan_path: string;
+  phase: string;
+  revision: string;
+  worktree: string;
+  status: WorkflowStatus;
+  provider: string;
+  pinned_provider: boolean;
+  stop_rule: string;
+  next_action: string;
+  proof: string[];
+  processed_events: Record<string, ProcessedWorkflowEvent>;
+  pending_effects: Record<string, PendingWorkflowEffect>;
+  pause_reason?: string;
+  cancelled_at?: string;
+  session?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+const WORKFLOW_BOOLEAN_FLAGS = new Set(['pinned', 'ack', 'reconcile', 'stop-met', 'complete']);
+
+/** Normalize workflow boolean flags and --run so generic CLI arg parsing handles them cleanly. */
+export function normalizeWorkflowArgv(argv: string[]): string[] {
+  const out: string[] = [];
+  let passthrough = false;
+  for (const t of argv) {
+    if (t === '--') passthrough = true;
+    if (!passthrough && t === '--run') {
+      out.push('--run-id');
+    } else if (!passthrough && t.startsWith('--run=')) {
+      out.push(`--run-id=${t.slice('--run='.length)}`);
+    } else if (!passthrough && t.startsWith('--') && !t.includes('=') && WORKFLOW_BOOLEAN_FLAGS.has(t.slice(2))) {
+      out.push(`${t}=true`);
+    } else {
+      out.push(t);
+    }
+  }
+  return out;
+}
+
+export function workflowsDir(brainDir: string): string {
+  return path.join(brainDir, '.local', 'workflows');
+}
+
+function validateRunId(runId: string): string {
+  const id = runId.trim();
+  if (!id || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(id)) {
+    throw new Error(`invalid workflow run id "${runId}"`);
+  }
+  return id;
+}
+
+export function checkpointPath(brainDir: string, runId: string): string {
+  return path.join(workflowsDir(brainDir), `${validateRunId(runId)}.json`);
+}
+
+export function readCheckpoint(brainDir: string, runId: string): WorkflowCheckpoint | null {
+  const file = checkpointPath(brainDir, runId);
+  if (!existsSync(file)) return null;
+  return JSON.parse(readFileSync(file, 'utf8')) as WorkflowCheckpoint;
+}
+
+export function listCheckpoints(brainDir: string): WorkflowCheckpoint[] {
+  const dir = workflowsDir(brainDir);
+  if (!existsSync(dir)) return [];
+  const files = readdirSync(dir).filter((f) => f.endsWith('.json') && !f.startsWith('.'));
+  const rows: WorkflowCheckpoint[] = [];
+  for (const f of files) {
+    try {
+      rows.push(JSON.parse(readFileSync(path.join(dir, f), 'utf8')) as WorkflowCheckpoint);
+    } catch {
+      /* skip corrupt or partial files */
+    }
+  }
+  rows.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.run_id.localeCompare(b.run_id));
+  return rows;
+}
+
+export function writeCheckpoint(brainDir: string, cp: WorkflowCheckpoint): void {
+  atomicWrite(checkpointPath(brainDir, cp.run_id), JSON.stringify(cp, null, 2) + '\n');
+}
+
+function gitHead(cwd: string): string {
+  try {
+    return git(cwd, 'rev-parse', 'HEAD');
+  } catch {
+    return 'uncommitted';
+  }
+}
+
+function gitTopLevel(cwd: string): string {
+  try {
+    return git(cwd, 'rev-parse', '--show-toplevel');
+  } catch {
+    return cwd;
+  }
+}
+
+function fileSha256(file: string): string {
+  return createHash('sha256').update(readFileSync(file)).digest('hex');
+}
+
+function hasConflictingClaim(
+  brainDir: string,
+  targetFile: string,
+  phase: string,
+  curSession: string,
+): boolean {
+  const abs = path.resolve(targetFile);
+  const claims = activity(readEvents(progressLog(brainDir))).claims.filter(
+    (c) => path.resolve(c.file) === abs,
+  );
+  return claims.some(
+    (c) =>
+      c.session !== curSession &&
+      (c.item === phase || c.phase === phase || c.item.startsWith(`${phase}/`)),
+  );
+}
+
+export async function workflowCommand(
+  o: Opened,
+  pos: string[],
+  a: Args,
+  opts?: RefreshOptions,
+): Promise<unknown> {
+  const [op, ...rest] = pos;
+  const { root, dir } = o.brain;
+  if (!op || !['start', 'checkpoint', 'event', 'resume', 'cancel', 'status'].includes(op)) {
+    throw new Error('use workflow start|checkpoint|event|resume|cancel|status ...');
+  }
+
+  if (op === 'status') {
+    const [runId] = rest;
+    if (runId) {
+      const cp = readCheckpoint(dir, runId);
+      if (!cp) throw new Error(`no workflow checkpoint "${runId}"`);
+      return cp;
+    }
+    return listCheckpoints(dir);
+  }
+
+  if (op === 'start') {
+    const [rawRef, phase] = rest;
+    if (!rawRef || !phase) {
+      throw new Error('use workflow start <plan-ref> <phase> [--run ID] [--provider NAME] [--pinned] [--stop TEXT] [--next TEXT] [--worktree PATH]');
+    }
+    const planRef = rawRef.includes(':') ? rawRef : `plan:${rawRef}`;
+    const target = resolveMeterRef(o.brain, planRef);
+    if (target.brain.root !== root) throw new Error('run workflow in the owning brain');
+    const rel = path.relative(root, target.file).split(path.sep).join('/');
+    const worktree = a.value('worktree') ?? gitTopLevel(process.cwd());
+    const revision = gitHead(existsSync(worktree) ? worktree : root);
+    const explicitRun =
+      a.value('run-id') ?? (a.value('run') && a.value('run') !== 'true' ? a.value('run') : undefined);
+    const runId = validateRunId(
+      explicitRun ?? `wf-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
+    );
+    const curSession = sessionId();
+    const now = nowIso();
+
+    return withBrainLock(dir, () => {
+      const conflicting = hasConflictingClaim(dir, target.file, phase, curSession);
+      const cp: WorkflowCheckpoint = {
+        run_id: runId,
+        plan_ref: planRef,
+        plan_path: rel,
+        phase,
+        revision,
+        worktree,
+        status: conflicting ? 'paused' : 'running',
+        provider: a.value('provider') ?? '',
+        pinned_provider: a.flag('pinned'),
+        stop_rule: a.value('stop') ?? '',
+        next_action: a.value('next') ?? '',
+        proof: [],
+        processed_events: {},
+        pending_effects: {},
+        ...(conflicting ? { pause_reason: 'conflicting_ownership' } : {}),
+        session: curSession,
+        created_at: now,
+        updated_at: now,
+      };
+      if (!conflicting) {
+        appendEvent([progressLog(dir)], {
+          ev: 'claim',
+          session: curSession,
+          ref: planRef,
+          file: target.file,
+          kind: 'plan',
+          root,
+          item: phase,
+          worktree,
+          revision,
+        });
+      }
+      writeCheckpoint(dir, cp);
+      return cp;
+    });
+  }
+
+  if (op === 'checkpoint') {
+    const [runId] = rest;
+    const step = a.value('step');
+    if (!runId || !step) {
+      throw new Error('use workflow checkpoint <run-id> --step <key> [--next TEXT] [--proof TEXT] [--effect-path PATH] [--effect-hash HEX] [--ack]');
+    }
+    const effectPath = a.value('effect-path');
+    const effectHash = a.value('effect-hash');
+    const ack = a.flag('ack');
+    const nextAction = a.value('next');
+    const proof = a.value('proof');
+    const now = nowIso();
+
+    return withBrainLock(dir, () => {
+      const cp = readCheckpoint(dir, runId);
+      if (!cp) throw new Error(`no workflow checkpoint "${runId}"`);
+      if (cp.status === 'cancelled') throw new Error(`workflow "${runId}" is cancelled`);
+
+      const rev = gitHead(existsSync(cp.worktree) ? cp.worktree : root);
+      if (rev !== 'uncommitted' || cp.revision === 'uncommitted') cp.revision = rev;
+      if (nextAction !== undefined) cp.next_action = nextAction;
+      if (proof && !cp.proof.includes(proof)) cp.proof.push(proof);
+
+      const eventKey = `${cp.run_id}:${step}`;
+      if (effectPath && !ack) {
+        cp.pending_effects[step] = {
+          path: effectPath,
+          ...(effectHash ? { expected_hash: effectHash } : {}),
+          written_at: now,
+          acknowledged: false,
+        };
+      } else {
+        if (cp.pending_effects[step]) {
+          cp.pending_effects[step].acknowledged = true;
+        } else if (effectPath) {
+          cp.pending_effects[step] = {
+            path: effectPath,
+            ...(effectHash ? { expected_hash: effectHash } : {}),
+            written_at: now,
+            acknowledged: true,
+          };
+        }
+        cp.processed_events[eventKey] = {
+          at: now,
+          step,
+          kind: 'checkpoint',
+          outcome: 'acknowledged',
+        };
+      }
+      cp.updated_at = now;
+      writeCheckpoint(dir, cp);
+      return cp;
+    });
+  }
+
+  if (op === 'event') {
+    const [runId] = rest;
+    const step = a.value('step');
+    if (!runId || !step) {
+      throw new Error('use workflow event <run-id> --step <key> [--kind pr|manual] [--reconcile] [--yes]');
+    }
+    const kind = a.value('kind') ?? 'manual';
+    const wantReconcile = a.flag('reconcile');
+    const yes = a.flag('yes');
+    const author = a.value('author') ?? 'reinstall-brain workflow';
+
+    const initial = withBrainLock(dir, () => {
+      const cp = readCheckpoint(dir, runId);
+      if (!cp) throw new Error(`no workflow checkpoint "${runId}"`);
+      return cp;
+    });
+
+    const eventKey = `${initial.run_id}:${step}`;
+    if (initial.status === 'cancelled') {
+      return { run_id: initial.run_id, step, status: 'cancelled', ignored: true, applied: false };
+    }
+    if (Object.hasOwn(initial.processed_events, eventKey)) {
+      return { run_id: initial.run_id, step, duplicate: true, applied: false, status: initial.status };
+    }
+
+    let reconcileOutcome: string | undefined;
+    let reconcileSummary: unknown;
+    if (wantReconcile) {
+      const ref = initial.plan_ref.includes(':') ? initial.plan_ref : `plan:${initial.plan_ref}`;
+      const res = yes
+        ? await reconcileEnrolledBlockers(o, ref, { ...opts, author })
+        : await refreshCommand(o, [ref], parseArgs([ref]), opts);
+      const appliedCount = res.applied ? res.applied.filter((x) => x.ok).length : 0;
+      reconcileOutcome = yes
+        ? `reconciled (${appliedCount} applied, ${res.report.findings.length} finding(s))`
+        : `previewed (${res.report.findings.length} finding(s))`;
+      reconcileSummary = {
+        findings: res.report.findings.length,
+        applied: res.applied,
+      };
+    }
+
+    const now = nowIso();
+    return withBrainLock(dir, () => {
+      const cp = readCheckpoint(dir, runId);
+      if (!cp) throw new Error(`no workflow checkpoint "${runId}"`);
+      if (cp.status === 'cancelled') {
+        return { run_id: cp.run_id, step, status: 'cancelled', ignored: true, applied: false };
+      }
+      if (Object.hasOwn(cp.processed_events, eventKey)) {
+        return { run_id: cp.run_id, step, duplicate: true, applied: false, status: cp.status };
+      }
+      const outcome = reconcileOutcome ?? 'applied';
+      cp.processed_events[eventKey] = { at: now, step, kind, outcome };
+      cp.updated_at = now;
+      writeCheckpoint(dir, cp);
+      return {
+        run_id: cp.run_id,
+        step,
+        kind,
+        duplicate: false,
+        applied: true,
+        status: cp.status,
+        outcome,
+        ...(reconcileSummary ? { reconcile: reconcileSummary } : {}),
+      };
+    });
+  }
+
+  if (op === 'resume') {
+    const [runId] = rest;
+    if (!runId) {
+      throw new Error('use workflow resume <run-id> [--step KEY] [--provider NAME] [--available-providers a,b] [--stop-met] [--complete] [--proof TEXT]');
+    }
+    const step = a.value('step');
+    const explicitProvider = a.value('provider');
+    const availRaw = a.value('available-providers');
+    const availableProviders =
+      availRaw !== undefined ? availRaw.split(',').map((s) => s.trim()).filter(Boolean) : null;
+    const stopMet = a.flag('stop-met');
+    const complete = a.flag('complete');
+    const proof = a.value('proof');
+    const curSession = sessionId();
+    const now = nowIso();
+
+    return withBrainLock(dir, () => {
+      const cp = readCheckpoint(dir, runId);
+      if (!cp) throw new Error(`no workflow checkpoint "${runId}"`);
+
+      // Cancellation stays stopped: zero mutations.
+      if (cp.status === 'cancelled') {
+        return { run_id: cp.run_id, status: 'cancelled', resumed: false, reason: 'cancelled' };
+      }
+
+      const targetFile = path.resolve(root, cp.plan_path);
+
+      // Recheck live ownership claims.
+      if (hasConflictingClaim(dir, targetFile, cp.phase, curSession)) {
+        cp.status = 'paused';
+        cp.pause_reason = 'conflicting_ownership';
+        cp.updated_at = now;
+        writeCheckpoint(dir, cp);
+        return {
+          run_id: cp.run_id,
+          status: 'paused',
+          resumed: false,
+          reason: 'conflicting_ownership',
+          checkpoint: cp,
+        };
+      }
+
+      // Recheck stop rules and owner decisions.
+      if (stopMet) {
+        cp.status = 'paused';
+        cp.pause_reason = 'stop_rule';
+        cp.updated_at = now;
+        writeCheckpoint(dir, cp);
+        return {
+          run_id: cp.run_id,
+          status: 'paused',
+          resumed: false,
+          reason: 'stop_rule',
+          checkpoint: cp,
+        };
+      }
+
+      const doc = existsSync(targetFile) ? readPlan(readFileSync(targetFile, 'utf8')) : null;
+      if (doc && (doc.open_questions > 0 || doc.review.some((r) => r.kind === 'critical'))) {
+        cp.status = 'paused';
+        cp.pause_reason = 'owner_decision';
+        cp.updated_at = now;
+        writeCheckpoint(dir, cp);
+        return {
+          run_id: cp.run_id,
+          status: 'paused',
+          resumed: false,
+          reason: 'owner_decision',
+          checkpoint: cp,
+        };
+      }
+
+      // Respect routing and pinned providers.
+      if (explicitProvider) {
+        cp.provider = explicitProvider;
+        if (cp.pause_reason === 'pinned_provider_unavailable') delete cp.pause_reason;
+      } else if (cp.pinned_provider && availableProviders !== null && !availableProviders.includes(cp.provider)) {
+        cp.status = 'paused';
+        cp.pause_reason = 'pinned_provider_unavailable';
+        cp.updated_at = now;
+        writeCheckpoint(dir, cp);
+        return {
+          run_id: cp.run_id,
+          status: 'paused',
+          resumed: false,
+          reason: 'pinned_provider_unavailable',
+          checkpoint: cp,
+        };
+      }
+
+      // Inspect uncertain side effects on disk before retrying.
+      const recoveredSteps: string[] = [];
+      const retrySteps: string[] = [];
+      for (const [stepKey, effect] of Object.entries(cp.pending_effects)) {
+        if (effect.acknowledged) continue;
+        const effectFile = path.isAbsolute(effect.path)
+          ? effect.path
+          : path.resolve(cp.worktree || root, effect.path);
+        const onDisk =
+          existsSync(effectFile) &&
+          (!effect.expected_hash || fileSha256(effectFile) === effect.expected_hash);
+        if (onDisk) {
+          effect.acknowledged = true;
+          cp.processed_events[`${cp.run_id}:${stepKey}`] = {
+            at: now,
+            step: stepKey,
+            kind: 'effect',
+            outcome: 'recovered_from_disk',
+          };
+          recoveredSteps.push(stepKey);
+        } else {
+          retrySteps.push(stepKey);
+        }
+      }
+
+      const rev = gitHead(existsSync(cp.worktree) ? cp.worktree : root);
+      if (rev !== 'uncommitted' || cp.revision === 'uncommitted') cp.revision = rev;
+      if (proof && !cp.proof.includes(proof)) cp.proof.push(proof);
+      delete cp.pause_reason;
+
+      const liveClaims = activity(readEvents(progressLog(dir))).claims.filter(
+        (c) => path.resolve(c.file) === targetFile && c.item === cp.phase,
+      );
+
+      if (complete) {
+        cp.status = 'completed';
+        const sessionsToClear = new Set([curSession, ...(cp.session ? [cp.session] : [])]);
+        for (const c of liveClaims) {
+          if (!sessionsToClear.has(c.session)) continue;
+          appendEvent([progressLog(dir)], {
+            ev: 'clear',
+            session: c.session,
+            ref: cp.plan_ref,
+            file: c.file,
+            item: c.item,
+            ...(c.session !== curSession ? { by: curSession, reason: 'workflow completed' } : {}),
+          });
+        }
+      } else {
+        cp.status = 'running';
+        cp.session = curSession;
+        if (!liveClaims.some((c) => c.session === curSession)) {
+          appendEvent([progressLog(dir)], {
+            ev: 'claim',
+            session: curSession,
+            ref: cp.plan_ref,
+            file: targetFile,
+            kind: 'plan',
+            root,
+            item: cp.phase,
+            worktree: cp.worktree,
+            revision: cp.revision,
+          });
+        }
+      }
+
+      cp.updated_at = now;
+      writeCheckpoint(dir, cp);
+      return {
+        run_id: cp.run_id,
+        status: cp.status,
+        resumed: true,
+        recovered_steps: recoveredSteps,
+        retry_steps: retrySteps,
+        ...(step ? { step_already_processed: Object.hasOwn(cp.processed_events, `${cp.run_id}:${step}`) } : {}),
+        checkpoint: cp,
+      };
+    });
+  }
+
+  // cancel
+  const [runId] = rest;
+  if (!runId) throw new Error('use workflow cancel <run-id> [--reason TEXT]');
+  const reason = a.value('reason') ?? 'cancelled';
+  const curSession = sessionId();
+  const now = nowIso();
+
+  return withBrainLock(dir, () => {
+    const cp = readCheckpoint(dir, runId);
+    if (!cp) throw new Error(`no workflow checkpoint "${runId}"`);
+    cp.status = 'cancelled';
+    cp.cancelled_at = now;
+    cp.pause_reason = reason;
+    cp.updated_at = now;
+
+    const targetFile = path.resolve(root, cp.plan_path);
+    const sessionsToClear = new Set([curSession, ...(cp.session ? [cp.session] : [])]);
+    const activeClaims = activity(readEvents(progressLog(dir))).claims.filter(
+      (c) =>
+        path.resolve(c.file) === targetFile &&
+        c.item === cp.phase &&
+        sessionsToClear.has(c.session),
+    );
+    for (const c of activeClaims) {
+      appendEvent([progressLog(dir)], {
+        ev: 'clear',
+        session: c.session,
+        ref: cp.plan_ref,
+        file: c.file,
+        item: c.item,
+        ...(c.session !== curSession ? { by: curSession, reason } : {}),
+      });
+    }
+    writeCheckpoint(dir, cp);
+    return {
+      run_id: cp.run_id,
+      status: 'cancelled',
+      cancelled_at: now,
+      reason,
+      cleared_claims: activeClaims.length,
+      checkpoint: cp,
+    };
+  });
 }
