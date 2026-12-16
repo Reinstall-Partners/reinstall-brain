@@ -401,6 +401,16 @@ The example allows these model families. Availability, usage and preferences aff
 | `mechanical` | A well-defined procedure | Sonnet, Hydrogen | Low |
 | `tiny` | Short utility lookups | Usually inline, Haiku when delegated | Low |
 
+**Choosing a backend class.** The lead uses `narrow-backend` only when the brief specifies
+one change, how to implement it and a pass/fail check. For example, use it to reject an empty
+ID with HTTP 400 and add a test for that response. Use `backend` to decide how several
+endpoints should handle invalid IDs. When the scope is unclear, choose `backend`.
+
+Existing policies keep using their `backend` rules for narrow assignments until at least one
+model lists `narrow-backend` in its `work` array. Once you opt in, only models that list
+`narrow-backend` qualify for those assignments. To reserve a model for narrow work, make
+`narrow-backend` its only work class.
+
 The example selects the newest version of each family across accounts and limits Antigravity
 to Gemini models. Automatic effort settings accept only low and medium. Fable needs a fresh
 weekly reading. If a strategy assignment would bring its separate allowance to 60% used or
@@ -419,7 +429,9 @@ batches to register.
 
 Run `rb workers` to see each weight and its source. Use `rb workers explain -` with a
 [JSON routing request](docs/delegation.md) on standard input to preview a choice without
-reserving a worker. See [policy settings and plan weights](docs/delegation.md#set-your-model-policy)
+reserving a worker. If you request a specific model and Brain blocks it, the reason applies
+to that request. For example, requesting Opus for design under the example policy returns
+`model policy: not for design work`. See [policy settings and plan weights](docs/delegation.md#set-your-model-policy)
 for details.
 
 ## Browser, disk, commits and brainstorms
