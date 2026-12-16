@@ -4,9 +4,10 @@
 // subagent spawn (usage-reminder.mjs) and the `tools/usage` command the skills read at wave boundaries.
 //
 // Where the figures come from: the endpoint behind Claude Code's /usage (GET /api/oauth/usage on
-// api.anthropic.com), asked with the account's own sign-in. It is not documented and can change with any
-// Claude Code release, so everything here fails silent: no sign-in, no network, a changed answer, a slow
-// answer all give no figure and no line, never an error.
+// api.anthropic.com), asked with the account's own sign-in, with an optional bounded fallback to
+// @anthropic-ai/claude-agent-sdk's query() + usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET
+// when installed. Everything here fails silent and secret-safe: no sign-in, no network, a rate limit,
+// a changed answer, or a slow answer never throws or leaks credentials.
 //
 // The account is the Claude config folder the session runs under: $CLAUDE_CONFIG_DIR, else ~/.claude.
 // Its sign-in is where Claude Code keeps it:
@@ -142,56 +143,128 @@ function run(cmd, args, timeoutMs) {
     }
   });
 }
-function tokenFrom(text, now) {
+function tokenStateFrom(text, now) {
   try {
     const o = JSON.parse(text)?.claudeAiOauth;
-    if (!o || typeof o.accessToken !== 'string' || !o.accessToken) return null;
-    if (typeof o.expiresAt === 'number' && o.expiresAt < now + 30_000) return null; // expired: Claude Code refreshes it, not us
-    return o.accessToken;
+    if (!o || typeof o.accessToken !== 'string' || !o.accessToken) return { token: null, reason: 'missing_token' };
+    if (typeof o.expiresAt === 'number' && o.expiresAt < now + 30_000) return { token: null, reason: 'expired_token' }; // expired: Claude Code refreshes it, not us
+    return { token: o.accessToken, reason: 'ok' };
   } catch {
-    return null;
+    return { token: null, reason: 'invalid_credentials' };
   }
 }
-/** The account's access token, or null. `deps.exec` and `deps.platform` are for tests. */
-export async function readToken(account, deps = {}) {
+async function readTokenState(account, deps = {}) {
   const env = deps.env || process.env;
   const now = deps.now ?? Date.now();
-  if (account.current && env.CLAUDE_CODE_OAUTH_TOKEN) return env.CLAUDE_CODE_OAUTH_TOKEN;
+  if (account.current && env.CLAUDE_CODE_OAUTH_TOKEN) return { token: env.CLAUDE_CODE_OAUTH_TOKEN, reason: 'ok' };
   const platform = deps.platform || process.platform;
+  let lastReason = 'missing_token';
   if (platform === 'darwin') {
     const exec = deps.exec || run;
     const out = await exec('security', ['find-generic-password', '-a', keychainUser(env), '-w', '-s', keychainService(account.configEnv)], Math.min(deps.timeoutMs ?? 2500, 2500));
-    const t = out ? tokenFrom(out.trim(), now) : null;
-    if (t) return t;
+    if (out) {
+      const st = tokenStateFrom(out.trim(), now);
+      if (st.token) return st;
+      lastReason = st.reason;
+    }
   }
   try {
-    return tokenFrom(fs.readFileSync(path.join(account.dir, '.credentials.json'), 'utf8'), now);
-  } catch {
-    return null;
-  }
+    const st = tokenStateFrom(fs.readFileSync(path.join(account.dir, '.credentials.json'), 'utf8'), now);
+    if (st.token) return st;
+    if (st.reason !== 'missing_token') lastReason = st.reason;
+  } catch {}
+  return { token: null, reason: lastReason };
+}
+/** The account's access token, or null. `deps.exec` and `deps.platform` are for tests. */
+export async function readToken(account, deps = {}) {
+  return (await readTokenState(account, deps)).token;
 }
 
 // ---- the figures ----
 
 const pct = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : null);
-const iso = (v) => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+const iso = (v) => {
+  if (typeof v === 'string' && !Number.isNaN(Date.parse(v))) return new Date(v).toISOString();
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return new Date(v < 1e12 ? v * 1000 : v).toISOString();
+  return null;
+};
 function window(w) {
   if (!w || typeof w !== 'object') return null;
-  const used = pct(w.utilization ?? w.used_percentage);
-  return used === null ? null : { used, resets_at: iso(w.resets_at) };
+  const used = pct(w.utilization ?? w.used_percentage ?? w.percent_precise ?? w.percent ?? w.used);
+  return used === null ? null : { used, resets_at: iso(w.resets_at ?? w.reset_at ?? w.resetsAt) };
+}
+const SURFACE_SCOPE_KEYS = new Set(['oauth_apps', 'cowork', 'web', 'desktop', 'mobile', 'api', 'cli']);
+function normalizeScopeKey(raw) {
+  if (typeof raw !== 'string') return null;
+  const slug = raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return slug && !SURFACE_SCOPE_KEYS.has(slug) ? slug : null;
+}
+const scopeLabel = (raw) => (typeof raw === 'string' && raw.trim() ? raw.trim() : null);
+function addScoped(target, key, w, label) {
+  if (!key || !w) return;
+  const nextLabel = label || target[key]?.label || null;
+  target[key] = { used: w.used, resets_at: w.resets_at, ...(nextLabel && { label: nextLabel }) };
+}
+function parseModelScoped(root, limits) {
+  const scoped = {};
+  for (const [k, v] of Object.entries(root)) {
+    if (!k.startsWith('seven_day_') || !v || typeof v !== 'object') continue;
+    addScoped(scoped, normalizeScopeKey(k.slice('seven_day_'.length)), window(v), scopeLabel(v.display_name ?? v.label));
+  }
+  for (const l of limits) {
+    if (!l || l.kind !== 'weekly_scoped' || l.scope?.surface) continue;
+    const model = l.scope?.model;
+    const key = normalizeScopeKey(l.scope_key ?? model?.key ?? model?.id ?? model?.display_name);
+    addScoped(scoped, key, window({ utilization: l.percent_precise ?? l.percent, resets_at: l.resets_at }), scopeLabel(model?.display_name ?? l.display_name));
+  }
+  const ms = root.model_scoped;
+  if (Array.isArray(ms)) {
+    for (const item of ms) {
+      if (!item || typeof item !== 'object' || item.surface || item.scope?.surface) continue;
+      const model = typeof item.model === 'object' ? item.model : item.scope?.model;
+      const key = normalizeScopeKey(item.scope_key ?? item.key ?? item.model_key ??
+        (typeof item.model === 'string' ? item.model : model?.key ?? model?.id ?? model?.display_name) ?? item.display_name);
+      addScoped(scoped, key, window(item), scopeLabel(model?.display_name ?? item.display_name ?? item.label));
+    }
+  } else if (ms && typeof ms === 'object') {
+    for (const [rawKey, item] of Object.entries(ms)) {
+      if (!item || typeof item !== 'object' || item.surface || item.scope?.surface) continue;
+      addScoped(scoped, normalizeScopeKey(rawKey), window(item), scopeLabel(item.scope?.model?.display_name ?? item.display_name ?? item.label));
+    }
+  }
+  return scoped;
 }
 // Parse each window independently. Scoped allowances never replace account-wide limits.
 export function parse(body) {
   if (!body || typeof body !== 'object') return null;
-  const limits = Array.isArray(body.limits) ? body.limits : [];
+  let source = body;
+  if (source.success && typeof source.success === 'object') {
+    if (source.success.rate_limits_available === false) return null;
+    source = source.success.rate_limits && typeof source.success.rate_limits === 'object'
+      ? source.success.rate_limits
+      : source.success;
+  }
+  if (source.rate_limits_available === false) return null;
+  const root = source.rate_limits && typeof source.rate_limits === 'object'
+    ? source.rate_limits
+    : (source.usage?.rate_limits && typeof source.usage.rate_limits === 'object' ? source.usage.rate_limits : source);
+  const limits = Array.isArray(root.limits) ? root.limits : (Array.isArray(source.limits) ? source.limits : []);
   const reading = l => l && window({ utilization: l.percent_precise ?? l.percent, resets_at: l.resets_at });
-  const five_hour = window(body.five_hour) ?? reading(limits.find(l => l?.kind === 'session')) ?? null;
-  const weekly = window(body.seven_day) ?? reading(limits.find(l => l?.kind === 'weekly_all')) ?? null;
-  const fable = window(body.seven_day_fable) ?? reading(limits.find(l =>
-    l?.kind === 'weekly_scoped' && (l.scope_key === 'fable' ||
-      (!l.scope_key && l.scope?.model?.display_name === 'Fable' && !l.scope.surface))));
-  if (!five_hour && !weekly && !fable) return null;
-  return { five_hour, weekly, ...(fable && { fable }) };
+  const five_hour = window(root.five_hour) ?? window(root.session) ?? reading(limits.find(l => l?.kind === 'session')) ?? null;
+  const weekly = window(root.seven_day) ?? window(root.weekly) ?? window(root.weekly_all) ?? reading(limits.find(l => l?.kind === 'weekly_all')) ?? null;
+  const scoped = parseModelScoped(root, limits);
+  const hasScoped = Object.keys(scoped).length > 0;
+  const fable = scoped.fable ? { used: scoped.fable.used, resets_at: scoped.fable.resets_at } : null;
+  if (!five_hour && !weekly && !fable && !hasScoped) return null;
+  return { five_hour, weekly, ...(fable && { fable }), ...(hasScoped && { model_scoped: scoped }) };
+}
+
+function parseRetryAfterMs(header, now = Date.now()) {
+  if (!header || typeof header !== 'string') return null;
+  const trimmed = header.trim();
+  if (/^\d+(\.\d+)?$/.test(trimmed)) return Math.max(0, Math.round(Number(trimmed) * 1000));
+  const at = Date.parse(trimmed);
+  return Number.isFinite(at) ? Math.max(0, at - now) : null;
 }
 
 async function ask(token, deps) {
@@ -204,14 +277,249 @@ async function ask(token, deps) {
       redirect: 'error',
       signal: ac.signal,
     });
-    if (r.status !== 200) return { failed: true, noToken: r.status === 401 }; // a refusal or outage is not "no figure": keep what we had
+    if (r.status === 401 || r.status === 403) {
+      return { failed: true, noToken: r.status === 401, code: 'auth', detail: `http_${r.status}`, status: r.status };
+    }
+    if (r.status === 429) {
+      const retryAfterMs = parseRetryAfterMs(r.headers?.get?.('retry-after'));
+      return { failed: true, code: 'rate_limit', detail: 'http_429', status: 429, ...(retryAfterMs !== null && { retryAfterMs }) };
+    }
+    if (r.status !== 200) {
+      return { failed: true, code: 'error', detail: r.status >= 500 ? 'http_5xx' : 'http_error', status: r.status }; // a refusal or outage is not "no figure": keep what we had
+    }
     const figures = parse(await r.json());
-    return figures ? { figures } : { none: true };
-  } catch (e) {
-    return ac.signal.aborted ? { timeout: true } : { failed: true };
+    return figures ? { figures, source: 'oauth', code: 'ok', detail: 'oauth_ok' } : { none: true, code: 'missing', detail: 'empty_response' };
+  } catch {
+    return ac.signal.aborted
+      ? { timeout: true, code: 'timeout', detail: 'oauth_timeout' }
+      : { failed: true, code: 'error', detail: 'network_error' };
   } finally {
     clearTimeout(t);
   }
+}
+
+// ---- optional bounded Claude Agent SDK fallback ----
+
+const SDK_MAX_BUDGET_MS = 2500;
+const SAFE_SDK_ENV_KEYS = [
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP',
+  'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ',
+  'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR',
+  'SYSTEMROOT', 'COMSPEC', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH',
+  'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
+];
+let cachedDefaultSdkQuery;
+
+function isolatedClaudeEnv(account, env) {
+  const next = {};
+  for (const key of SAFE_SDK_ENV_KEYS) {
+    if (env[key] !== undefined) next[key] = env[key];
+  }
+  const defaultDir = path.join(env.HOME || os.homedir(), '.claude');
+  if (account.configEnv) {
+    next.CLAUDE_CONFIG_DIR = account.configEnv;
+  } else if (account.dir && !same(account.dir, defaultDir) && !same(account.dir, DEFAULT_DIR())) {
+    next.CLAUDE_CONFIG_DIR = account.dir;
+  }
+  if (account.current) {
+    if (env.CLAUDE_CODE_OAUTH_TOKEN) next.CLAUDE_CODE_OAUTH_TOKEN = env.CLAUDE_CODE_OAUTH_TOKEN;
+    if (env.CLAUDE_SECURESTORAGE_CONFIG_DIR !== undefined) next.CLAUDE_SECURESTORAGE_CONFIG_DIR = env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
+  }
+  return next;
+}
+
+function pendingPrompt(signal) {
+  return {
+    [Symbol.asyncIterator]() {
+      let onAbort = null;
+      return {
+        next() {
+          if (signal.aborted) return Promise.resolve({ value: undefined, done: true });
+          return new Promise((resolve) => {
+            onAbort = () => {
+              onAbort = null;
+              resolve({ value: undefined, done: true });
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+          });
+        },
+        return() {
+          if (onAbort) {
+            signal.removeEventListener('abort', onAbort);
+            onAbort = null;
+          }
+          return Promise.resolve({ value: undefined, done: true });
+        },
+      };
+    },
+  };
+}
+
+function sdkOptions(account, env, abortController) {
+  return {
+    env: isolatedClaudeEnv(account, env),
+    abortController,
+    cwd: os.tmpdir(),
+    settingSources: [],
+    tools: [],
+    mcpServers: {},
+    strictMcpConfig: true,
+    hooks: {},
+    plugins: [],
+    persistSession: false,
+    permissionMode: 'dontAsk',
+  };
+}
+
+async function loadClaudeSdkQuery(deps = {}) {
+  if (deps.claudeSdk) {
+    return typeof deps.claudeSdk.query === 'function' ? deps.claudeSdk.query : null;
+  }
+  if (typeof deps.loadClaudeSdk === 'function') {
+    const mod = await deps.loadClaudeSdk();
+    const fn = mod?.query ?? mod?.default?.query;
+    return typeof fn === 'function' ? fn : null;
+  }
+  // Never import the real external SDK during unit tests or when mocked fetch/exec is injected.
+  if (deps.fetch || deps.exec || process.env.VITEST) return null;
+  if (cachedDefaultSdkQuery !== undefined) return cachedDefaultSdkQuery;
+  try {
+    const mod = await import('@anthropic-ai/claude-agent-sdk');
+    const fn = mod?.query ?? mod?.default?.query;
+    cachedDefaultSdkQuery = typeof fn === 'function' ? fn : null;
+  } catch {
+    cachedDefaultSdkQuery = null;
+  }
+  return cachedDefaultSdkQuery;
+}
+
+function classifySdkError(err) {
+  const status = typeof err?.status === 'number' ? err.status
+    : typeof err?.statusCode === 'number' ? err.statusCode
+    : null;
+  if (status === 401 || status === 403) return { noToken: status === 401, code: 'auth', detail: `http_${status}`, status };
+  if (status === 429) return { code: 'rate_limit', detail: 'sdk_rate_limit', status };
+  const rawCode = typeof err?.code === 'string' ? err.code.toLowerCase() : '';
+  const rawName = typeof err?.name === 'string' ? err.name.toLowerCase() : '';
+  const msg = typeof err?.message === 'string' ? err.message.toLowerCase() : '';
+  if (rawName === 'aborterror' || rawCode === 'abort_err' || rawCode === 'etimedout' || /\b(timeout|timed out|aborted)\b/.test(msg)) {
+    return { timeout: true, code: 'timeout', detail: 'sdk_timeout' };
+  }
+  if (/\b(429|rate[_ -]?limit|too many requests)\b/.test(msg) || rawCode.includes('rate_limit')) {
+    return { code: 'rate_limit', detail: 'sdk_rate_limit' };
+  }
+  if (/\b(401|403|unauth(?:orized|enticated)?|not logged in|expired token|invalid token|credentials)\b/.test(msg) || rawCode.includes('auth')) {
+    return { noToken: true, code: 'auth', detail: 'sdk_auth' };
+  }
+  return { code: 'error', detail: 'sdk_error', ...(Number.isInteger(status) ? { status } : {}) };
+}
+
+async function askClaudeSdk(account, env, deps, budgetMs) {
+  if (env.REINSTALL_BRAIN_USAGE_CLAUDE_SDK === '0') {
+    return { attempted: false, available: false, code: 'missing', detail: 'sdk_disabled' };
+  }
+  const remaining = Math.min(Math.max(0, Math.floor(budgetMs)), deps?.sdkBudgetMs ?? SDK_MAX_BUDGET_MS);
+  if (remaining < 20) {
+    return { attempted: false, available: false, code: 'timeout', detail: 'budget_exhausted' };
+  }
+  const ac = new AbortController();
+  let timedOut = false;
+  let sdkLoaded = false;
+  let activeQuery = null;
+  let timer;
+  const cleanup = () => {
+    try { ac.abort(); } catch {}
+    const q = activeQuery;
+    activeQuery = null;
+    if (q) {
+      try {
+        const closed = q.close?.();
+        if (closed && typeof closed.catch === 'function') closed.catch(() => {});
+      } catch {}
+      try {
+        const returned = q.return?.();
+        if (returned && typeof returned.catch === 'function') returned.catch(() => {});
+      } catch {}
+    }
+  };
+  const timeoutPromise = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      cleanup();
+      resolve({ attempted: true, available: sdkLoaded, timeout: true, code: 'timeout', detail: 'sdk_timeout' });
+    }, remaining);
+    timer.unref?.();
+  });
+  const workPromise = (async () => {
+    try {
+      let queryFn;
+      try {
+        queryFn = await loadClaudeSdkQuery(deps);
+      } catch {
+        return timedOut || ac.signal.aborted
+          ? { attempted: true, available: false, timeout: true, code: 'timeout', detail: 'sdk_timeout' }
+          : { attempted: false, available: false, code: 'missing', detail: 'sdk_unavailable' };
+      }
+      if (timedOut || ac.signal.aborted) {
+        return { attempted: true, available: Boolean(queryFn), timeout: true, code: 'timeout', detail: 'sdk_timeout' };
+      }
+      if (!queryFn) {
+        return { attempted: false, available: false, code: 'missing', detail: 'sdk_unavailable' };
+      }
+      sdkLoaded = true;
+      const q = queryFn({ prompt: pendingPrompt(ac.signal), options: sdkOptions(account, env, ac) });
+      activeQuery = q;
+      if (timedOut || ac.signal.aborted) {
+        return { attempted: true, available: true, timeout: true, code: 'timeout', detail: 'sdk_timeout' };
+      }
+      if (typeof q?.initializationResult === 'function') {
+        await q.initializationResult();
+      }
+      if (timedOut || ac.signal.aborted) {
+        return { attempted: true, available: true, timeout: true, code: 'timeout', detail: 'sdk_timeout' };
+      }
+      if (typeof q?.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET !== 'function') {
+        return { attempted: true, available: false, code: 'missing', detail: 'sdk_usage_unsupported' };
+      }
+      const res = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+      if (timedOut || ac.signal.aborted) {
+        return { attempted: true, available: true, timeout: true, code: 'timeout', detail: 'sdk_timeout' };
+      }
+      if (res?.error) {
+        const err = typeof res.error === 'string' ? { message: res.error } : res.error;
+        return { attempted: true, available: true, failed: true, ...classifySdkError(err) };
+      }
+      if (res?.success && typeof res.success === 'object') {
+        if (res.success.rate_limits_available === false) {
+          return { attempted: true, available: true, none: true, code: 'missing', detail: 'sdk_rate_limits_unavailable' };
+        }
+        const figures = parse(res.success.rate_limits);
+        return figures
+          ? { attempted: true, available: true, figures, source: 'claude-agent-sdk', code: 'ok', detail: 'sdk_ok' }
+          : { attempted: true, available: true, none: true, code: 'missing', detail: 'empty_response' };
+      }
+      return { attempted: true, available: true, none: true, code: 'missing', detail: 'empty_response' };
+    } catch (err) {
+      if (timedOut || ac.signal.aborted) {
+        return { attempted: true, available: sdkLoaded, timeout: true, code: 'timeout', detail: 'sdk_timeout' };
+      }
+      return { attempted: true, available: sdkLoaded, failed: true, ...classifySdkError(err) };
+    } finally {
+      cleanup();
+    }
+  })();
+  workPromise.catch(() => {});
+  try {
+    return await Promise.race([workPromise, timeoutPromise]);
+  } finally {
+    clearTimeout(timer);
+    cleanup();
+  }
+}
+
+export function claudeDiagnostic(account, env = process.env) {
+  return readCache(account, env)?.diagnostic ?? null;
 }
 
 function writeCache(account, data, env) {
@@ -238,10 +546,27 @@ export function readCache(account, env = process.env) {
 const SIGNIN_STALE_MS = 12 * 3600_000;
 /** A cached window that has reset since it was read starts again from nothing. */
 function rolled(w, now) {
-  return w && w.resets_at && Date.parse(w.resets_at) <= now ? { used: 0, resets_at: null } : w;
+  return w && w.resets_at && Date.parse(w.resets_at) <= now ? { used: 0, resets_at: null, ...(w.label && { label: w.label }) } : w;
+}
+function rolledScoped(scoped, now) {
+  if (!scoped || typeof scoped !== 'object') return null;
+  const out = {};
+  for (const [k, w] of Object.entries(scoped)) out[k] = rolled(w, now);
+  return Object.keys(out).length ? out : null;
 }
 function expired(f, now) {
   return (f?.groups || [f]).some(g => [g?.five_hour, g?.weekly].some(w => w?.resets_at && Date.parse(w.resets_at) <= now));
+}
+function needsFable(opts, sample, now) {
+  return opts.requireFable && !(Number.isFinite(sample?.fable?.used) && Date.parse(sample.fable.resets_at) > now);
+}
+function expiredAny(f, now) {
+  return (f?.groups || [f]).some(g => [
+    g?.five_hour,
+    g?.weekly,
+    g?.fable,
+    ...Object.values(g?.model_scoped || {}),
+  ].some(w => w?.resets_at && Date.parse(w.resets_at) <= now));
 }
 
 // Each provider writes its reduced snapshot atomically. A second process waits only
@@ -251,7 +576,7 @@ async function coordinated(file, opts, read) {
   const now = opts.now ?? Date.now();
   const cached = readJson(file);
   if (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1' ||
-      (!opts.fresh && cached && !cached.stale && now >= cached.at && now - cached.at < FRESH_MS && !expired(cached, now)))
+      (!opts.fresh && cached && !cached.stale && now >= cached.at && now - cached.at < FRESH_MS && (!expiredAny(cached, now) && !(opts.requireFable && cached.account && needsFable(opts, cached, now)))))
     return read(opts);
   const lock = file + '.lock';
   const deadline = Date.now() + (opts.budgetMs ?? 4000);
@@ -295,42 +620,177 @@ async function readClaude(account, opts) {
   const env = opts.env || process.env;
   const now = opts.now ?? Date.now();
   const cached = readCache(account, env);
-  if (cached && !cached.stale && !opts.fresh && now - cached.at < FRESH_MS && now >= cached.at && (!expired(cached, now) || env.REINSTALL_BRAIN_USAGE_OFFLINE === '1')) return cached.none ? null : cached;
-  const stale = () => (cached && !cached.none && now - cached.at < (opts.staleMs ?? 0) ? { ...cached, stale: true } : null);
-  if (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1') return stale();
+  const emitDiagnostic = (code, detail, extra = {}) => {
+    const diag = {
+      code,
+      detail,
+      source: extra.source || 'none',
+      at: now,
+      stale: Boolean(extra.stale),
+      ...(Number.isInteger(extra.status) && { status: extra.status }),
+      ...(typeof extra.retryAfterMs === 'number' && Number.isFinite(extra.retryAfterMs) && { retryAfterMs: extra.retryAfterMs }),
+      ...(Array.isArray(extra.missing) && extra.missing.length && { missing: extra.missing }),
+      ...(extra.fallback && { fallback: extra.fallback }),
+    };
+    try { opts.onDiagnostic?.(diag); } catch {}
+    return diag;
+  };
+  const figuresDiagnostic = (figs, source, extra = {}) => {
+    const hasAccountWide = Boolean(figs.five_hour || figs.weekly);
+    const hasFable = Boolean(figs.fable);
+    if (!hasAccountWide) {
+      return emitDiagnostic('partial', 'scoped_only', {
+        source,
+        stale: false,
+        missing: hasFable ? ['account_wide'] : ['account_wide', 'fable'],
+        ...extra,
+      });
+    }
+    if (!hasFable) {
+      return emitDiagnostic('partial', source === 'claude-agent-sdk' ? 'sdk_missing_fable' : 'oauth_missing_fable', {
+        source,
+        stale: false,
+        missing: ['fable'],
+        ...extra,
+      });
+    }
+    return emitDiagnostic('ok', source === 'claude-agent-sdk' ? 'sdk_fallback_ok' : 'oauth_ok', {
+      source,
+      stale: false,
+      ...extra,
+    });
+  };
+  if (cached && !cached.stale && !opts.fresh && now - cached.at < FRESH_MS && now >= cached.at && ((!expiredAny(cached, now) && !needsFable(opts, cached, now)) || env.REINSTALL_BRAIN_USAGE_OFFLINE === '1')) {
+    if (cached.diagnostic) try { opts.onDiagnostic?.(cached.diagnostic); } catch {}
+    return cached.none ? null : cached;
+  }
+  const stale = (diagnostic) => (cached && !cached.none && now - cached.at < (opts.staleMs ?? 0)
+    ? { ...cached, stale: true, ...(diagnostic && { diagnostic }) }
+    : null);
+  if (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1') {
+    if (cached && !cached.none && now - cached.at < (opts.staleMs ?? 0)) {
+      const diag = emitDiagnostic('stale', expiredAny(cached, now) ? 'expired_window' : 'offline_stale', {
+        source: cached.source || 'cache',
+        stale: true,
+      });
+      return stale(diag);
+    }
+    emitDiagnostic('missing', 'offline_miss', { source: 'cache', stale: false });
+    return null;
+  }
   const budget = opts.budgetMs ?? 4000;
+  const startedAt = Date.now();
+  let timer;
   const live = (async () => {
-    const token = await readToken(account, { ...opts.deps, env, now, timeoutMs: budget });
-    if (!token) return { noToken: true };
-    return ask(token, { ...opts.deps, timeoutMs: budget });
+    const tokenState = await readTokenState(account, { ...opts.deps, env, now, timeoutMs: budget });
+    if (!tokenState.token) return { noToken: true, code: 'auth', detail: tokenState.reason };
+    const left = Math.max(1, budget - (Date.now() - startedAt));
+    return ask(tokenState.token, { ...opts.deps, timeoutMs: left });
   })();
-  const timer = new Promise((r) => {
-    const t = setTimeout(() => r({ timeout: true }), budget);
-    t.unref?.();
+  const timerPromise = new Promise((r) => {
+    timer = setTimeout(() => r({ timeout: true, code: 'timeout', detail: 'oauth_timeout' }), budget);
+    timer.unref?.();
   });
-  const got = await Promise.race([live, timer]).catch(() => ({ none: true }));
-  if (got.figures) {
-    const data = { at: now, ...got.figures };
+  let got;
+  try {
+    got = await Promise.race([live, timerPromise]).catch(() => ({ none: true, code: 'missing', detail: 'empty_response' }));
+  } finally {
+    clearTimeout(timer);
+  }
+  // A pinned Fable request needs both quotas from one account snapshot.
+  const partial = got.figures && needsFable(opts, got.figures, now);
+  const sdkGot = !got.figures || partial
+    ? await askClaudeSdk(account, env, opts.deps, budget - (Date.now() - startedAt))
+    : null;
+  if (got.figures && (!sdkGot?.figures || needsFable(opts, sdkGot.figures, now) ||
+      !(sdkGot.figures.weekly || sdkGot.figures.five_hour))) {
+    const diagnostic = figuresDiagnostic(got.figures, 'oauth');
+    const data = { at: now, ...got.figures, source: 'oauth', diagnostic };
     writeCache(account, data, env);
     return { account: account.name, ...data };
   }
+
+  if (partial) got = { code: 'partial', detail: 'oauth_missing_fable' };
+  if (sdkGot.figures) {
+    const diagnostic = figuresDiagnostic(sdkGot.figures, 'claude-agent-sdk', {
+      fallback: {
+        attempted: true,
+        available: true,
+        code: 'ok',
+        detail: 'sdk_ok',
+        primaryCode: got.code || 'error',
+        primaryDetail: got.detail || 'oauth_error',
+      },
+    });
+    const data = { at: now, ...sdkGot.figures, source: 'claude-agent-sdk', diagnostic };
+    writeCache(account, data, env);
+    return { account: account.name, ...data };
+  }
+  const fallback = {
+    attempted: Boolean(sdkGot.attempted),
+    available: Boolean(sdkGot.available),
+    code: sdkGot.code || 'missing',
+    detail: sdkGot.detail || 'sdk_unavailable',
+  };
+  const code = got.code || (got.timeout ? 'timeout' : got.noToken ? 'auth' : got.none ? 'missing' : 'error');
+  const detail = got.detail || (got.timeout ? 'oauth_timeout' : got.noToken ? 'missing_token' : got.none ? 'empty_response' : 'oauth_error');
+  const preserveCacheWithDiagnostic = (diagnostic) => {
+    if (cached && !cached.none) {
+      writeCache(account, { ...cached, ...(opts.fresh && { stale: true }), diagnostic }, env);
+    }
+  };
+
   if (got.noToken) {
     // No usable sign-in (an account Claude Code hasn't run lately has an expired token it alone refreshes):
     // keep answering from the last good figures for hours, with any window that reset since shown as empty.
     if (cached && !cached.none && now >= cached.at && now - cached.at < Math.max(opts.staleMs ?? 0, SIGNIN_STALE_MS)) {
-      return { account: account.name, at: cached.at, unauthenticated: true, five_hour: rolled(cached.five_hour, now), weekly: rolled(cached.weekly, now) };
+      const diagnostic = emitDiagnostic('auth', detail, {
+        source: cached.source || 'cache',
+        stale: true,
+        status: got.status,
+        fallback,
+      });
+      preserveCacheWithDiagnostic(diagnostic);
+      const rolledModelScoped = rolledScoped(cached.model_scoped, now);
+      return {
+        account: account.name,
+        at: cached.at,
+        unauthenticated: true,
+        five_hour: rolled(cached.five_hour, now),
+        weekly: rolled(cached.weekly, now),
+        ...(cached.fable && { fable: rolled(cached.fable, now) }),
+        ...(rolledModelScoped && { model_scoped: rolledModelScoped }),
+        diagnostic,
+      };
     }
-    if (!cached || cached.none) writeCache(account, { at: now, none: true }, env);
+    const diagnostic = emitDiagnostic('auth', detail, { source: 'none', stale: false, status: got.status, fallback });
+    if (!cached || cached.none) writeCache(account, { at: now, none: true, diagnostic }, env);
+    else preserveCacheWithDiagnostic(diagnostic);
     return null;
   }
   if (got.none) {
     // Never let a "none" replace the last good figures: a missing or just-expired sign-in is often brief.
-    if (!cached || cached.none) writeCache(account, { at: now, none: true }, env);
-    else return stale();
-    return null;
+    if (!cached || cached.none) {
+      const diagnostic = emitDiagnostic('missing', detail, { source: 'none', stale: false, fallback });
+      writeCache(account, { at: now, none: true, diagnostic }, env);
+      return null;
+    }
+    const hasStale = now - cached.at < (opts.staleMs ?? 0);
+    const diagnostic = emitDiagnostic('missing', detail, { source: cached.source || 'cache', stale: hasStale, fallback });
+    preserveCacheWithDiagnostic(diagnostic);
+    return stale(diagnostic);
   }
+  const hasStale = Boolean(cached && !cached.none && now - cached.at < (opts.staleMs ?? 0));
+  const diagnostic = emitDiagnostic(code, detail, {
+    source: hasStale ? (cached.source || 'cache') : 'none',
+    stale: hasStale,
+    status: got.status,
+    retryAfterMs: got.retryAfterMs,
+    fallback,
+  });
+  preserveCacheWithDiagnostic(diagnostic);
   if (opts.background) refreshInBackground(env);
-  return stale();
+  return stale(diagnostic);
 }
 
 // Warm all connected subscriptions without adding a network wait to session start.
@@ -542,25 +1002,35 @@ function liveCodexFigures(a, opts) {
 }
 
 function subscriptionRow(info, f, g, now, legacy) {
+  const hasAccountWide = Boolean(g?.five_hour || g?.weekly);
   const isExpired = expired(g, now);
   const at = Number.isFinite(f?.at) ? f.at : null;
-  const stale = !at || info.unauthenticated || f.stale || f.unauthenticated || now < at || now - at >= FRESH_MS || isExpired;
+  const stale = !at || !hasAccountWide || info.unauthenticated || f.stale || f.unauthenticated || now < at || now - at >= FRESH_MS || isExpired;
   const availability = info.unauthenticated || f?.unauthenticated ? 'unauthenticated' :
-    !at ? 'unknown' : isExpired ? 'expired' : stale ? 'stale' : g?.blocked ? 'blocked' : 'available';
+    !at || !hasAccountWide ? 'unknown' : isExpired ? 'expired' : stale ? 'stale' : g?.blocked ? 'blocked' : 'available';
   const reset = w => w?.resets_at ?? null;
   const used = w => !legacy && reset(w) && Date.parse(reset(w)) <= now ? null : w?.used ?? null;
   const five = used(g?.five_hour), week = used(g?.weekly);
+  const modelScoped = g?.model_scoped && typeof g.model_scoped === 'object'
+    ? Object.fromEntries(Object.entries(g.model_scoped).map(([k, w]) => [
+      k,
+      { used: used(w), reset: reset(w), ...(w?.label && { label: w.label }) },
+    ]))
+    : null;
+  const diagnostic = f?.diagnostic || info.diagnostic || null;
   return {
     provider: info.provider, account: info.account, aliases: [], nickname: info.nickname,
     ...(info.rateTier && {rateTier:info.rateTier}),
     plan: g?.plan || info.plan || '', group: info.group, pool: g?.pool || info.pool,
     ...(g?.fable && { fable: used(g.fable), fableReset: reset(g.fable) }),
+    ...(modelScoped && Object.keys(modelScoped).length && { modelScoped }),
     five, week, fiveReset: reset(g?.five_hour), weekReset: reset(g?.weekly),
     windows: [ [300, five, reset(g?.five_hour)], [10080, week, reset(g?.weekly)] ]
       .filter(([, value, reset]) => value !== null || reset !== null)
       .map(([minutes, value, reset]) => ({ minutes, used: value === null ? null : value / 100, reset })),
     observedAt: at ? new Date(at).toISOString() : null, source: f?.source || (at ? info.source : 'unknown'),
     stale: Boolean(stale), availability,
+    ...(diagnostic && { diagnostic }),
   };
 }
 
@@ -600,8 +1070,9 @@ export async function workerSubscriptions(opts = {}) {
       };
       // Legacy Claude output zeroes rolled windows. Keep the original reset for routing.
       const sample = f?.unauthenticated ? readCache(a, env) || f : f;
+      const diag = f?.diagnostic || (!codex ? readCache(a, env)?.diagnostic : null);
       return (sample?.groups || [sample]).map(g => subscriptionRow({
-        ...info, group: codex ? g?.name || 'codex' : 'Claude',
+        ...info, ...(diag && { diagnostic: diag }), group: codex ? g?.name || 'codex' : 'Claude',
       }, f, g, opts.now ?? Date.now(), opts.legacy));
     })),
     antigravityFigures({ staleMs: 300000, budgetMs: 4000, ...opts }).catch(() => null),
@@ -694,7 +1165,7 @@ export async function roomElsewhere(current, threshold, opts = {}) {
   const env = opts.env || process.env;
   const others = opts.others || otherAccounts(env, current);
   const read = await Promise.all(others.map((a) => figures(a, { ...opts, background: false }).catch(() => null)));
-  const ok = read.filter((f) => f && !f.stale && !f.unauthenticated && !expired(f, opts.now ?? Date.now()) && !over(f, threshold)).sort((a, b) => (peak(a)?.used ?? 0) - (peak(b)?.used ?? 0));
+  const ok = read.filter((f) => f && peak(f) && !f.stale && !f.unauthenticated && !expired(f, opts.now ?? Date.now()) && !over(f, threshold)).sort((a, b) => (peak(a)?.used ?? 0) - (peak(b)?.used ?? 0));
   return ok[0] || null;
 }
 
@@ -735,13 +1206,14 @@ export async function look(opts = {}) {
     const env = opts.env || process.env;
     const { threshold } = settings(env);
     const current = currentAccount(env);
-    const f = await figures(current, opts);
+    let diagnostic = null;
+    const f = await figures(current, { ...opts, onDiagnostic: (d) => { diagnostic = d; opts.onDiagnostic?.(d); } });
     let room = null;
     if (f && over(f, threshold)) {
       const hit = await roomFor(null, { ...opts, env, except: [`claude/${current.name}`], budgetMs: Math.min(opts.budgetMs ?? 4000, 2500) }).catch(() => null);
       if (hit) room = { account: hit.brand === 'claude' ? hit.name : `chatgpt/${hit.name}`, five_hour: hit.figures?.five_hour ?? null, weekly: hit.figures?.weekly ?? null, brand: hit.brand, name: hit.name };
     }
-    return { figures: f, threshold, room };
+    return { figures: f, threshold, room, diagnostic: f?.diagnostic ?? diagnostic };
   } catch {
     return { figures: null, threshold: DEFAULT_THRESHOLD, room: null };
   }

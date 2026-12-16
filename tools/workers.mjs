@@ -130,7 +130,7 @@ function enrich(input, rows, state, mappings) {
       fable:row?.fable ?? null, fableReset:row?.fableReset,
       stale:!row || row.stale, observedAt:row?.observedAt,
       authenticated:c.authenticated !== false && row?.availability !== 'unauthenticated',
-      capacity:!blocked && c.capacity !== false && !['expired','blocked'].includes(row?.availability)};
+      capacity:!blocked && row?.diagnostic?.detail !== 'scoped_only' && c.capacity !== false && !['expired','blocked'].includes(row?.availability)};
   });
 }
 
@@ -279,9 +279,10 @@ export async function workersCommand(argv) {
   const input = cmd==='reserve' || cmd==='explain' ? parse(arg) : null;
   if (input && Object.hasOwn(input,'policy')) throw Error('set the model policy in workers.json');
   const fresh = argv.includes('--fresh');
+  const probe = {fresh, requireFable: /fable/i.test(input?.pin?.model ?? '')};
   const {subscriptions:rows,mappings} = input && (input.host!=='t3' || input.remote===true)
-    ? {subscriptions:await usage.workerSubscriptions({fresh}),mappings:[]}
-    : await workerInventory({fresh},cmd==='sync' && arg ? {instanceId:arg,account:extra} : undefined);
+    ? {subscriptions:await usage.workerSubscriptions(probe),mappings:[]}
+    : await workerInventory(probe,cmd==='sync' && arg ? {instanceId:arg,account:extra} : undefined);
   if (input) return print(choose(input,rows,cmd==='reserve',mappings));
   if (cmd==='sync' && !arg && !argv.includes('--json') && process.stdin.isTTY && process.stdout.isTTY) {
     const {createInterface} = await import('node:readline/promises');

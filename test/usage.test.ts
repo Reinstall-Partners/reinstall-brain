@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 // @ts-ignore: a plain .mjs module, Node standard library only
 import * as usage from '../hooks/usage.mjs';
+// @ts-ignore: plain .mjs worker selector
+import { choose } from '../tools/workers.mjs';
 import { initBrain } from '../src/core/ops.js';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -86,13 +88,29 @@ describe('plan usage: reading the figures', () => {
       { kind: 'session', percent: 0, resets_at },
       { kind: 'weekly_scoped', scope_key: 'sonnet', scope: { model: { display_name: 'Sonnet' } }, percent: 90, resets_at },
       { kind: 'weekly_scoped', scope_key: 'fable', is_active: false, scope: { model: { display_name: 'Fable' }, surface: null }, percent: 28, resets_at },
+      { kind: 'weekly_scoped', scope_key: 'cowork', scope: { surface: 'cowork' }, percent: 75, resets_at },
     ];
     const response = { ...body(61), limits };
     const deps = { platform: 'darwin', exec: async () => creds(), fetch: fakeFetch(200, response) };
     await usage.figures(account(), { env, deps });
     const rows = await usage.workerSubscriptions({ env: { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' } });
-    expect(rows.find(r => r.provider === 'Claude')).toMatchObject({ five: 0, week: 61, fable: 28, fableReset: resets_at });
-    expect(usage.parse({ limits: limits.slice(1, 2) })).toBeNull();
+    expect(rows.find(r => r.provider === 'Claude')).toMatchObject({
+      five: 0,
+      week: 61,
+      fable: 28,
+      fableReset: resets_at,
+      modelScoped: {
+        sonnet: { used: 90, reset: resets_at, label: 'Sonnet' },
+        fable: { used: 28, reset: resets_at, label: 'Fable' },
+      },
+    });
+    expect(rows.find(r => r.provider === 'Claude').modelScoped.cowork).toBeUndefined();
+    expect(usage.parse({ limits: limits.slice(1, 2) })).toEqual({
+      five_hour: null,
+      weekly: null,
+      model_scoped: { sonnet: { used: 90, resets_at, label: 'Sonnet' } },
+    });
+    expect(usage.parse({ limits: limits.slice(3, 4) })).toBeNull();
   });
 
   it('reads the sign-in from the Keychain on macOS and from the credentials file elsewhere; an expired one is left alone', async () => {
@@ -348,4 +366,494 @@ it('does not reuse a fresh-looking sample after a rejected dispatch and a failed
   await usage.accountFigures(a, { env, fresh: true, deps: { codexLimits: async () => null } });
   expect(await usage.accountFigures(a, { env: offline })).toMatchObject({ stale: true, five_hour: { used: 3 } });
   expect(await usage.accountFigures(a, { env, deps })).not.toHaveProperty('stale');
+});
+
+describe('Claude usage v2: SDK query lifecycle, stale invalidation, Fable diagnostics, and scoped-only safety', () => {
+  function fakeFetchWithHeaders(status: number, json: unknown, headers: Record<string, string> = {}, calls: any[] = [], delayMs = 0) {
+    return async (url: string, init: any) => {
+      calls.push({ url, init });
+      if (delayMs) await new Promise((r, j) => { const t = setTimeout(r, delayMs); init.signal?.addEventListener('abort', () => { clearTimeout(t); j(new Error('aborted')); }); });
+      const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+      return {
+        status,
+        headers: { get: (k: string) => lower[k.toLowerCase()] ?? null },
+        json: async () => json,
+      } as any;
+    };
+  }
+
+  function makeSdkFixture(opts: {
+    result?: unknown;
+    initDelayMs?: number;
+    usageDelayMs?: number;
+    initError?: Error;
+    usageError?: Error;
+    omitUsageMethod?: boolean;
+  } = {}) {
+    const events: string[] = [];
+    const calls: any[] = [];
+    let closed = 0;
+    let returned = 0;
+    let promptYielded = 0;
+    let promptEnded = false;
+    let aborted = false;
+
+    const query = ({ prompt, options }: any) => {
+      events.push('query');
+      calls.push({ prompt, options });
+      options.abortController?.signal?.addEventListener('abort', () => {
+        aborted = true;
+        events.push('abort');
+      }, { once: true });
+
+      // Consume the pending async iterable in the background like the real SDK: must yield nothing and end on abort.
+      (async () => {
+        try {
+          for await (const _msg of prompt) promptYielded++;
+        } finally {
+          promptEnded = true;
+        }
+      })();
+
+      const wait = (ms: number) => new Promise<void>((resolve, reject) => {
+        const t = setTimeout(resolve, ms);
+        options.abortController?.signal?.addEventListener('abort', () => {
+          clearTimeout(t);
+          reject(new Error(`aborted ${TOKEN}`));
+        }, { once: true });
+      });
+
+      const instance: any = {
+        async initializationResult() {
+          events.push('init:start');
+          if (opts.initDelayMs) await wait(opts.initDelayMs);
+          if (opts.initError) throw opts.initError;
+          events.push('init:done');
+          return { ok: true };
+        },
+        close() {
+          closed++;
+          events.push('close');
+        },
+        return() {
+          returned++;
+          return Promise.resolve({ value: undefined, done: true });
+        },
+      };
+      if (!opts.omitUsageMethod) {
+        instance.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async (arg: any) => {
+          events.push('usage:start');
+          calls.at(-1).usageArg = arg;
+          if (opts.usageDelayMs) await wait(opts.usageDelayMs);
+          if (opts.usageError) throw opts.usageError;
+          events.push('usage:done');
+          return opts.result;
+        };
+      }
+      return instance;
+    };
+
+    return {
+      sdk: { query },
+      state: () => ({ events, calls, closed, returned, promptYielded, promptEnded, aborted }),
+    };
+  }
+
+  it('discovers dynamic model-scoped windows, keeps surface scopes out, and never lets scoped-only results authorize dispatch', async () => {
+    const resets = new Date(Date.now() + 20 * HOUR).toISOString();
+    const epochSec = Math.floor((Date.now() + 10 * HOUR) / 1000);
+    const parsed = usage.parse({
+      success: {
+        rate_limits_available: true,
+        rate_limits: {
+          five_hour: { utilization: 14, resets_at: epochSec },
+          seven_day: { utilization: 52, resets_at: resets },
+          model_scoped: [
+            { scope_key: 'fable', percent_precise: 18.6, resets_at: resets, display_name: 'Fable' },
+            { model: { display_name: 'Opus 4.5' }, utilization: 11, resets_at: resets },
+            { scope_key: 'fable_web', surface: 'web', utilization: 50, resets_at: resets },
+          ],
+        },
+      },
+    });
+    expect(parsed).toMatchObject({
+      five_hour: { used: 14, resets_at: new Date(epochSec * 1000).toISOString() },
+      weekly: { used: 52, resets_at: resets },
+      fable: { used: 19, resets_at: resets },
+      model_scoped: {
+        fable: { used: 19, resets_at: resets, label: 'Fable' },
+        opus_4_5: { used: 11, resets_at: resets, label: 'Opus 4.5' },
+      },
+    });
+    expect(parsed.model_scoped.fable_web).toBeUndefined();
+    expect(usage.parse({ success: { rate_limits_available: false, rate_limits: body(10, 5) } })).toBeNull();
+
+    // Scoped-only result (fable only, no five_hour/weekly) must stay stale/unknown and fail closed in routing and room lookups.
+    const otherDir = path.join(home, '.claude-scoped');
+    mkdirSync(otherDir, { recursive: true });
+    writeFileSync(path.join(otherDir, 'settings.json'), '{}');
+    const scopedAcct = account(otherDir, { configEnv: otherDir, current: false });
+    const scopedFig = await usage.figures(scopedAcct, {
+      env,
+      deps: {
+        platform: 'darwin',
+        exec: async () => creds(),
+        fetch: fakeFetch(200, { seven_day_fable: { utilization: 5, resets_at: resets } }),
+      },
+    });
+    expect(scopedFig).toMatchObject({
+      five_hour: null,
+      weekly: null,
+      fable: { used: 5, resets_at: resets },
+      diagnostic: { code: 'partial', detail: 'scoped_only', missing: ['account_wide'] },
+    });
+
+    const offline = { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' };
+    expect(await usage.roomElsewhere(account(), 90, { env: offline, others: [scopedAcct] })).toBeNull();
+    expect(await usage.roomFor('claude', { env: offline })).toBeNull();
+
+    const rows = await usage.workerSubscriptions({ env: offline });
+    const scopedRow = rows.find(r => r.provider === 'Claude' && r.account === 'scoped');
+    expect(scopedRow).toMatchObject({
+      five: null,
+      week: null,
+      fable: 5,
+      stale: true,
+      availability: 'unknown',
+    });
+
+    const prevConfig = process.env.REINSTALL_BRAIN_CONFIG_DIR;
+    process.env.REINSTALL_BRAIN_CONFIG_DIR = env.REINSTALL_BRAIN_CONFIG_DIR;
+    try {
+      const choice = choose({
+        host: 'standalone',
+        lead: 'codex',
+        work: 'strategy',
+        policy: { models: { fable: { work: ['strategy'], tier: 'best', ceiling: 60 } } },
+        catalog: [{ provider: 'claude', model: 'claude-fable-5-2', account: 'scoped', efforts: ['medium'] }],
+      }, [scopedRow]);
+      expect(choice.adapter).toBe('blocked');
+      expect(choice.reason).toContain('no remaining capacity');
+      expect(choose({host:'standalone',lead:'codex',catalog:[
+        {provider:'claude',model:'sample',account:'scoped',efforts:['medium']}
+      ]}, [scopedRow]).adapter).toBe('blocked');
+    } finally {
+      if (prevConfig === undefined) delete process.env.REINSTALL_BRAIN_CONFIG_DIR;
+      else process.env.REINSTALL_BRAIN_CONFIG_DIR = prevConfig;
+    }
+  });
+
+  it('refreshes online when a model-scoped window resets and nulls expired scoped usage offline', async () => {
+    const now = Date.now();
+    const soon = new Date(now + 10_000).toISOString();
+    const later = new Date(now + 40 * HOUR).toISOString();
+    const calls: any[] = [];
+    const deps = {
+      platform: 'darwin',
+      exec: async () => creds(now + 2 * HOUR),
+      fetch: fakeFetch(200, {
+        five_hour: { utilization: 10, resets_at: later },
+        seven_day: { utilization: 30, resets_at: later },
+        seven_day_fable: { utilization: 40, resets_at: soon },
+      }, calls),
+    };
+    await usage.figures(account(), { env, now, deps });
+    expect(calls).toHaveLength(1);
+    const rows = await usage.workerSubscriptions({ env: { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' }, now: now + 15_000 });
+    expect(rows.find(r => r.provider === 'Claude')).toMatchObject({
+      five: 10,
+      week: 30,
+      fable: null,
+      fableReset: soon,
+      availability: 'available',
+      modelScoped: { fable: { used: null, reset: soon } },
+    });
+    await usage.figures(account(), { env, now: now + 15_000, deps });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('retains stale invalidation after a failed Claude forced refresh on subsequent offline and normal reads', async () => {
+    const calls: any[] = [];
+    const okDeps = { platform: 'darwin', exec: async () => creds(), fetch: fakeFetch(200, body(25, 4), calls) };
+    const first = await usage.figures(account(), { env, deps: okDeps });
+    expect(first).toMatchObject({ weekly: { used: 25 }, five_hour: { used: 4 } });
+    expect(first.stale).toBeUndefined();
+    expect(calls).toHaveLength(1);
+
+    // Forced refresh fails (429): cache must remain marked stale on disk.
+    const failed = await usage.figures(account(), {
+      env,
+      fresh: true,
+      staleMs: 300_000,
+      deps: { platform: 'darwin', exec: async () => creds(), fetch: fakeFetchWithHeaders(429, {}, { 'Retry-After': '30' }) },
+    });
+    expect(failed).toMatchObject({
+      weekly: { used: 25 },
+      stale: true,
+      diagnostic: { code: 'rate_limit', detail: 'http_429', retryAfterMs: 30_000, stale: true },
+    });
+    expect(usage.readCache(account(), env)).toMatchObject({ stale: true, weekly: { used: 25 } });
+
+    // Subsequent offline reads never see the invalidated cache as fresh.
+    const offline = { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' };
+    expect(await usage.figures(account(), { env: offline })).toBeNull();
+    expect(await usage.figures(account(), { env: offline, staleMs: 300_000 })).toMatchObject({ stale: true, weekly: { used: 25 } });
+    const offlineRows = await usage.workerSubscriptions({ env: offline });
+    expect(offlineRows.find(r => r.provider === 'Claude')).toMatchObject({ stale: true, availability: 'stale', week: 25 });
+
+    // Subsequent normal (non-fresh) online read must re-probe rather than serving the invalidated cache.
+    const recovered = await usage.figures(account(), { env, deps: okDeps });
+    expect(calls).toHaveLength(2);
+    expect(recovered).toMatchObject({ weekly: { used: 25 }, five_hour: { used: 4 } });
+    expect(recovered.stale).toBeUndefined();
+  });
+
+  it('retries a partial cached OAuth sample for pinned Fable without mixing snapshots', async () => {
+    const resets_at = new Date(Date.now() + HOUR).toISOString();
+    const fixture = makeSdkFixture({result:{success:{rate_limits_available:true,rate_limits:{
+      seven_day:{utilization:64,resets_at}, model_scoped:{fable:{utilization:25,resets_at}}
+    }}}});
+    const deps = {platform:'darwin',exec:async()=>creds(),fetch:fakeFetch(200,body(30,5)),claudeSdk:fixture.sdk};
+    await usage.figures(account(), {env,deps});
+    expect(fixture.state().calls).toHaveLength(0);
+    const result = await usage.figures(account(), {env,deps,requireFable:true});
+    expect(result).toMatchObject({weekly:{used:64},five_hour:null,fable:{used:25},source:'claude-agent-sdk'});
+  });
+
+  it('does not mask missing Fable on account-wide-only OAuth responses and keeps all diagnostics secret-safe', async () => {
+    const diags: any[] = [];
+    const onDiagnostic = (d: any) => diags.push(d);
+
+    // Account-wide-only OAuth response reports partial/oauth_missing_fable rather than masking missing Fable as ok.
+    const acctOnly = await usage.figures(account(), {
+      env,
+      fresh: true,
+      onDiagnostic,
+      deps: { platform: 'darwin', exec: async () => creds(), fetch: fakeFetch(200, body(30, 5)) },
+    });
+    expect(acctOnly).toMatchObject({
+      source: 'oauth',
+      five_hour: { used: 5 },
+      weekly: { used: 30 },
+      diagnostic: { code: 'partial', detail: 'oauth_missing_fable', missing: ['fable'], source: 'oauth', stale: false },
+    });
+    expect(usage.claudeDiagnostic(account(), env)).toMatchObject({ code: 'partial', detail: 'oauth_missing_fable', missing: ['fable'] });
+
+    // OAuth response with Fable reports ok/oauth_ok.
+    const resets = new Date(Date.now() + 12 * HOUR).toISOString();
+    const withFable = await usage.figures(account(), {
+      env,
+      fresh: true,
+      onDiagnostic,
+      deps: {
+        platform: 'darwin',
+        exec: async () => creds(),
+        fetch: fakeFetch(200, { ...body(30, 5), seven_day_fable: { utilization: 12, resets_at: resets } }),
+      },
+    });
+    expect(withFable.diagnostic).toMatchObject({ code: 'ok', detail: 'oauth_ok', source: 'oauth', stale: false });
+
+    // Auth / missing / rate_limit / timeout diagnostics never leak tokens.
+    expect(await usage.figures(account(), {
+      env,
+      fresh: true,
+      onDiagnostic,
+      deps: { platform: 'darwin', exec: async () => creds(), fetch: fakeFetchWithHeaders(401, { error: TOKEN }) },
+    })).toMatchObject({ unauthenticated: true, diagnostic: { code: 'auth', detail: 'http_401', status: 401, stale: true } });
+
+    const uncached = account(path.join(home, '.claude-empty'), { configEnv: path.join(home, '.claude-empty'), current: false });
+    expect(await usage.figures(uncached, {
+      env,
+      fresh: true,
+      onDiagnostic,
+      deps: { platform: 'darwin', exec: async () => creds(), fetch: fakeFetchWithHeaders(403, { error: TOKEN }) },
+    })).toBeNull();
+    expect(diags.at(-1)).toMatchObject({ code: 'auth', detail: 'http_403', status: 403, stale: false });
+
+    expect(JSON.stringify(diags)).not.toContain(TOKEN);
+    for (const file of readdirSync(cache)) {
+      expect(readFileSync(path.join(cache, file), 'utf8')).not.toContain(TOKEN);
+    }
+  });
+
+  it('runs the Claude Agent SDK query lifecycle with isolated env, disabled settings/hooks/tools/MCP, no sends, and cleanup', async () => {
+    const resets = new Date(Date.now() + 12 * HOUR).toISOString();
+    const fixture = makeSdkFixture({
+      result: {
+        success: {
+          rate_limits_available: true,
+          rate_limits: {
+            five_hour: { utilization: 18, resets_at: resets },
+            seven_day: { utilization: 44, resets_at: resets },
+            model_scoped: {
+              fable: { utilization: 21, resets_at: resets, display_name: 'Fable' },
+              sonnet: { utilization: 39, resets_at: resets, display_name: 'Sonnet' },
+            },
+          },
+        },
+      },
+    });
+
+    const workDir = path.join(home, '.claude-work');
+    mkdirSync(workDir, { recursive: true });
+    const workAcct = account(workDir, { configEnv: workDir, current: false });
+    const noisyEnv = {
+      ...env,
+      CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+      CLAUDE_CODE_OAUTH_TOKEN: TOKEN,
+      ANTHROPIC_API_KEY: 'sk-ant-unrelated-secret',
+      OPENAI_API_KEY: 'sk-openai-unrelated-secret',
+      AWS_SECRET_ACCESS_KEY: 'aws-unrelated-secret',
+    };
+
+    const res = await usage.figures(workAcct, {
+      env: noisyEnv,
+      fresh: true,
+      deps: {
+        platform: 'darwin',
+        exec: async () => creds(),
+        fetch: fakeFetchWithHeaders(429, {}),
+        claudeSdk: fixture.sdk,
+      },
+    });
+
+    const st = fixture.state();
+    expect(st.events).toEqual(['query', 'init:start', 'init:done', 'usage:start', 'usage:done', 'abort', 'close']);
+    expect(st.calls).toHaveLength(1);
+    expect(st.calls[0].usageArg).toEqual({ skipBehaviors: true });
+    expect(st.calls[0].options).toMatchObject({
+      settingSources: [],
+      tools: [],
+      mcpServers: {},
+      strictMcpConfig: true,
+      hooks: {},
+      plugins: [],
+      persistSession: false,
+      permissionMode: 'dontAsk',
+    });
+    expect(st.calls[0].options.env.CLAUDE_CONFIG_DIR).toBe(workDir);
+    expect(st.calls[0].options.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(st.calls[0].options.env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(st.calls[0].options.env.OPENAI_API_KEY).toBeUndefined();
+    expect(st.calls[0].options.env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+    expect(st.promptYielded).toBe(0);
+    expect(st.aborted).toBe(true);
+    expect(st.closed).toBe(1);
+    await new Promise(r => setTimeout(r, 10));
+    expect(st.promptEnded).toBe(true);
+
+    expect(res).toMatchObject({
+      account: 'work',
+      source: 'claude-agent-sdk',
+      five_hour: { used: 18 },
+      weekly: { used: 44 },
+      fable: { used: 21, resets_at: resets },
+      model_scoped: {
+        fable: { used: 21, resets_at: resets, label: 'Fable' },
+        sonnet: { used: 39, resets_at: resets, label: 'Sonnet' },
+      },
+      diagnostic: {
+        code: 'ok',
+        detail: 'sdk_fallback_ok',
+        source: 'claude-agent-sdk',
+        fallback: { attempted: true, available: true, code: 'ok', primaryCode: 'rate_limit', primaryDetail: 'http_429' },
+      },
+    });
+  });
+
+  it('handles wrapped SDK unavailable, ignores module-level usage fns, and enforces strict timeout + cleanup including slow module load', async () => {
+    const diags: any[] = [];
+    const onDiagnostic = (d: any) => diags.push(d);
+
+    // 1. Wrapped unavailable: rate_limits_available === false still cleans up and yields no figures.
+    const unavailable = makeSdkFixture({
+      result: { success: { rate_limits_available: false, rate_limits: body(10, 5) } },
+    });
+    expect(await usage.figures(account(), {
+      env,
+      fresh: true,
+      onDiagnostic,
+      deps: { platform: 'darwin', exec: async () => creds(), fetch: fakeFetchWithHeaders(503, {}), claudeSdk: unavailable.sdk },
+    })).toBeNull();
+    expect(unavailable.state().aborted).toBe(true);
+    expect(unavailable.state().closed).toBe(1);
+    expect(diags.at(-1).fallback).toMatchObject({ attempted: true, available: true, code: 'missing', detail: 'sdk_rate_limits_unavailable' });
+
+    // 2. Module-level usage fn without query() is ignored (no module-level usage fn support).
+    let moduleFnCalled = 0;
+    expect(await usage.figures(account(), {
+      env,
+      fresh: true,
+      onDiagnostic,
+      deps: {
+        platform: 'darwin',
+        exec: async () => creds(),
+        fetch: fakeFetchWithHeaders(503, {}),
+        claudeSdk: { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => { moduleFnCalled++; return {}; } },
+      },
+    })).toBeNull();
+    expect(moduleFnCalled).toBe(0);
+    expect(diags.at(-1).fallback).toMatchObject({ attempted: false, available: false, detail: 'sdk_unavailable' });
+
+    // 3. Strict timeout includes slow module loading; late load never starts a query.
+    let lateQueryCalled = 0;
+    const t0 = Date.now();
+    expect(await usage.figures(account(), {
+      env,
+      fresh: true,
+      budgetMs: 80,
+      onDiagnostic,
+      deps: {
+        platform: 'darwin',
+        exec: async () => null,
+        fetch: fakeFetch(200, body(1)),
+        loadClaudeSdk: () => new Promise(resolve => setTimeout(() => resolve({
+          query: () => { lateQueryCalled++; return {}; },
+        }), 200)),
+      },
+    })).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(600);
+    expect(diags.at(-1).fallback).toMatchObject({ attempted: true, code: 'timeout', detail: 'sdk_timeout' });
+    await new Promise(r => setTimeout(r, 220));
+    expect(lateQueryCalled).toBe(0);
+
+    // 4. Timeout during initializationResult() aborts and closes the query instance.
+    const slowInit = makeSdkFixture({ initDelayMs: 2000 });
+    const t1 = Date.now();
+    expect(await usage.figures(account(), {
+      env,
+      fresh: true,
+      budgetMs: 90,
+      onDiagnostic,
+      deps: { platform: 'darwin', exec: async () => null, fetch: fakeFetch(200, body(1)), claudeSdk: slowInit.sdk },
+    })).toBeNull();
+    expect(Date.now() - t1).toBeLessThan(600);
+    expect(slowInit.state().aborted).toBe(true);
+    expect(slowInit.state().closed).toBe(1);
+    expect(diags.at(-1).fallback).toMatchObject({ attempted: true, available: true, code: 'timeout', detail: 'sdk_timeout' });
+
+    // 5. Error during usage call aborts, closes, and never leaks secrets.
+    const failing = makeSdkFixture({ usageError: new Error(`unauthorized bearer ${TOKEN}`) });
+    expect(await usage.figures(account(), {
+      env,
+      fresh: true,
+      onDiagnostic,
+      deps: { platform: 'darwin', exec: async () => null, fetch: fakeFetch(200, body(1)), claudeSdk: failing.sdk },
+    })).toBeNull();
+    expect(failing.state().aborted).toBe(true);
+    expect(failing.state().closed).toBe(1);
+    expect(diags.at(-1).fallback).toMatchObject({ attempted: true, available: true, code: 'auth', detail: 'sdk_auth' });
+    expect(JSON.stringify(diags)).not.toContain(TOKEN);
+
+    // 6. Disable flag skips SDK entirely.
+    const disabled = makeSdkFixture({ result: { success: { rate_limits_available: true, rate_limits: body(10, 5) } } });
+    expect(await usage.figures(account(), {
+      env: { ...env, REINSTALL_BRAIN_USAGE_CLAUDE_SDK: '0' },
+      fresh: true,
+      onDiagnostic,
+      deps: { platform: 'darwin', exec: async () => null, fetch: fakeFetch(200, body(1)), claudeSdk: disabled.sdk },
+    })).toBeNull();
+    expect(disabled.state().calls).toHaveLength(0);
+    expect(diags.at(-1).fallback).toMatchObject({ attempted: false, available: false, detail: 'sdk_disabled' });
+  });
 });
