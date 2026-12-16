@@ -33,12 +33,33 @@ describe('model policy', () => {
     expect(pick('design').model).toBe('gpt-6.3-astra');
     expect(pick('standard').model).toBe('gpt-6.3-astra');
     expect(pick('standard', {}, {catalog: catalog().filter(r => r.provider !== 'codex')}).model).toBe('gemini-4-neon');
-    expect(pick('backend').model).toBe('claude-opus-5-5');
-    expect(pick('backend').provider).toBe('claude');
+    expect(pick('backend').model).toBe('gpt-6.3-astra');
+    expect(pick('narrow-backend').model).toBe('claude-opus-5-5');
+    expect(pick('narrow-backend').provider).toBe('claude');
     expect(['claude-sonnet-5-5', 'gemini-4-hydrogen']).toContain(pick('mechanical').model);
     for (const work of ['strategy', 'design', 'standard', 'backend', 'mechanical'])
       expect(['low', 'medium']).toContain(pick(work).effort);
     expect(pick('mechanical').effort).toBe('low');
+  });
+
+  it('reports the requested model rejection regardless of unrelated catalog entries', () => {
+    const model = 'claude-opus-5-5';
+    for (const rows of [catalog(), catalog().reverse()]) {
+      for (const input of [{model}, {pin:{model,provider:'claude'}}]) {
+        expect(pick('design', {}, {...input, catalog:rows})).toMatchObject({
+          adapter:'blocked', reason:'model policy: not for design work',
+        });
+      }
+    }
+    expect(pick('backend', {}, {model})).toMatchObject({adapter:'blocked', reason:'model policy: not for backend work'});
+    expect(pick('standard', {}, {model:'gpt-6.1-terra'}).reason).toBe('not in model policy');
+    expect(pick('standard', {}, {model:'missing'}).reason).toBe('provider, model or account unavailable');
+  });
+
+  it('uses existing backend rules until a policy opts into narrow assignments', () => {
+    const legacy = {models:{astra:{tier:'best',work:['backend']}},efforts:{backend:['low']}};
+    expect(pick('narrow-backend', {}, {policy:legacy})).toMatchObject({model:'gpt-6.3-astra',effort:'low'});
+    expect(pick('narrow-backend', {}, {provider:'codex'}).adapter).toBe('blocked');
   });
 
   it('never offers old versions, unlisted models or non-Google Antigravity models', () => {

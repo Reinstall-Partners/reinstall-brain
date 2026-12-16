@@ -16,15 +16,15 @@
     },
     "astra": {
       "description": "Balanced. Frontend design, UI/UX, good at strategy, usage efficient.",
-      "tier": "best", "work": ["design", "strategy", "standard"]
+      "tier": "best", "work": ["design", "strategy", "standard", "backend"]
     },
     "neon": {
       "description": "Balanced all-rounder.",
-      "tier": "best", "work": ["standard", "design"]
+      "tier": "best", "work": ["standard", "design", "backend"]
     },
     "opus": {
-      "description": "Boring backend work; pairs with astra and neon when design is needed. Can go down rabbit holes.",
-      "tier": "better", "work": ["backend", "standard"]
+      "description": "Implement a fixed backend change with a known acceptance check.",
+      "tier": "better", "work": ["narrow-backend"]
     },
     "sonnet": {
       "description": "Utilitarian workhorse for well-defined procedural work.",

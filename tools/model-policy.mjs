@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { providerName } from './preferences.mjs';
 
 export const tiers = ['best', 'better', 'good', 'utility'];
-export const workClasses = ['tiny', 'mechanical', 'standard', 'backend', 'design', 'strategy'];
+export const workClasses = ['tiny', 'mechanical', 'standard', 'backend', 'narrow-backend', 'design', 'strategy'];
 const topKeys = ['$schema', 'description', 'latest', 'efforts', 'providers', 'models'];
 const modelKeys = ['description', 'tier', 'work', 'efforts', 'ceiling'];
 

@@ -395,8 +395,9 @@ The example allows these model families. Availability, usage and preferences aff
 |---|---|---|---|
 | `strategy` | Deep research, analysis and strategic tradeoffs | Fable first, then Astra | Medium |
 | `design` | Frontend design and UX | Astra, Neon | Medium |
-| `standard` | General implementation and focused reviews | Astra, Neon, Opus | Medium |
-| `backend` | Server, API and database work | Opus | Medium |
+| `standard` | General implementation and focused reviews | Astra, Neon | Medium |
+| `backend` | Server, API and database work | Astra, Neon | Medium |
+| `narrow-backend` | Fixed backend change with a known acceptance check | Opus | Medium |
 | `mechanical` | A well-defined procedure | Sonnet, Hydrogen | Low |
 | `tiny` | Short utility lookups | Usually inline, Haiku when delegated | Low |
 

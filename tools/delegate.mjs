@@ -3,7 +3,7 @@
 
 
 import { contextKey, efforts, normalizePreferences, providerName } from './preferences.mjs';
-import { applyPolicy, normalizePolicy, tierScore } from './model-policy.mjs';
+import { applyPolicy, normalizePolicy, tierScore, workClasses } from './model-policy.mjs';
 export { providerName };
 function canonical(name) {
   try { return providerName(name); } catch { return null; }
@@ -12,7 +12,7 @@ function canonical(name) {
 function policy(input) {
   const { work = 'standard', pin, previous, highReason, ownerEffort, risk, teamReview,
     requiredReview, shared, scopeMatches, proven, critical, failure } = input;
-  if (!['tiny', 'mechanical', 'standard', 'backend', 'design', 'strategy'].includes(work)) throw Error('unknown work class');
+  if (!workClasses.includes(work)) throw Error('unknown work class');
   if (failure === 'infrastructure' && !previous) throw Error('provide previous pair to resume');
   const resume = failure === 'infrastructure';
   const mechanical = work === 'mechanical' || work === 'tiny';
@@ -123,8 +123,11 @@ export function route(input) {
   }
   const prefs = normalizePreferences(input.preferences);
   const rules = input.policy ? normalizePolicy(input.policy) : null;
-  const work = input.work ?? 'standard';
-  const key = contextKey(input);
+  // Older policies keep their backend eligibility, efforts and preference stacks.
+  const legacyBackend = input.work === 'narrow-backend' && rules &&
+    !Object.values(rules.models).some(m => m.work.includes('narrow-backend'));
+  const work = legacyBackend ? 'backend' : input.work ?? 'standard';
+  const key = contextKey({...input, work});
   const stack = [key,input.role,work,'default'].filter(Boolean)
     .find(k => Object.hasOwn(prefs.stacks,k));
   const entries = stack ? prefs.stacks[stack] : [];
@@ -171,7 +174,7 @@ export function route(input) {
   if (saved && !allowedEfforts.includes(saved.effort)) return block('pinned effort conflicts with work policy');
   const candidates = [];
   const dropped = rules ? applyPolicy(rules, catalog.map(row => ({...row, provider:canonical(row.provider)}))) : null;
-  for (const {row,reason} of dropped?.dropped ?? []) alternatives.push({provider:row.provider,model:row.model,reason});
+
   const concise = c => ({provider:c.provider,model:c.model,effort:c.effort,
     account:c.account ?? null,instanceId:c.instanceId ?? null,pool:c.pool ?? null});
   for (const row of dropped ? dropped.rows : catalog) {
@@ -199,6 +202,11 @@ export function route(input) {
       if (capacity.blocked) { skip(capacity.blocked); continue; }
       candidates.push({c,adapter,capacity});
     }
+  }
+  // Prefer a matching version that reached eligibility checks over filtered
+  // aliases, older versions and the same model on a restricted provider.
+  for (const {row,reason} of dropped?.dropped ?? []) {
+    if (matches(row,requested)) alternatives.push({provider:row.provider,model:row.model,reason});
   }
   if (!candidates.length) return block(alternatives[0]?.reason ?? 'provider, model or account unavailable');
 

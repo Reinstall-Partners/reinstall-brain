@@ -271,7 +271,8 @@ The compatibility helper `route.mjs` alone lacks account usage and the installed
 | tiny | Short utility lookup, normally inline |
 | mechanical | Explicit, repeatable procedure |
 | standard | Other bounded features and focused reviews |
-| backend | Server, API and database implementation |
+| backend | General server, API and database implementation, including uncertain scope |
+| narrow-backend | One fixed backend change with a specified approach, a pass/fail check and no open design choices |
 | design | Frontend, UI and UX decisions |
 | strategy | Deep research, analysis and strategic tradeoffs |
 

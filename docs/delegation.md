@@ -18,13 +18,15 @@ rb workers config           # shows what routing reads
 
 The file lives at `$REINSTALL_BRAIN_CONFIG_DIR/workers.json` (default `~/.config/reinstall-brain/workers.json`); `REINSTALL_BRAIN_WORKERS_CONFIG` points at another path. It is read on every decision, so edits apply at once. Unknown keys are errors, so a typo cannot silently do nothing.
 
-- `models`: one entry per family word in the model id (`opus`, `astra`, `neon`). A model not listed is never used. Each entry has a `tier` (`best`, `better`, `good`, `utility`) and the `work` it may serve: `tiny`, `mechanical`, `standard`, `backend`, `design`, `strategy`. Optional `efforts` limits a model's efforts, and `ceiling` is the percentage of that model's own usage window at which it stops being offered (Fable's weekly allowance is read from its own window, not the account's).
+- `models`: one entry per family word in the model id (`opus`, `astra`, `neon`). A model not listed is never used. Each entry has a `tier` (`best`, `better`, `good`, `utility`) and the `work` it may serve: `tiny`, `mechanical`, `standard`, `backend`, `narrow-backend`, `design`, `strategy`. Optional `efforts` limits a model's efforts, and `ceiling` is the percentage of that model's own usage window at which it stops being offered (Fable's weekly allowance is read from its own window, not the account's).
 - Hard work prefers higher tiers; `mechanical` and `tiny` prefer plainer ones. Models of equal tier go in the order they are listed, so list your first choice first. Capacity still counts: a model near its limit gives way to the next.
 - `latest`: when true (the default), only the highest version of each family across all accounts and providers is offered (`gpt-6.3-astra` over `gpt-6.2-astra`). Set false to allow older versions.
 - `efforts`: the efforts tried per work class, first preferred. `default` covers any class not named. Only low and medium can be automatic. High effort still needs a named unresolved problem, and anything above it needs your direction, whatever the file says.
 - `providers`: `onlyModelPrefixes` restricts a provider to model ids with those prefixes. `{"antigravity":{"onlyModelPrefixes":["gemini"]}}` keeps Claude and GPT offered through Antigravity out of routing.
 
 Pins must satisfy the policy. Fable needs a fresh reading with a future reset. For strategy, the first listed best-tier family takes precedence over capacity scoring unless a preference stack applies. Both shared and Fable limits include pending work. With the example's 60% ceiling and a four-point estimate, a reading of 56% sends strategy to Astra.
+
+Use `work: "narrow-backend"` when the brief specifies a single backend change, the approach and a pass/fail check. For example, reject an empty identifier with an agreed error code and check the response. Choosing a validation strategy across endpoints stays `backend`. The lead supplies this label. If no family lists `narrow-backend`, Brain uses the policy's existing `backend` rules. Once a family lists it, only families explicitly listed for that class qualify.
 
 ### Plan budgets
 
