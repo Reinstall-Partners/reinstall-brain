@@ -930,7 +930,7 @@ export function appendPace(body: string, line: string): string {
   return `${lines.join('\n')}\n`;
 }
 
-function lastPace(body: string): string | null {
+export function lastPace(body: string): string | null {
   const m = /^##\s+Pace\s*$([\s\S]*?)(?=^##\s|$(?![\s\S]))/m.exec(body);
   const items = (m?.[1] ?? '').split('\n').filter((l) => /^\s*-\s/.test(l) && !PACE_PLACEHOLDER.test(l));
   return items.length ? items[items.length - 1].replace(/^\s*-\s*/, '') : null;

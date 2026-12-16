@@ -13,7 +13,55 @@ import { atomicWrite } from './write.js';
 import { lintBrain } from './indexer.js';
 import { feedback } from './continuation.js';
 import { readSettings, getSetting } from './settings.js';
-import { meterOverview, overviewJson } from './meter-hub.js';
+import { meterOverview, overviewJson, type MeterRow } from './meter-hub.js';
+import { goals as hubGoals, indexHub, lastPace, openHubDb } from './hub.js';
+import { readRecordFile } from './record.js';
+import { bar, percentText, truncateWords } from './meter-render.js';
+
+const PASSIVE_WORD = /^(waiting(?::|$)|parked$|blocked$)/i;
+const AGED_CLAIM_MIN = 120;
+const isPassiveWord = (word?: string | null) => Boolean(word && PASSIVE_WORD.test(word.trim()));
+
+export interface GoalDashboardRow {
+  rank: number;
+  key: string;
+  title: string;
+  open_tasks: number;
+  due: string | null;
+  overdue: boolean;
+  pace_days: number | null;
+  last_pace: string | null;
+  plan?: { ref: string; percent_done: number | null; agent_hours_left: number; shares: { done: number; running: number } };
+}
+
+function matchGoalPlan(
+  file: string,
+  measure: string | null,
+  docs: unknown,
+  rows: MeterRow[],
+): GoalDashboardRow['plan'] | undefined {
+  const docList = Array.isArray(docs) ? docs.map(String) : typeof docs === 'string' ? [docs] : [];
+  for (const d of docList) {
+    const hit = rows.find((r) => r.file.endsWith(d) || r.file.endsWith('/' + d));
+    if (hit) return { ref: hit.ref, percent_done: hit.percent_done, agent_hours_left: hit.agent_hours_left, shares: hit.shares };
+  }
+  const m = /\b(plan|epic)\s+([a-z0-9-]+)\b/i.exec(measure ?? '');
+  if (m) {
+    const want = `${m[1].toLowerCase()}:${m[2].toLowerCase()}`;
+    const hit = rows.find((r) => r.ref.toLowerCase() === want || r.ref.toLowerCase().endsWith('/' + want));
+    if (hit) return { ref: hit.ref, percent_done: hit.percent_done, agent_hours_left: hit.agent_hours_left, shares: hit.shares };
+  }
+  void file;
+  return undefined;
+}
+
+function paceAgeDays(line: string | null, nowMs: number): number | null {
+  const m = /^(\d{4}-\d{2}-\d{2})\b/.exec(line ?? '');
+  if (!m) return null;
+  const t = Date.parse(m[1] + 'T00:00:00Z');
+  if (!Number.isFinite(t)) return null;
+  return Math.max(0, Math.floor((nowMs - t) / 86_400_000));
+}
 
 export function working(scope: Brain) {
   const events = brainsFor(scope, null)
@@ -147,13 +195,50 @@ export async function dashboard(scope: Brain, visit = false, baseline?: string) 
     }
   }
   const cap = Number(getSetting(readSettings(scope), 'swarm.maxAgents') ?? 4);
-  const active = w.claims.filter((c) => c.status === 'live');
+  const active = w.claims.filter((c) => c.status === 'live' && !isPassiveWord(c.word));
   const used =
     new Set(active.map((c) => c.session)).size +
     [...new Map(active.map((c) => [c.session, c.agents])).values()].reduce((a, b) => a + b, 0);
   const available = overview.rows.filter(
     (r) => !r.live.claims && r.agent_hours_left > r.agent_hours_waiting + r.agent_hours_parked,
   );
+  const goalSummary: { ranked: GoalDashboardRow[]; unranked: number } = { ranked: [], unranked: 0 };
+  try {
+    const hdb = await openHubDb(scope);
+    try {
+      await indexHub(scope, hdb);
+      const g = hubGoals(scope, hdb);
+      const nowMs = Date.now();
+      const today = now.slice(0, 10);
+      goalSummary.unranked = g.unranked.length;
+      for (const item of g.ranked) {
+        let last: string | null = null;
+        let docs: unknown;
+        try {
+          const rec = readRecordFile(item.file);
+          last = lastPace(rec.body);
+          docs = rec.fields.docs;
+        } catch {
+          /* unreadable goal file */
+        }
+        goalSummary.ranked.push({
+          rank: item.rank,
+          key: item.key,
+          title: item.title,
+          open_tasks: item.open_tasks,
+          due: item.due,
+          overdue: Boolean(item.due && item.due < today),
+          pace_days: paceAgeDays(last, nowMs),
+          last_pace: last,
+          plan: matchGoalPlan(item.file, item.measure, docs, overview.rows),
+        });
+      }
+    } finally {
+      hdb.close();
+    }
+  } catch {
+    /* Goals unavailable */
+  }
   const pressure = spawnSync('bash', [path.join(packageRoot(), 'skills/swarm/machine.sh'), 'pressure'], {
     cwd: scope.root,
     timeout: 3000,
@@ -175,6 +260,7 @@ export async function dashboard(scope: Brain, visit = false, baseline?: string) 
   if (visit) atomicWrite(stamp, now);
   return {
     ...w,
+    goals: goalSummary,
     finished,
     since,
     issues,
@@ -221,22 +307,56 @@ export function showDashboard(
   const paint = (code: string, s: string) => (color && s ? `\x1b[${code}m${s}\x1b[0m` : s);
   const head = (title: string, badge?: string) =>
     paint('1', title) + (badge ? '  ' + paint('2', badge) : '');
+  const width = Math.max(80, opts.width ?? (process.stdout.isTTY ? Math.min(120, process.stdout.columns || 100) : 100));
   const sections: string[][] = [];
 
+  // Goals
+  if (d.goals?.ranked.length) {
+    const badge = `${d.goals.ranked.length} ranked${d.goals.unranked ? ` · ${d.goals.unranked} unranked` : ''}`;
+    const goalLines = [head('Goals', badge)];
+    for (const g of d.goals.ranked) {
+      const due = g.due ? (g.overdue ? paint('31', `overdue ${g.due}`) : paint('2', `due ${g.due}`)) : '';
+      const tasks = `${g.open_tasks} open`;
+      const paceStr = g.pace_days === null ? paint('33', 'no pace') : g.pace_days >= 14 ? paint('33', `pace ${g.pace_days}d ago`) : paint('2', `pace ${g.pace_days}d ago`);
+      const planStr = g.plan
+        ? `  ${bar(g.plan.shares.done, g.plan.shares.running, 8, paint)} ${paint('1', percentText({ percent_done: g.plan.percent_done, agent_hours_left: g.plan.agent_hours_left }))}`
+        : '';
+      const meta = [due, tasks, paceStr].filter(Boolean).join(' · ');
+      const title = truncateWords(g.title, Math.max(20, width - 48));
+      goalLines.push(`  ${paint('1', `${g.rank}.`)} ${title}${planStr}  ${paint('2', '(')}${meta}${paint('2', ')')}`);
+    }
+    sections.push(goalLines);
+  }
+
   // Working & jobs
-  const work: string[] = [head('Working & jobs', `${d.claims.length} live · ${d.jobs.length} jobs`)];
+  const runningClaims = d.claims.filter((c) => c.status === 'live' && !isPassiveWord(c.word) && c.minutes < AGED_CLAIM_MIN);
+  const otherClaims = d.claims.filter((c) => !(c.status === 'live' && !isPassiveWord(c.word) && c.minutes < AGED_CLAIM_MIN));
+  const workBadge = [
+    `${runningClaims.length} running`,
+    otherClaims.length ? `${otherClaims.length} waiting/aged` : '',
+    `${d.jobs.length} job${d.jobs.length === 1 ? '' : 's'}`,
+  ].filter(Boolean).join(' · ');
+  const work: string[] = [head('Working & jobs', workBadge)];
+  const formatClaim = (c: (typeof d.claims)[number], refW: number, itemW: number, hostW: number, wordW: number) => {
+    const isRunning = c.status === 'live' && !isPassiveWord(c.word) && c.minutes < AGED_CLAIM_MIN;
+    const dot = isRunning ? paint('32', '●') : c.status === 'stale' ? paint('31', '○') : paint('33', '◌');
+    const repo = path.basename(c.worktree ?? c.root);
+    const who = c.worker ? `${c.host ?? 'unknown'}/${c.worker}` : (c.host ?? 'unknown');
+    const word = c.word ?? 'working';
+    const mins = c.minutes >= 60 ? `${Math.floor(c.minutes / 60)}h${String(c.minutes % 60).padStart(2, '0')}` : `${c.minutes}m`;
+    return `  ${dot} ${paint('1', c.ref.padEnd(refW))}  ${c.item.padEnd(itemW)}  ${paint(isRunning ? '32' : '33', word.padEnd(wordW))}  ${mins.padStart(6)}  ${paint('2', who.padEnd(hostW) + '  ' + repo + '  ' + c.session.slice(0, 6))}`;
+  };
   if (!d.claims.length && !d.jobs.length) {
     work.push('  ' + paint('2', 'nothing running'));
   } else {
     const refW = Math.max(4, ...d.claims.map((c) => c.ref.length));
     const itemW = Math.max(4, ...d.claims.map((c) => c.item.length));
-    const hostW = Math.max(4, ...d.claims.map((c) => (c.host ?? 'unknown').length));
-    for (const c of d.claims) {
-      const dot = c.status === 'live' ? paint('32', '●') : paint('31', '○');
-      const repo = path.basename(c.worktree ?? c.root);
-      work.push(
-        `  ${dot} ${paint('1', c.ref.padEnd(refW))}  ${c.item.padEnd(itemW)}  ${paint('33', (c.word ?? 'working').padEnd(7))}  ${String(c.minutes + 'm').padStart(5)}  ${paint('2', (c.host ?? 'unknown').padEnd(hostW) + '  ' + repo + '  ' + c.session.slice(0, 6))}`,
-      );
+    const wordW = Math.max(7, ...d.claims.map((c) => (c.word ?? 'working').length));
+    const hostW = Math.max(4, ...d.claims.map((c) => (c.worker ? `${c.host ?? 'unknown'}/${c.worker}` : (c.host ?? 'unknown')).length));
+    for (const c of runningClaims) work.push(formatClaim(c, refW, itemW, hostW, wordW));
+    if (otherClaims.length) {
+      if (runningClaims.length) work.push('  ' + paint('2', '— waiting or aged (>2h) —'));
+      for (const c of otherClaims) work.push(formatClaim(c, refW, itemW, hostW, wordW));
     }
     for (const j of d.jobs) {
       const icon = j.state === 'running' ? paint('33', '⏳') : paint('2', '✓');
@@ -291,16 +411,25 @@ export function showDashboard(
     sections.push([head('Finished since last visit', String(d.finished.length)), '  ' + recent.join(' · ') + more]);
   }
 
-  // Reviews (only when there are observations)
+  // Reviews (compact table, only when there are observations)
   if (d.metrics.length) {
     const revLines = [head('Reviews', 'by role and route')];
-    for (const m of d.metrics.slice(0, 6)) {
+    const rows = d.metrics.slice(0, 6).map((m: Record<string, unknown>) => ({
+      model: String(m.requested ?? m.served ?? 'unknown'),
+      route: `${m.role ?? 'worker'}/${m.route ?? '-'}`,
+      runs: String(m.dispatches ?? m.samples ?? 0),
+      rev: String(m.reviews ?? 0),
+      reopen: String(m.reopened ?? 0),
+      brain: String(m.brain ?? ''),
+    }));
+    const modelW = Math.max(5, ...rows.map((r) => r.model.length));
+    const routeW = Math.max(5, ...rows.map((r) => r.route.length));
+    revLines.push(
+      '  ' + paint('2', `${'model'.padEnd(modelW)}  ${'route'.padEnd(routeW)}  ${'runs'.padStart(4)}  ${'rev'.padStart(3)}  ${'reopen'.padStart(6)}  brain`),
+    );
+    for (const r of rows) {
       revLines.push(
-        '  ' +
-          Object.entries(m)
-            .filter(([, v]) => v != null)
-            .map(([k, v]) => `${paint('2', k + '=')}${v}`)
-            .join('  '),
+        `  ${paint('1', r.model.padEnd(modelW))}  ${r.route.padEnd(routeW)}  ${r.runs.padStart(4)}  ${r.rev.padStart(3)}  ${r.reopen.padStart(6)}  ${paint('2', r.brain)}`,
       );
     }
     sections.push(revLines);

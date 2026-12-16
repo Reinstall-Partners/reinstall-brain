@@ -55,7 +55,7 @@ describe('overview', () => {
     const json = overviewJson(o) as any[];
     expect(json[1]).toMatchObject({ brain: 'acme', kind: 'plan', percent_done: 12.5, waiting: 0, live: { claims: 0, agents: 0 } });
     expect(json[1].shares).toBeUndefined();
-    expect(renderOverview(o, { width: 100, color: false, detail: false })).toMatch(/hq +plan:acme-001 .*\n.*acme +plan:001/);
+    expect(renderOverview(o, { width: 100, color: false, detail: false })).toMatch(/hq\n\s+ref[\s\S]*plan:acme-001[\s\S]*acme\n\s+ref[\s\S]*plan:001/);
     const solo = meterOverview(acme);
     expect(solo.hub).toBe(false);
     expect(solo.rows.map((r) => r.ref)).toEqual(['plan:001']);

@@ -2,6 +2,7 @@
 import { mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { randomUUID, createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { inspectAccounts, reconcile } from './t3-accounts.mjs';
@@ -158,7 +159,7 @@ export function choose(input, rows, reserve=false, mappings=[]) {
     state.active.push({...snapshot(reading), mapping:result.mapping,id,provider,model,effort,pool,account,instanceId,adapter,reason:bounded(reason),
       alternatives:result.alternatives?.slice(0,8).map(a=>({provider:bounded(a.provider),reason:bounded(a.reason)})),
       role:bounded(input.role),work:bounded(input.work) || 'standard',brain:bounded(input.brain),
-      ref:bounded(input.ref),owner:bounded(input.owner),state:'reserved',reserved:estimate,
+      ref:bounded(input.ref),item:bounded(input.item),owner:bounded(input.owner),state:'reserved',reserved:estimate,
       started:now,updated:now,deliberate:input.deliberate === true,override:input.override === true});
     return {...result,id};
   };
@@ -210,6 +211,27 @@ export function transition(id, action, data={}, reading) {
   });
 }
 
+function syncWorkerClaim(cmd, result, data = {}) {
+  const ref = bounded(data.ref) || result?.ref;
+  const item = bounded(data.item) || result?.item;
+  if (!ref || !item || (cmd !== 'start' && cmd !== 'finish')) return;
+  const brainCli = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'cli', 'brain.js');
+  if (!existsSync(brainCli)) return;
+  const workerTag = [result.provider, result.model, result.effort].filter(Boolean).join('/');
+  const args = cmd === 'start'
+    ? [brainCli, 'claim', ref, item]
+    : [brainCli, 'claim', '--clear', ref, item];
+  try {
+    execFileSync(process.execPath, args, {
+      env: { ...process.env, ...(workerTag ? { REINSTALL_BRAIN_WORKER_ID: workerTag } : {}) },
+      stdio: 'ignore',
+      timeout: 5000,
+    });
+  } catch {
+    /* Best-effort sync: never fail a worker transition if outside a brain or already claimed. */
+  }
+}
+
 export async function workersCommand(argv) {
   const [cmd,arg,extra] = argv.filter(a => !a.startsWith('--'));
   const parse = value => JSON.parse(value === '-' ? readFileSync(0,'utf8') : value || '{}');
@@ -249,6 +271,7 @@ export async function workersCommand(argv) {
     }
     const result = transition(arg,cmd,data,reading);
     if (result.failure === 'quota') await usage.workerSubscriptions({fresh:true});
+    syncWorkerClaim(cmd, result, data);
     return print(result);
   }
   if (cmd && !['explain','reserve','status','sync'].includes(cmd)) throw Error('use workers [status|sync|config|preferences|explain|reserve|start|renew|finish|resume]');

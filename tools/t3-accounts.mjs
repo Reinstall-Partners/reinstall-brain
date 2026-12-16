@@ -46,11 +46,12 @@ export function discover(env = process.env) {
       const dir = join(root,'providers','antigravity');
       let profiles = [];
       try { profiles = readdirSync(dir).filter(n=>/^[a-f0-9]{64}$/.test(n)); } catch {}
-      if (env.GEMINI_HOME || profiles.length !== 1 || instanceId !== 'antigravity' || config.homePath ||
+      const profile = profiles.length === 1 ? join(dir,profiles[0]) : null;
+      const foreignGemini = Boolean(env.GEMINI_HOME && (!profile || real(env.GEMINI_HOME) !== real(profile)));
+      if (foreignGemini || !profile || instanceId !== 'antigravity' || config.homePath ||
           (config.authMethod && config.authMethod !== 'oauth-personal')) {
         entry.reason='unknown profile'; continue;
       }
-      const profile = join(dir,profiles[0]);
       const acp = join(profile,'antigravity-acp');
       if (read(join(acp,'settings.json'))?.auth?.type !== 'oauth-personal' ||
           existsSync(join(acp,'antigravity-oauth-token'))) {

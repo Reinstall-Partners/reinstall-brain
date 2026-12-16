@@ -61,6 +61,8 @@ export interface RenderOptions {
   color: boolean;
   /** Every item row under its track or phase, and the texts behind the footer's lists (unread, unsliced, differs, unlinked, unknown, notes). */
   detail: boolean;
+  /** Include 0h / 100% open plans in the overview. */
+  all?: boolean;
 }
 
 /** Width and colour from the process's stdout: a TTY gets its columns (80-120) and colour unless NO_COLOR is set. */
@@ -358,24 +360,57 @@ export function renderOverview(o: MeterOverview, opts: RenderOptions): string {
     lines.push(jobLine(j, 2, opts.width, paint, where));
   }
   if (active.length) out.push(paint('1', 'Active jobs'), ...active, '');
-  const brainW = Math.max(5, ...o.rows.map((r) => r.brain.length));
+
+  const visible = opts.all
+    ? o.rows
+    : o.rows.filter((r) => r.agent_hours_left > 0 || r.live.claims > 0 || r.waiting > 0);
+  const hiddenDone = o.rows.length - visible.length;
   const refOf = (r: MeterOverview['rows'][number]) => (o.hub ? r.ref.slice(r.brain.length + 1) : r.ref);
-  const refW = Math.max(3, ...o.rows.map((r) => refOf(r).length));
+  const rankRow = (r: MeterOverview['rows'][number]) => (r.live.claims > 0 ? 0 : r.waiting > 0 ? 1 : 2);
   const barW = 10;
-  const head = `${(o.hub ? 'brain' : '').padEnd(o.hub ? brainW : 0)}${o.hub ? '  ' : ''}${'ref'.padEnd(refW)}  ${'progress'.padEnd(barW)}  ${'%'.padStart(4)}  ${'agent h'.padStart(7)}  ${'session h'.padStart(9)}  ${'wait'.padStart(4)}  live`;
-  if (!o.rows.length) out.push('nothing open and measurable');
-  else out.push(paint('2', head));
-  for (const r of o.rows) {
-    const pct = r.percent_done === null ? '–' : percentText({ percent_done: r.percent_done, agent_hours_left: r.agent_hours_left });
-    const live = r.live.claims ? paint('33', `${MARK} ${r.live.claims} claimed${r.live.agents ? ` · ${r.live.agents} agent${r.live.agents === 1 ? '' : 's'}` : ''}`) : '';
-    const used = (o.hub ? brainW + 2 : 0) + refW + 2 + barW + 2 + 4 + 2 + 7 + 2 + 9 + 2 + 4 + 2;
-    const liveLen = r.live.claims ? `${MARK} ${r.live.claims} claimed${r.live.agents ? ` · ${r.live.agents} agents` : ''}`.length : 0;
-    const title = truncateWords(r.title, Math.max(10, opts.width - used - Math.max(liveLen, 4) - 2));
-    out.push(`${o.hub ? `${r.brain.padEnd(brainW)}  ` : ''}${paint('1', refOf(r).padEnd(refW))}  ${bar(r.shares.done, r.shares.running, barW, paint)}  ${paint('1', pct.padStart(4))}  ${parkedMark(r.agent_hours_left, r.agent_hours_parked ?? 0, num, r.agent_hours_waiting ?? 0).padStart(7)}  ${num(r.session_hours_left).padStart(9)}  ${(r.waiting ? String(r.waiting) : '').padStart(4)}  ${live}${live ? '  ' : ''}${paint('2', title)}`.replace(/\s+$/, ''));
+
+  const renderGroup = (rows: MeterOverview['rows'], indent: string) => {
+    const sorted = [...rows].sort((a, b) => rankRow(a) - rankRow(b));
+    const refW = Math.max(3, ...sorted.map((r) => refOf(r).length));
+    const head = `${indent}${'ref'.padEnd(refW)}  ${'progress'.padEnd(barW)}  ${'%'.padStart(4)}  ${'agent h'.padStart(7)}  ${'session h'.padStart(9)}  ${'wait'.padStart(4)}  live`;
+    out.push(paint('2', head));
+    for (const r of sorted) {
+      const pct = r.percent_done === null ? '–' : percentText({ percent_done: r.percent_done, agent_hours_left: r.agent_hours_left });
+      const liveTextRaw = r.live.claims ? `${MARK} ${r.live.claims} claimed${r.live.agents ? ` · ${r.live.agents} agent${r.live.agents === 1 ? '' : 's'}` : ''}` : '';
+      const live = liveTextRaw ? paint('33', liveTextRaw) : '';
+      const used = indent.length + refW + 2 + barW + 2 + 4 + 2 + 7 + 2 + 9 + 2 + 4 + 2;
+      const liveSpace = liveTextRaw ? liveTextRaw.length + 2 : 0;
+      const title = truncateWords(r.title, Math.max(12, opts.width - used - liveSpace));
+      out.push(`${indent}${paint('1', refOf(r).padEnd(refW))}  ${bar(r.shares.done, r.shares.running, barW, paint)}  ${paint('1', pct.padStart(4))}  ${parkedMark(r.agent_hours_left, r.agent_hours_parked ?? 0, num, r.agent_hours_waiting ?? 0).padStart(7)}  ${num(r.session_hours_left).padStart(9)}  ${(r.waiting ? String(r.waiting) : '').padStart(4)}  ${live}${live ? '  ' : ''}${paint('2', title)}`.replace(/\s+$/, ''));
+    }
+  };
+
+  if (!visible.length) {
+    out.push('nothing open and measurable');
+  } else if (o.hub) {
+    const groups = new Map<string, MeterOverview['rows']>();
+    for (const r of visible) {
+      const list = groups.get(r.brain);
+      if (list) list.push(r);
+      else groups.set(r.brain, [r]);
+    }
+    let first = true;
+    for (const [brain, rows] of groups) {
+      if (!first) out.push('');
+      first = false;
+      const liveCount = rows.reduce((n, r) => n + r.live.claims, 0);
+      const badge = liveCount ? `  ${paint('33', `${MARK} ${liveCount} live`)}` : '';
+      out.push(`${paint('1', brain)}${badge}`);
+      renderGroup(rows, '  ');
+    }
+  } else {
+    renderGroup(visible, '');
   }
+
   const tail: string[] = [];
   if (o.rows.some((r) => (r.agent_hours_parked ?? 0) > 0)) tail.push(PARKED_LEGEND);
   if (o.rows.some((r) => (r.agent_hours_waiting ?? 0) > 0)) tail.push(WAITING_LEGEND);
+  if (hiddenDone > 0) tail.push(`${hiddenDone} at 0h hidden (--all)`);
   if (o.unmeasurable) tail.push(`${o.unmeasurable} open plan${o.unmeasurable === 1 ? '' : 's'} or epic${o.unmeasurable === 1 ? '' : 's'} with nothing sized, not shown`);
   if (tail.length) out.push('', paint('2', tail.join(' · ')));
   if (ended.length) out.push('', paint('1', 'Jobs'), ...ended);

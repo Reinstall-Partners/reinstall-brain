@@ -4,7 +4,7 @@ import { readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { wire, unwire, formatWire, packageRoot } from '../core/wire.js';
-import { hubsConnecting, openHubDb, indexHub, readPrioritiesFile } from '../core/hub.js';
+import { hubsConnecting, openHubDb, indexHub, readPrioritiesFile, goals as hubGoals } from '../core/hub.js';
 import { orderCommand, orderHelp, ORDER_COMMANDS } from './order.js';
 import { draftFeedback, fileFeedback, privateHits, KINDS, type Kind } from '../core/feedback.js';
 import { openDb } from '../core/sqlite.js';
@@ -379,7 +379,7 @@ async function main(argv: string[]): Promise<number> {
       if (!pos[0]) {
         // No ref: every open epic and plan (a hub: its own brain and every spoke).
         const o = meterOverview(requireBrain());
-        out(overviewJson(o), () => console.log(renderOverview(o, renderOptions(false)) + suffix));
+        out(overviewJson(o), () => console.log(renderOverview(o, { ...renderOptions(false), all: a.flag('all') }) + suffix));
         return 0;
       }
       const r = meter(requireBrain(), pos[0]);
@@ -472,6 +472,25 @@ async function main(argv: string[]): Promise<number> {
       }
       case 'goals': {
         const r = goalsReport(opened, { all: a.flag('all') });
+        if (brain.config.hub) {
+          // In a hub, roll up spoke tasks covered by or serving hub goals so hub goals don't report 0 open.
+          const hdb = await openHubDb(brain);
+          try {
+            await indexHub(brain, hdb);
+            const hg = hubGoals(brain, hdb);
+            const byId = new Map(
+              [...hg.ranked, ...hg.unranked, ...hg.not_ranked]
+                .filter((x) => x.brain === brain.config.name)
+                .map((x) => [x.id, x.open_tasks]),
+            );
+            for (const g of r.goals) {
+              const hubCount = byId.get(g.id);
+              if (hubCount !== undefined && hubCount > g.open_tasks) g.open_tasks = hubCount;
+            }
+          } finally {
+            hdb.close();
+          }
+        }
         // This brain's own goal ranking (brain/priorities.md): ranked goals first, in rank order.
         const ranks = readPrioritiesFile(brain).goals.map((k) => k.slice(k.indexOf('/') + 1));
         const rankOf = (id: string) => (ranks.includes(id) ? ranks.indexOf(id) + 1 : null);

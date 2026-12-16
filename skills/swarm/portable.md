@@ -17,7 +17,8 @@ paths describe standalone Claude facilities only. Skip a facility when the host 
 3. Before **each** eligible assignment run `rb workers reserve -` with JSON on stdin. Use
    `rb workers explain -` for a preview only. Include host (t3 or standalone), lead, role,
    work (tiny, mechanical, standard, backend, narrow-backend, design or strategy), owner session alias, brain name and ref
-   (plan:NNN or epic:NNN), applicable allowedProviders, requiredTools, adapters, native,
+   (plan:NNN or epic:NNN), optional `item` (phase/slice/unit id — when set, `rb workers start`/`finish`
+   automatically opens and clears the matching `rb claim` with the worker model for `rb meter`), applicable allowedProviders, requiredTools, adapters, native,
    background, isolated, risk, proof and review flags. Supply highReason for high effort.
    Choose strategy for deep research, analysis and strategic tradeoffs, backend for server,
    database and API implementation, design for frontend and UX, mechanical for explicit

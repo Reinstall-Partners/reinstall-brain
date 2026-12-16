@@ -2,7 +2,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { type Opened, listRecords, createRecord, updateRecord, updateRecordWithFile } from '../core/ops.js';
+import { type Opened, listRecords, createRecord, updateRecord, updateRecordWithFile, findRecord } from '../core/ops.js';
+import { appendPace } from '../core/hub.js';
 import { nowIso, slugify } from '../core/record.js';
 import { refresh } from '../core/indexer.js';
 import { readPlan, dependenciesMet, readyPhases, phaseId as phaseOf } from '../core/plans.js';
@@ -182,7 +183,26 @@ export function planCommand(o: Opened, pos: string[], a: Args) {
     else if (task && op === 'handoff' && task.fields.left_off !== a.value('note'))
       updateRecordWithFile(o, task, { left_off: a.value('note') }, undefined, target.file, content);
     else if (content !== text) atomicWrite(target.file, content);
-    return { file: rel, phase, task: task?.id, changed: content !== text };
+
+    let goalPaced: string | undefined;
+    if (op === 'finish' && content !== text) {
+      const brainRel = rel.startsWith('brain/') ? rel.slice('brain/'.length) : rel;
+      const servesId = typeof task?.fields.serves === 'string' ? task.fields.serves : undefined;
+      const goal =
+        (servesId ? findRecord(o, servesId) : undefined) ??
+        listRecords(o, { type: 'goal', status: 'active' }).find((g) => {
+          const docs = Array.isArray(g.fields.docs) ? g.fields.docs.map(String) : [];
+          return docs.includes(brainRel) || docs.includes(rel);
+        });
+      if (goal && goal.type === 'goal' && goal.status === 'active') {
+        const doneCount = doc.phases.filter((q) => q.done || q.num === phase).length;
+        const proofLine = a.value('proof')!.replace(/[\r\n]+/g, ' ').slice(0, 140);
+        const entry = `${nowIso().slice(0, 10)}: Phase ${phase} done (${doneCount}/${doc.phases.length} phases in ${brainRel}) — ${proofLine}`;
+        updateRecord(o, goal.id, {}, undefined, appendPace(goal.body ?? '', entry), goal);
+        goalPaced = goal.id;
+      }
+    }
+    return { file: rel, phase, task: task?.id, changed: content !== text, ...(goalPaced ? { goal_paced: goalPaced } : {}) };
   });
 }
 
