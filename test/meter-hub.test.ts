@@ -1,6 +1,6 @@
 // `meter` plan ids (`<scope>-NNN`) and the no-ref overview, on generic fixtures (a widgets hub, an acme spoke).
-import { describe, it, expect } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { initBrain } from '../src/core/ops.js';
@@ -8,6 +8,10 @@ import { openBrain } from '../src/core/brain.js';
 import { meter, resolveMeterRef } from '../src/core/meter.js';
 import { meterOverview, overviewJson, planHeaderStatus, planRefId } from '../src/core/meter-hub.js';
 import { renderOverview } from '../src/core/meter-render.js';
+import { dashboard, showDashboard, showWorking, working } from '../src/core/overview.js';
+import { appendEvent, progressLog } from '../src/core/progress.js';
+// @ts-ignore External JS module shared by Node CLI and hooks.
+import { choose, transition, workerState } from '../tools/workers.mjs';
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'rb-meter-hub-'));
 const put = (root: string, rel: string, text: string) => {
@@ -101,4 +105,252 @@ it('follows swarm reviews after handoff and retires only claims predating a merg
   } finally {
     db.close();
   }
+});
+
+describe('live assignments in meter overview', () => {
+  let cfgDir = '';
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    if (cfgDir) {
+      rmSync(cfgDir, { recursive: true, force: true });
+      cfgDir = '';
+    }
+  });
+
+  const setupWorkers = () => {
+    cfgDir = mkdtempSync(path.join(os.tmpdir(), 'rb-meter-workers-'));
+    vi.stubEnv('REINSTALL_BRAIN_CONFIG_DIR', cfgDir);
+    vi.stubEnv('REINSTALL_BRAIN_USAGE_OFFLINE', '1');
+  };
+
+  const catalog = [{ provider: 'codex', model: 'gpt-5', account: 'default', efforts: ['medium'] }];
+  const usageRows = [{ provider: 'Codex', account: 'default', pool: 'shared', five: 20, week: 10 }];
+
+  it('joins reservation, claim and job by work identity, deduplicates capacity, and follows start -> wait -> finish', async () => {
+    setupWorkers();
+    const { acme, hub } = fixture();
+    const planFile = path.join(acme.root, 'brain/plans/001_2026-01-01_gadgets.md');
+    const log = progressLog(acme.dir);
+
+    // 1. Start: reserve & start worker + claim same work identity + attach a job.
+    const res = choose(
+      { lead: 'claude', host: 'standalone', catalog, brain: 'acme', ref: 'plan:001', item: 'U1' },
+      usageRows,
+      true,
+    );
+    transition(res.id, 'start', { handle: 'worker-handle-1' });
+    appendEvent([log], {
+      ev: 'claim',
+      session: 'sess-codex-1',
+      ref: 'acme/plan:001',
+      file: planFile,
+      kind: 'plan',
+      host: 'codex',
+      thread: 'thread-do-not-link',
+      worker: 'codex/gpt-5/medium',
+      root: acme.root,
+      item: 'U1',
+      mark: 'm1',
+    });
+    appendEvent([log], {
+      ev: 'job_start',
+      session: 'sess-codex-1',
+      job: 'job1',
+      spec: {
+        name: 'sync widgets',
+        measure: { kind: 'lines', file: path.join(acme.root, 'out.log') },
+        total: 10,
+        alive: null,
+        stall_min: 15,
+        ref: 'plan:001',
+        file: planFile,
+        kind: 'plan',
+        item: 'U1',
+        root: acme.root,
+        from: acme.root,
+      },
+      pid: null,
+    });
+
+    const wStart = working(hub);
+    const dStart = await dashboard(hub);
+    expect(workerState().active).toHaveLength(1);
+    expect(wStart.assignments).toHaveLength(1);
+    expect(wStart.assignments[0]).toMatchObject({
+      project: 'acme',
+      destination: 'plan:001',
+      phase: 'U1',
+      provider: 'codex',
+      model: 'gpt-5',
+      runner: 'codex/gpt-5',
+      state: 'running',
+      category: 'active',
+      counts_toward_capacity: true,
+      sources: ['reservation', 'claim', 'job'],
+      reservation_id: res.id,
+      session: 'sess-codex-1',
+    });
+    expect(wStart.assignments[0].jobs).toHaveLength(1);
+    // Deduplicated: reservation + claim for the same worker counts ONCE toward capacity.
+    expect(dStart.capacity.used).toBe(1);
+    expect(meter(acme, 'plan:001').live).toMatchObject([{ id: 'U1', runners: ['codex/gpt-5'] }]);
+
+    const renderedStart = showDashboard(dStart, { color: false, width: 120 });
+    expect(renderedStart).toContain('acme');
+    expect(renderedStart).toContain('plan:001');
+    expect(renderedStart).toContain('U1');
+    expect(renderedStart).toContain('codex/gpt-5');
+    expect(renderedStart).toContain('running');
+    expect(renderedStart).toContain('[job: sync widgets running]');
+    expect(renderedStart).not.toContain('thread-do-not-link');
+    expect(showWorking(wStart)).toContain('codex/gpt-5');
+
+    // 2. Wait: passive waiting state leaves active capacity while staying visible as waiting.
+    appendEvent([log], {
+      ev: 'state',
+      session: 'sess-codex-1',
+      ref: 'acme/plan:001',
+      file: planFile,
+      kind: 'plan',
+      root: acme.root,
+      item: 'U1',
+      mark: 'm1',
+      word: 'waiting:owner',
+    });
+    const dWait = await dashboard(hub);
+    expect(dWait.assignments[0]).toMatchObject({
+      state: 'waiting:owner',
+      category: 'waiting',
+      counts_toward_capacity: false,
+    });
+    expect(dWait.capacity.used).toBe(0);
+    const renderedWait = showDashboard(dWait, { color: false, width: 120 });
+    expect(renderedWait).toContain('1 waiting');
+    expect(renderedWait).toContain('waiting:owner');
+
+    // 3. Finish: reservation completed + claim cleared + job ended -> leaves active capacity cleanly.
+    transition(res.id, 'finish', { state: 'completed' });
+    appendEvent([log], {
+      ev: 'state',
+      session: 'sess-codex-1',
+      ref: 'acme/plan:001',
+      file: planFile,
+      kind: 'plan',
+      root: acme.root,
+      item: 'U1',
+      mark: 'm2',
+      word: 'done',
+    });
+    appendEvent([log], {
+      ev: 'clear',
+      session: 'sess-codex-1',
+      ref: 'acme/plan:001',
+      file: planFile,
+      item: 'U1',
+    });
+    appendEvent([log], {
+      ev: 'job_end',
+      session: 'sess-codex-1',
+      job: 'job1',
+      state: 'done',
+    });
+
+    const dDone = await dashboard(hub);
+    expect(workerState().active).toHaveLength(0);
+    expect(dDone.assignments).toHaveLength(0);
+    expect(dDone.capacity.used).toBe(0);
+  });
+
+  it('distinguishes unknown, stale, waiting and interrupted workers in data and rendered output', async () => {
+    setupWorkers();
+    const { acme, hub } = fixture();
+    const acmePlan = path.join(acme.root, 'brain/plans/001_2026-01-01_gadgets.md');
+    const hubPlan = path.join(hub.root, 'brain/plans/acme/001_2026-01-01_widgets.md');
+    const now = Date.now();
+    const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+
+    // Unknown runner (terminal claim without provider/model) — still live so counts toward capacity.
+    appendEvent([progressLog(acme.dir)], {
+      t: ago(5),
+      ev: 'claim',
+      session: 'sess-term',
+      ref: 'plan:001',
+      file: acmePlan,
+      kind: 'plan',
+      host: 'terminal',
+      root: acme.root,
+      item: 'U1',
+      mark: 'm1',
+    });
+
+    // Aged claim (>2h) — stale, excluded from capacity.
+    appendEvent([progressLog(hub.dir)], {
+      t: ago(150),
+      ev: 'claim',
+      session: 'sess-old',
+      ref: 'plan:acme-001',
+      file: hubPlan,
+      kind: 'plan',
+      host: 'claude',
+      root: hub.root,
+      item: 'U1',
+      mark: 'm2',
+    });
+
+    // Interrupted worker reservation (>30m without update -> uncertain -> stale, excluded from capacity).
+    const res = choose(
+      { lead: 'claude', host: 'standalone', catalog, brain: 'acme', ref: 'plan:001', item: 'U2' },
+      usageRows,
+      true,
+    );
+    transition(res.id, 'start', { handle: 'interrupted-handle' });
+
+    const futureNow = now + 35 * 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(futureNow);
+
+    const w = working(hub, futureNow);
+    const d = await dashboard(hub);
+
+    const unknownRow = w.assignments.find((a) => a.session === 'sess-term');
+    const agedRow = w.assignments.find((a) => a.session === 'sess-old');
+    const interruptedRow = w.assignments.find((a) => a.reservation_id === res.id);
+
+    expect(unknownRow).toMatchObject({
+      project: 'acme',
+      destination: 'plan:001',
+      phase: 'U1',
+      runner: 'unknown',
+      state: 'working',
+      category: 'unknown',
+      counts_toward_capacity: true,
+    });
+    expect(agedRow).toMatchObject({
+      project: 'hq',
+      destination: 'plan:acme-001',
+      phase: 'U1',
+      runner: 'claude',
+      state: 'stale',
+      category: 'stale',
+      counts_toward_capacity: false,
+    });
+    expect(interruptedRow).toMatchObject({
+      project: 'acme',
+      destination: 'plan:001',
+      phase: 'U2',
+      runner: 'codex/gpt-5',
+      state: 'stale',
+      category: 'stale',
+      counts_toward_capacity: false,
+    });
+
+    // Only the live terminal claim counts toward capacity; both stale items are excluded.
+    expect(d.capacity.used).toBe(1);
+
+    const rendered = showDashboard(d, { color: false, width: 120 });
+    expect(rendered).toContain('1 unknown');
+    expect(rendered).toContain('2 stale');
+    expect(rendered).toContain('— unknown —');
+    expect(rendered).toContain('— stale —');
+  });
 });

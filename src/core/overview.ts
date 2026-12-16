@@ -1,14 +1,27 @@
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { packageRoot } from './wire.js';
 import path from 'node:path';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import type { Brain } from './brain.js';
-import { activity, progressLog, readEvents } from './progress.js';
+import {
+  activity,
+  elapsedText,
+  formatRunner,
+  isPassiveWord,
+  normalizeItem,
+  normalizeWorkRef,
+  parseRunner,
+  progressLog,
+  readEvents,
+  workIdentityKey,
+} from './progress.js';
 import { jobsFrom } from './jobs.js';
 import { brainsFor, meterHours } from './meter.js';
 import { listRecords, openFresh, type Opened } from './ops.js';
-import { openDb } from './sqlite.js';
+import { isBun, openDb } from './sqlite.js';
 import { atomicWrite } from './write.js';
 import { lintBrain } from './indexer.js';
 import { feedback } from './continuation.js';
@@ -18,9 +31,159 @@ import { goals as hubGoals, indexHub, lastPace, openHubDb } from './hub.js';
 import { readRecordFile } from './record.js';
 import { bar, percentText, truncateWords } from './meter-render.js';
 
-const PASSIVE_WORD = /^(waiting(?::|$)|parked$|blocked$)/i;
 const AGED_CLAIM_MIN = 120;
-const isPassiveWord = (word?: string | null) => Boolean(word && PASSIVE_WORD.test(word.trim()));
+const WORKER_UNCERTAIN_MS = 30 * 60_000;
+const load = createRequire(import.meta.url);
+
+const realOr = (p: string) => {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+
+export interface WorkerReservation {
+  id: string;
+  provider?: string;
+  model?: string;
+  effort?: string;
+  pool?: string;
+  account?: string;
+  adapter?: string;
+  role?: string;
+  work?: string;
+  brain?: string;
+  ref?: string;
+  item?: string;
+  owner?: string;
+  state?: string;
+  reserved?: number;
+  started?: number;
+  updated?: number;
+  handle?: string;
+}
+
+export type AssignmentCategory = 'active' | 'waiting' | 'stale' | 'unknown';
+
+export interface AssignmentJob {
+  id: string;
+  name: string;
+  state: string;
+  elapsed_min: number;
+}
+
+export interface LiveAssignment {
+  key: string;
+  project: string;
+  /** Plan, epic or task destination (never a chat thread). */
+  destination: string | null;
+  file: string | null;
+  phase: string | null;
+  provider: string | null;
+  model: string | null;
+  /** Formatted provider/model (`codex/gpt-5`, `codex`, `job`, or `unknown`). */
+  runner: string;
+  elapsed_min: number;
+  elapsed: string;
+  state: string;
+  category: AssignmentCategory;
+  counts_toward_capacity: boolean;
+  sources: ('reservation' | 'claim' | 'job')[];
+  reservation_id?: string;
+  session?: string;
+  agents: number;
+  jobs: AssignmentJob[];
+}
+
+function readWorkerReservations(now = Date.now()): WorkerReservation[] {
+  const dir = path.join(
+    process.env.REINSTALL_BRAIN_CONFIG_DIR || path.join(os.homedir(), '.config', 'reinstall-brain'),
+    'workers',
+  );
+  const file = path.join(dir, 'state.db');
+  if (!existsSync(file)) return [];
+  let db: { prepare: (sql: string) => { get: () => { data?: string } | undefined }; close: () => void } | null = null;
+  try {
+    db = isBun
+      ? new (load('bun:sqlite').Database)(file, { readonly: true })
+      : new (load('node:sqlite').DatabaseSync)(file, { readOnly: true });
+    const row = db!.prepare('SELECT data FROM ledger WHERE id=1').get();
+    if (!row?.data) return [];
+    const parsed = JSON.parse(row.data) as { active?: WorkerReservation[] };
+    const active = Array.isArray(parsed.active) ? parsed.active : [];
+    return active.map((r) => ({
+      ...r,
+      state:
+        typeof r.updated === 'number' && now - r.updated > WORKER_UNCERTAIN_MS
+          ? 'uncertain'
+          : r.state,
+    }));
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore close errors */
+    }
+  }
+}
+
+function refProjectPrefix(ref?: string | null): string | null {
+  const m = /^([^/]+)\/(?:plan|epic|task):/i.exec((ref ?? '').trim());
+  return m ? m[1] : null;
+}
+
+function cleanDestination(ref?: string | null, project?: string | null, file?: string | null, root?: string | null): string | null {
+  let s = (ref ?? '').trim();
+  if (s) {
+    if (project && project !== 'unknown') {
+      const prefix = `${project.toLowerCase()}/`;
+      if (s.toLowerCase().startsWith(prefix)) s = s.slice(prefix.length);
+    }
+    return s;
+  }
+  if (file && root) {
+    const rel = path.relative(root, file).split(path.sep).join('/');
+    return rel && !rel.startsWith('..') ? rel : file;
+  }
+  return file?.trim() || null;
+}
+
+function relativeFile(file?: string | null, root?: string | null): string | null {
+  if (!file) return null;
+  if (!root) return file;
+  const rel = path.relative(root, file).split(path.sep).join('/');
+  return rel && !rel.startsWith('..') ? rel : file;
+}
+
+function workerTagMatches(worker: string | undefined, r: WorkerReservation): boolean {
+  if (!worker) return false;
+  const w = worker.trim().toLowerCase();
+  if (w === r.id.toLowerCase()) return true;
+  const full = [r.provider, r.model, r.effort].filter(Boolean).join('/').toLowerCase();
+  const short = [r.provider, r.model].filter(Boolean).join('/').toLowerCase();
+  return Boolean((full && w === full) || (short && w === short));
+}
+
+function activeCapacityUsed(assignments: LiveAssignment[]): number {
+  const active = assignments.filter((a) => a.counts_toward_capacity);
+  const reservedIds = new Set<string>();
+  const claimSessions = new Map<string, number>();
+  let anonymous = 0;
+  for (const a of active) {
+    if (a.reservation_id) {
+      reservedIds.add(a.reservation_id);
+    } else if (a.session) {
+      claimSessions.set(a.session, Math.max(claimSessions.get(a.session) ?? 0, a.agents));
+    } else {
+      anonymous++;
+    }
+  }
+  const sessionAgents = [...claimSessions.values()].reduce((sum, n) => sum + n, 0);
+  return reservedIds.size + claimSessions.size + sessionAgents + anonymous;
+}
 
 export interface GoalDashboardRow {
   rank: number;
@@ -63,38 +226,314 @@ function paceAgeDays(line: string | null, nowMs: number): number | null {
   return Math.max(0, Math.floor((nowMs - t) / 86_400_000));
 }
 
-export function working(scope: Brain) {
-  const events = brainsFor(scope, null)
+export function working(scope: Brain, now = Date.now()) {
+  const brains = brainsFor(scope, null);
+  const brainByName = new Map(brains.map((b) => [b.config.name.toLowerCase(), b]));
+  const brainByRoot = new Map(brains.map((b) => [realOr(b.root), b]));
+
+  const events = brains
     .flatMap((b) => readEvents(progressLog(b.dir)))
     .sort((a, b) => a.t.localeCompare(b.t));
   const unique = [...new Map(events.map((e) => [JSON.stringify(e), e])).values()];
-  const now = Date.now(),
-    current = activity(unique, now);
+  const current = activity(unique, now);
   const claims = activity(unique, 0).claims.map((c) => ({
     ...c,
     agents: current.agents.get(c.session) ?? 0,
     status: current.claims.some((x) => x.session === c.session && x.file === c.file && x.item === c.item)
-      ? 'live'
-      : 'stale',
+      ? ('live' as const)
+      : ('stale' as const),
     minutes: Math.max(0, Math.round((now - Date.parse(c.since)) / 60000)),
   }));
-  const jobs = jobsFrom(unique);
+  const activeJobs = jobsFrom(unique, now).filter((j) => !j.ended_at);
+  const jobs = activeJobs.map((j) => ({
+    id: j.id,
+    name: j.name,
+    state: j.state,
+    count: j.count,
+    total: j.total,
+    elapsed_min: j.elapsed_min,
+    ref: j.ref,
+    item: j.item,
+    root: j.root,
+  }));
   const finished = unique
     .filter((e) => (e.ev === 'state' && e.word === 'done') || e.ev === 'job_end')
     .map((e) => ({ at: e.t, item: e.job ?? [e.ref, e.item].join(' '), state: e.state ?? e.word }));
+
+  const workers = readWorkerReservations(now).filter((r) => {
+    const named = r.brain?.trim() || refProjectPrefix(r.ref);
+    return !named || brainByName.has(named.toLowerCase());
+  });
+
+  // Join worker reservations, phase claims and active jobs by stable work identity.
+  const projectOfRoot = (root?: string | null, worktree?: string | null) => {
+    if (root) {
+      const hit = brainByRoot.get(realOr(root));
+      if (hit) return hit.config.name;
+      const base = path.basename(root);
+      if (base) return base;
+    }
+    if (worktree) {
+      const base = path.basename(worktree);
+      if (base) return base;
+    }
+    return 'unknown';
+  };
+
+  const claimMeta = claims.map((c) => {
+    const project = projectOfRoot(c.root, c.worktree);
+    const refNorm = normalizeWorkRef(c.ref, project);
+    const itemNorm = c.kind === 'task' ? '' : normalizeItem(c.item);
+    const workKey = workIdentityKey(project, c.ref, c.kind === 'task' ? null : c.item);
+    const parsed = parseRunner(c.worker, c.host);
+    return { claim: c, project, refNorm, itemNorm, workKey, parsed, matched: false };
+  });
+
+  const assignments: LiveAssignment[] = [];
+
+  for (const r of workers) {
+    const rawProject = r.brain?.trim() || refProjectPrefix(r.ref) || null;
+    const matchedBrain = rawProject ? brainByName.get(rawProject.toLowerCase()) : undefined;
+    const rProject = matchedBrain?.config.name ?? rawProject ?? 'unknown';
+    const rRefNorm = normalizeWorkRef(r.ref, rProject === 'unknown' ? null : rProject);
+    const rItemNorm = rRefNorm.startsWith('task:') ? '' : normalizeItem(r.item);
+
+    // Match reservation to at most one claim (direct reservation id, then exact work identity).
+    let pair = claimMeta.find((cm) => !cm.matched && cm.claim.worker?.trim() === r.id);
+    if (!pair && rRefNorm) {
+      const sameWork = claimMeta.filter(
+        (cm) =>
+          !cm.matched &&
+          cm.refNorm === rRefNorm &&
+          cm.itemNorm === rItemNorm &&
+          (rProject === 'unknown' || cm.project.toLowerCase() === rProject.toLowerCase()),
+      );
+      if (sameWork.length) {
+        pair =
+          sameWork.find((cm) => workerTagMatches(cm.claim.worker, r)) ??
+          sameWork.find((cm) => cm.claim.status === 'live') ??
+          sameWork[0];
+      }
+    }
+
+    if (pair) {
+      pair.matched = true;
+      const c = pair.claim;
+      const project = pair.project !== 'unknown' ? pair.project : rProject;
+      const destination = cleanDestination(c.ref || r.ref, project, c.file, c.root);
+      const file = relativeFile(c.file, c.root);
+      const phase = c.kind === 'task' || rRefNorm.startsWith('task:') ? null : (c.item || r.item?.trim() || null);
+      const provider = r.provider?.trim() || pair.parsed.provider;
+      const model = r.model?.trim() || pair.parsed.model;
+      const runner = formatRunner(provider, model);
+      const startMs = Math.min(
+        Number.isFinite(Date.parse(c.since)) ? Date.parse(c.since) : now,
+        typeof r.started === 'number' && Number.isFinite(r.started) ? r.started : now,
+      );
+      const elapsed_min = Math.max(0, Math.round((now - startMs) / 60000));
+      const resFresh = r.state === 'running' || r.state === 'reserved';
+
+      let state: string;
+      let category: AssignmentCategory;
+      let counts_toward_capacity: boolean;
+
+      if (c.status === 'stale' && !resFresh) {
+        state = 'stale';
+        category = 'stale';
+        counts_toward_capacity = false;
+      } else if (isPassiveWord(c.word)) {
+        state = c.word!;
+        category = 'waiting';
+        counts_toward_capacity = false;
+      } else if ((r.state === 'uncertain' || !resFresh) && c.minutes >= AGED_CLAIM_MIN) {
+        state = 'stale';
+        category = 'stale';
+        counts_toward_capacity = false;
+      } else if (r.state === 'uncertain' && c.status !== 'live') {
+        state = 'stale';
+        category = 'stale';
+        counts_toward_capacity = false;
+      } else {
+        state = c.word ?? (r.state === 'running' ? 'running' : r.state === 'reserved' ? 'reserved' : 'working');
+        if (!state || state === 'unknown') {
+          state = 'unknown';
+          category = 'unknown';
+          counts_toward_capacity = false;
+        } else if (runner === 'unknown') {
+          category = 'unknown';
+          counts_toward_capacity = true;
+        } else {
+          category = 'active';
+          counts_toward_capacity = true;
+        }
+      }
+
+      assignments.push({
+        key: pair.workKey ?? `reservation:${r.id}`,
+        project,
+        destination,
+        file,
+        phase,
+        provider,
+        model,
+        runner,
+        elapsed_min,
+        elapsed: elapsedText(elapsed_min),
+        state,
+        category,
+        counts_toward_capacity,
+        sources: ['reservation', 'claim'],
+        reservation_id: r.id,
+        session: c.session,
+        agents: c.agents,
+        jobs: [],
+      });
+    } else {
+      const provider = r.provider?.trim() || null;
+      const model = r.model?.trim() || null;
+      const runner = formatRunner(provider, model);
+      const elapsed_min =
+        typeof r.started === 'number' && Number.isFinite(r.started)
+          ? Math.max(0, Math.round((now - r.started) / 60000))
+          : 0;
+      const destination = cleanDestination(r.ref, rProject, null, null);
+      const phase = rRefNorm.startsWith('task:') ? null : (r.item?.trim() || null);
+      const workKey = workIdentityKey(rProject, r.ref, phase) ?? `reservation:${r.id}`;
+
+      let state: string;
+      let category: AssignmentCategory;
+      let counts_toward_capacity: boolean;
+
+      if (r.state === 'uncertain') {
+        state = 'stale';
+        category = 'stale';
+        counts_toward_capacity = false;
+      } else if (isPassiveWord(r.state)) {
+        state = r.state!;
+        category = 'waiting';
+        counts_toward_capacity = false;
+      } else if (r.state === 'running' || r.state === 'reserved') {
+        state = r.state;
+        category = runner === 'unknown' ? 'unknown' : 'active';
+        counts_toward_capacity = true;
+      } else {
+        state = 'unknown';
+        category = 'unknown';
+        counts_toward_capacity = false;
+      }
+
+      assignments.push({
+        key: workKey,
+        project: rProject,
+        destination,
+        file: null,
+        phase,
+        provider,
+        model,
+        runner,
+        elapsed_min,
+        elapsed: elapsedText(elapsed_min),
+        state,
+        category,
+        counts_toward_capacity,
+        sources: ['reservation'],
+        reservation_id: r.id,
+        agents: 0,
+        jobs: [],
+      });
+    }
+  }
+
+  for (const cm of claimMeta) {
+    if (cm.matched) continue;
+    const c = cm.claim;
+    const { provider, model, runner } = cm.parsed;
+    const destination = cleanDestination(c.ref, cm.project, c.file, c.root);
+    const file = relativeFile(c.file, c.root);
+    const phase = c.kind === 'task' ? null : (c.item || null);
+    const elapsed_min = c.minutes;
+
+    let state: string;
+    let category: AssignmentCategory;
+    let counts_toward_capacity: boolean;
+
+    if (c.status === 'stale') {
+      state = 'stale';
+      category = 'stale';
+      counts_toward_capacity = false;
+    } else if (isPassiveWord(c.word)) {
+      state = c.word!;
+      category = 'waiting';
+      counts_toward_capacity = false;
+    } else if (c.minutes >= AGED_CLAIM_MIN) {
+      state = 'stale';
+      category = 'stale';
+      counts_toward_capacity = false;
+    } else {
+      state = c.word ?? 'working';
+      category = runner === 'unknown' ? 'unknown' : 'active';
+      counts_toward_capacity = true;
+    }
+
+    assignments.push({
+      key: cm.workKey ?? `claim:${c.session}:${c.file}:${c.item}`,
+      project: cm.project,
+      destination,
+      file,
+      phase,
+      provider,
+      model,
+      runner,
+      elapsed_min,
+      elapsed: elapsedText(elapsed_min),
+      state,
+      category,
+      counts_toward_capacity,
+      sources: ['claim'],
+      session: c.session,
+      agents: c.agents,
+      jobs: [],
+    });
+  }
+
+  // Join active jobs by work identity when they target a plan/epic/task item.
+  for (const j of activeJobs) {
+    if (!j.ref) continue;
+    const jProject = projectOfRoot(j.root, null);
+    const jKey = workIdentityKey(jProject, j.ref, j.item);
+    const jobSummary: AssignmentJob = { id: j.id, name: j.name, state: j.state, elapsed_min: j.elapsed_min };
+    const hit = jKey ? assignments.find((a) => a.key === jKey) : undefined;
+    if (hit) {
+      hit.jobs.push(jobSummary);
+      if (!hit.sources.includes('job')) hit.sources.push('job');
+    } else {
+      const elapsed_min = Math.max(0, Math.round(j.elapsed_min));
+      assignments.push({
+        key: jKey ?? `job:${j.id}`,
+        project: jProject,
+        destination: cleanDestination(j.ref, jProject, j.file, j.root),
+        file: relativeFile(j.file, j.root),
+        phase: j.item || null,
+        provider: null,
+        model: null,
+        runner: 'job',
+        elapsed_min,
+        elapsed: elapsedText(elapsed_min),
+        state: j.state,
+        category: j.state === 'running' ? 'active' : 'stale',
+        counts_toward_capacity: false,
+        sources: ['job'],
+        agents: 0,
+        jobs: [jobSummary],
+      });
+    }
+  }
+
   return {
     claims,
-    jobs: jobs
-      .filter((j) => !j.ended_at)
-      .map((j) => ({
-        id: j.id,
-        name: j.name,
-        state: j.state,
-        count: j.count,
-        total: j.total,
-        elapsed_min: j.elapsed_min,
-        ref: j.ref,
-      })),
+    workers,
+    assignments,
+    jobs,
     finished,
   };
 }
@@ -195,10 +634,7 @@ export async function dashboard(scope: Brain, visit = false, baseline?: string) 
     }
   }
   const cap = Number(getSetting(readSettings(scope), 'swarm.maxAgents') ?? 4);
-  const active = w.claims.filter((c) => c.status === 'live' && !isPassiveWord(c.word));
-  const used =
-    new Set(active.map((c) => c.session)).size +
-    [...new Map(active.map((c) => [c.session, c.agents])).values()].reduce((a, b) => a + b, 0);
+  const used = activeCapacityUsed(w.assignments);
   const available = overview.rows.filter(
     (r) => !r.live.claims && r.agent_hours_left > r.agent_hours_waiting + r.agent_hours_parked,
   );
@@ -281,21 +717,23 @@ export async function dashboard(scope: Brain, visit = false, baseline?: string) 
   };
 }
 export function showWorking(w: ReturnType<typeof working>) {
+  const attachedJobIds = new Set(w.assignments.flatMap((a) => a.jobs.map((j) => j.id)));
+  const standaloneJobs = w.jobs.filter((j) => !attachedJobIds.has(j.id));
   return (
     [
-      ...w.claims.map((c) =>
+      ...w.assignments.map((a) =>
         [
-          c.status,
-          c.session.slice(0, 8),
-          c.host ?? 'unknown',
-          c.ref,
-          c.item,
-          c.word ?? 'working',
-          c.minutes + 'm',
-          c.worktree ?? c.root,
+          a.category,
+          a.project,
+          a.destination ?? 'unknown',
+          a.phase ?? '-',
+          a.runner,
+          a.state,
+          a.elapsed,
+          ...(a.jobs.length ? [a.jobs.map((j) => `job:${j.name}(${j.state})`).join(',')] : []),
         ].join(' '),
       ),
-      ...w.jobs.map((j) => 'job ' + j.name + ' · ' + j.state + ' · ' + j.elapsed_min.toFixed(0) + 'm'),
+      ...standaloneJobs.map((j) => 'job ' + j.name + ' · ' + j.state + ' · ' + j.elapsed_min.toFixed(0) + 'm'),
     ].join('\n') || 'No current claims or jobs'
   );
 }
@@ -329,36 +767,70 @@ export function showDashboard(
   }
 
   // Working & jobs
-  const runningClaims = d.claims.filter((c) => c.status === 'live' && !isPassiveWord(c.word) && c.minutes < AGED_CLAIM_MIN);
-  const otherClaims = d.claims.filter((c) => !(c.status === 'live' && !isPassiveWord(c.word) && c.minutes < AGED_CLAIM_MIN));
+  const activeAssignments = d.assignments.filter((a) => a.category === 'active');
+  const waitingAssignments = d.assignments.filter((a) => a.category === 'waiting');
+  const unknownAssignments = d.assignments.filter((a) => a.category === 'unknown');
+  const staleAssignments = d.assignments.filter((a) => a.category === 'stale');
+  const attachedJobIds = new Set(d.assignments.flatMap((a) => a.jobs.map((j) => j.id)));
+  const standaloneJobs = d.jobs.filter((j) => !attachedJobIds.has(j.id));
+
   const workBadge = [
-    `${runningClaims.length} running`,
-    otherClaims.length ? `${otherClaims.length} waiting/aged` : '',
+    `${activeAssignments.length} running`,
+    waitingAssignments.length ? `${waitingAssignments.length} waiting` : '',
+    unknownAssignments.length ? `${unknownAssignments.length} unknown` : '',
+    staleAssignments.length ? `${staleAssignments.length} stale` : '',
     `${d.jobs.length} job${d.jobs.length === 1 ? '' : 's'}`,
-  ].filter(Boolean).join(' · ');
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const work: string[] = [head('Working & jobs', workBadge)];
-  const formatClaim = (c: (typeof d.claims)[number], refW: number, itemW: number, hostW: number, wordW: number) => {
-    const isRunning = c.status === 'live' && !isPassiveWord(c.word) && c.minutes < AGED_CLAIM_MIN;
-    const dot = isRunning ? paint('32', '●') : c.status === 'stale' ? paint('31', '○') : paint('33', '◌');
-    const repo = path.basename(c.worktree ?? c.root);
-    const who = c.worker ? `${c.host ?? 'unknown'}/${c.worker}` : (c.host ?? 'unknown');
-    const word = c.word ?? 'working';
-    const mins = c.minutes >= 60 ? `${Math.floor(c.minutes / 60)}h${String(c.minutes % 60).padStart(2, '0')}` : `${c.minutes}m`;
-    return `  ${dot} ${paint('1', c.ref.padEnd(refW))}  ${c.item.padEnd(itemW)}  ${paint(isRunning ? '32' : '33', word.padEnd(wordW))}  ${mins.padStart(6)}  ${paint('2', who.padEnd(hostW) + '  ' + repo + '  ' + c.session.slice(0, 6))}`;
+
+  const formatAssignment = (
+    a: LiveAssignment,
+    projW: number,
+    destW: number,
+    phaseW: number,
+    runnerW: number,
+    stateW: number,
+  ) => {
+    const dot =
+      a.category === 'active'
+        ? paint('32', '●')
+        : a.category === 'stale'
+          ? paint('31', '○')
+          : a.category === 'unknown'
+            ? paint('33', '?')
+            : paint('33', '◌');
+    const stateColor = a.category === 'active' ? '32' : a.category === 'stale' ? '31' : '33';
+    const dest = a.destination ?? 'unknown';
+    const phase = a.phase ?? '—';
+    const jobNote = a.jobs.length
+      ? '  ' + paint('2', a.jobs.map((j) => `[job: ${j.name} ${j.state}]`).join(' '))
+      : '';
+    return `  ${dot} ${paint('1', a.project.padEnd(projW))}  ${dest.padEnd(destW)}  ${phase.padEnd(phaseW)}  ${paint('2', a.runner.padEnd(runnerW))}  ${paint(stateColor, a.state.padEnd(stateW))}  ${a.elapsed.padStart(5)}${jobNote}`;
   };
-  if (!d.claims.length && !d.jobs.length) {
+
+  if (!d.assignments.length && !standaloneJobs.length) {
     work.push('  ' + paint('2', 'nothing running'));
   } else {
-    const refW = Math.max(4, ...d.claims.map((c) => c.ref.length));
-    const itemW = Math.max(4, ...d.claims.map((c) => c.item.length));
-    const wordW = Math.max(7, ...d.claims.map((c) => (c.word ?? 'working').length));
-    const hostW = Math.max(4, ...d.claims.map((c) => (c.worker ? `${c.host ?? 'unknown'}/${c.worker}` : (c.host ?? 'unknown')).length));
-    for (const c of runningClaims) work.push(formatClaim(c, refW, itemW, hostW, wordW));
-    if (otherClaims.length) {
-      if (runningClaims.length) work.push('  ' + paint('2', '— waiting or aged (>2h) —'));
-      for (const c of otherClaims) work.push(formatClaim(c, refW, itemW, hostW, wordW));
-    }
-    for (const j of d.jobs) {
+    const all = d.assignments;
+    const projW = Math.max(4, ...all.map((a) => a.project.length));
+    const destW = Math.max(4, ...all.map((a) => (a.destination ?? 'unknown').length));
+    const phaseW = Math.max(1, ...all.map((a) => (a.phase ?? '—').length));
+    const runnerW = Math.max(7, ...all.map((a) => a.runner.length));
+    const stateW = Math.max(7, ...all.map((a) => a.state.length));
+    let hadGroup = false;
+    const pushGroup = (label: string | null, items: LiveAssignment[]) => {
+      if (!items.length) return;
+      if (label && (hadGroup || label !== 'active')) work.push('  ' + paint('2', `— ${label} —`));
+      for (const a of items) work.push(formatAssignment(a, projW, destW, phaseW, runnerW, stateW));
+      hadGroup = true;
+    };
+    pushGroup(null, activeAssignments);
+    pushGroup('waiting', waitingAssignments);
+    pushGroup('unknown', unknownAssignments);
+    pushGroup('stale', staleAssignments);
+    for (const j of standaloneJobs) {
       const icon = j.state === 'running' ? paint('33', '⏳') : paint('2', '✓');
       work.push(`  ${icon} ${j.name}  ${paint('2', `${j.state} · ${j.elapsed_min.toFixed(0)}m`)}`);
     }

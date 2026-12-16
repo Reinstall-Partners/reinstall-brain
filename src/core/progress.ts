@@ -239,6 +239,81 @@ export const RUNNING_ASK_AFTER_MS = 45 * 60_000;
 /** Answers that mean the item cannot move now: no ask until its lines change in the file. */
 export const QUIET_WORDS = /^(blocked|parked|waiting(:.*)?)$/;
 
+const PASSIVE_WORD = /^(waiting(?::|$)|parked$|blocked$)/i;
+const KNOWN_PROVIDERS = new Set(['claude', 'codex', 'antigravity', 'gemini', 'openai', 'anthropic']);
+
+export function isPassiveWord(word?: string | null): boolean {
+  return Boolean(word && PASSIVE_WORD.test(word.trim()));
+}
+
+/** Normalize a phase/item token (`Phase 3`, `Ph3`, `P3`, `3` -> `3`; `U4` -> `u4`). */
+export function normalizeItem(item?: string | null): string {
+  return (item ?? '').trim().replace(/^(?:phase\s*|ph|p)(?=\d)/i, '').toLowerCase();
+}
+
+/**
+ * Normalize a plan/epic/task ref for work-identity matching: strip a redundant `<project>/` prefix and
+ * pad numeric plan/epic ids (`plan:1` -> `plan:001`, `plan:widgets-1` -> `plan:widgets-001`).
+ */
+export function normalizeWorkRef(ref?: string | null, project?: string | null): string {
+  let s = (ref ?? '').trim();
+  if (!s) return '';
+  if (project) {
+    const prefix = `${project.trim().toLowerCase()}/`;
+    if (s.toLowerCase().startsWith(prefix)) s = s.slice(prefix.length);
+  }
+  const m = /^(?:([^/]+)\/)?(plan|epic|task):(.+)$/i.exec(s);
+  if (!m) return s.toLowerCase();
+  const scope = m[1] ? `${m[1].toLowerCase()}/` : '';
+  const kind = m[2].toLowerCase();
+  let id = m[3].trim().toLowerCase();
+  if (kind === 'plan' || kind === 'epic') {
+    const num = /^([a-z0-9-]+-)?(\d{1,3})([a-z]?)$/.exec(id);
+    if (num) id = `${num[1] ?? ''}${num[2].padStart(3, '0')}${num[3]}`;
+  }
+  return `${scope}${kind}:${id}`;
+}
+
+/** Stable work identity key across reservations, claims and jobs. */
+export function workIdentityKey(project: string, ref?: string | null, item?: string | null): string | null {
+  const normRef = normalizeWorkRef(ref, project);
+  if (!normRef) return null;
+  const proj = project.trim().toLowerCase() || 'unknown';
+  const normIt = normRef.startsWith('task:') ? '' : normalizeItem(item);
+  return `${proj}\u0000${normRef}\u0000${normIt}`;
+}
+
+/** Format provider and model into a display runner (`codex/gpt-5`, `codex`, or `unknown`). */
+export function formatRunner(provider?: string | null, model?: string | null): string {
+  const p = provider?.trim() || null;
+  const m = model?.trim() || null;
+  if (p && m) return `${p}/${m}`;
+  if (p) return p;
+  if (m) return `unknown/${m}`;
+  return 'unknown';
+}
+
+/** Extract provider/model from a claim's `worker` tag (`provider/model[/effort]`) and/or `host`. */
+export function parseRunner(worker?: string | null, host?: string | null): { provider: string | null; model: string | null; runner: string } {
+  let provider: string | null = null;
+  let model: string | null = null;
+  const w = worker?.trim();
+  if (w) {
+    const parts = w.split('/').map((s) => s.trim()).filter(Boolean);
+    if (parts.length >= 2) {
+      provider = parts[0].toLowerCase();
+      model = parts[1];
+    } else if (parts.length === 1 && KNOWN_PROVIDERS.has(parts[0].toLowerCase())) {
+      provider = parts[0].toLowerCase();
+    }
+  }
+  const h = host?.trim().toLowerCase();
+  if (!provider && h && h !== 'terminal' && h !== 'unknown') {
+    provider = h;
+  }
+  return { provider, model, runner: formatRunner(provider, model) };
+}
+
 /**
  * Whether the Stop hook asks for a word about a claim whose item did not move since its baseline (`mark_at`).
  * blocked, waiting:<who> and parked: never, until the item moves in its file after the answer. running: after
@@ -256,6 +331,8 @@ export function askDue(c: Claim, now: number, expectedHours = 0): boolean {
 /** One item's live figures for `meter`: every open claim on it, across sessions. */
 export interface LiveItem {
   threads?: string[];
+  /** Known provider/model runners claiming this item (omitted when none are known). */
+  runners?: string[];
   file: string;
   item: string;
   /** The earliest claim. */
@@ -282,6 +359,8 @@ export function liveItems(log: string, now = Date.now(), include?: (claim: Claim
       by.set(k, x);
     }
     if (c.thread && !x.threads?.includes(c.thread)) (x.threads ??= []).push(c.thread);
+    const { runner } = parseRunner(c.worker, c.host);
+    if (runner !== 'unknown' && !x.runners?.includes(runner)) (x.runners ??= []).push(runner);
     if (c.since < x.since) x.since = c.since;
     if (!x._sessions.has(c.session)) {
       x._sessions.add(c.session);
