@@ -482,10 +482,17 @@ describe('workflow checkpoints and recovery', () => {
   });
 
   it('supports standalone CLI recovery and status inspection without T3', async () => {
-    vi.stubEnv('REINSTALL_BRAIN_SESSION', '');
-    vi.stubEnv('CLAUDE_CODE_SESSION_ID', '');
-    vi.stubEnv('CODEX_THREAD_ID', '');
-    vi.stubEnv('T3CODE_THREAD_ID', '');
+    // Simulate a plain terminal even when the test runner is hosted by an agent.
+    for (const key of [
+      'REINSTALL_BRAIN_SESSION',
+      'CLAUDE_CODE_SESSION_ID',
+      'CLAUDE_SESSION_ID',
+      'CODEX_THREAD_ID',
+      'CODEX_SESSION_ID',
+      'ANTIGRAVITY_SESSION_ID',
+      'GEMINI_SESSION_ID',
+      'T3CODE_THREAD_ID',
+    ]) vi.stubEnv(key, undefined);
 
     const { dir, brain } = makeRepo();
     const o = await openFresh(brain);
