@@ -41,8 +41,9 @@ Optional argument: `$ARGUMENTS`
   scope and a stop condition in one line (`--within plan:<id>`, until its open phases reach zero;
   every loop also stops when the next item is the owner's), wait for one yes, then use the /next loop protocol
   (`reinstall-brain loop start SCOPE --stop TEXT`, status, resume, done and next). Stop on a hold or completion.
-- **`off`:** the mode ends. Say so in one line. Agents still running finish (or stop on the owner's
-  word), and their work is checked before it lands, as below.
+- **`off`:** the mode ends. Say so in one line. Cancel any active 15-minute work-ahead schedule;
+  agents still running finish (or stop on the owner's word), and their work is checked before it
+  lands, as below.
 
 **Keep the mode visible.** A long session's summary can drop it. Start every reply with a header,
 `**Orchestrating**`, `**Orchestrating · Plan 080 / Phase 4**` or `**Orchestrating · Epic 004 / wave 2**` (it replaces `/plan`'s header), and
@@ -182,6 +183,30 @@ and `swarm.maxAgents`, respecting exclusive file territories and one-writer limi
 itself, but a plan with more than about six independent units is suggested for `/swarm` in a fresh
 session.
 
+## 15-minute parallel work-ahead loop
+
+Activate a recurring 15-minute schedule (`*/15 * * * *`) whenever an active epic or plan has
+long-running work in flight (cloud jobs, migrations, builds, or external waits) **and**
+downstream work is already planned or scoped in `brain/plans/` or `brain/records/tasks/`
+(subsequent phases, follow-on plans, or scoped tasks that can be built in isolated worktrees
+against the target post-work seam).
+
+- **Parallel worktree slots:** Keep parallel worker slots running in isolated worktrees
+  (`isolation: "worktree"`), with zero production writes or deploys and no unapproved external
+  calls. Refill each slot as soon as a worker finishes cleanly, bounded by `machine.sh pressure`,
+  `swarm.maxAgents`, exclusive file territories, and one-writer limits.
+- **15-minute check (`*/15 * * * *`):** On each tick, check:
+  1. Active long-running jobs or migrations, and any failures that need a fix.
+  2. Active parallel workers and open slots to refill from the planned/scoped downstream queue.
+  3. Pre-integration readiness: run a merge-order audit and prepare a verified release-candidate
+     branch once multiple downstream tracks have landed.
+- **Scope discipline:** Only start work that is already planned or scoped. Never invent
+  speculative scope to fill a slot.
+- **Hard stops preserved:** Never bypass approval gates, production database write or drop
+  guards, deploy guards, or client communication rules.
+- **Clean teardown:** Cancel the 15-minute schedule as soon as the active work and planned
+  downstream queue are complete, or when the owner ends orchestration (`/orchestrate off`).
+
 ## Claims
 
 When work on an item starts, run `reinstall-brain claim <plan|epic>:<ref> <id>` once
@@ -202,9 +227,10 @@ was simply oversized; "seven projects in the account" were two live ones.
 
 - **No waiting periods.** Ship when it is proven; never wait for measurements. That binds the mode:
   once a step is proven, the next one starts.
-- **Keep parallel work moving.** Refill open disjoint ready slots as workers finish and while long
-  cloud or background jobs run, bounded by `machine.sh pressure`, `swarm.maxAgents`, exclusive file
-  territories and one-writer limits.
+- **Keep parallel work moving.** Refill open disjoint ready slots as workers finish and run the
+  15-minute parallel work-ahead loop while long cloud or background jobs run and planned downstream
+  work is ready, bounded by `machine.sh pressure`, `swarm.maxAgents`, exclusive file territories
+  and one-writer limits.
 - **Plan usage.** Run the portable worker selection for every handoff. If all eligible pools
   are full, checkpoint work in flight and report the next local reset. Never switch the lead.
 - **Status notes stay short and in plain words.** Name records and plans by file link, never by a bare id.

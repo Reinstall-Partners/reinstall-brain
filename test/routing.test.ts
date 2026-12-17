@@ -24,6 +24,9 @@ describe('delegation policy', () => {
           expect(source).toContain(term);
         expect(source).not.toMatch(/never a fable (worker|subagent)/i);
       }
+      const orchestrateSource = readFileSync(path.join(skills, 'orchestrate', 'SKILL.md'), 'utf8');
+      for (const term of ['15-minute parallel work-ahead loop', '*/15 * * * *', 'isolation: "worktree"'])
+        expect(orchestrateSource).toContain(term);
       expect(choose({work: 'tiny'})).toMatchObject({ dispatch: 'inline', review: 'direct' });
       rmSync(path.join(skills, 'swarm'), { recursive: true });
       wire(repo, 'brain');
