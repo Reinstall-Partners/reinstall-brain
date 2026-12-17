@@ -2,7 +2,7 @@
 // repository stand, against everything that says otherwise: linked tasks, git, live claims, jobs, swarm runs
 // and worktrees. It gathers and proposes; it never decides. Each finding that a safe, mechanical change would
 // settle carries an action, applied only when named (src/cli/refresh.ts). Plan and epic prose (status lines,
-// handoffs, dependency notes) is the /refresh skill's to write, with the evidence in front of it.
+// handoffs, dependency notes) is the /sweep skill's to write, with the evidence in front of it.
 
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';

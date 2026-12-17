@@ -39,6 +39,24 @@ function repo(name: string): string {
 }
 
 describe('wiring', () => {
+  it('replaces only managed refresh links with sweep and respects preview', () => {
+    const r = repo('migration');
+    initBrain(r, 'migration');
+    const old = path.join(r, '.agents/skills/refresh');
+    const other = path.join(r, '.claude/skills/refresh');
+    for (const file of [old, other]) mkdirSync(path.dirname(file), { recursive: true });
+    symlinkSync(path.join(sourceRoot().abs, 'skills', 'refresh'), old, 'junction');
+    symlinkSync(base, other, 'junction');
+    wire(r, 'brain', { dryRun: true });
+    expect(lstatSync(old).isSymbolicLink()).toBe(true);
+    wire(r, 'brain');
+    expect(lstatSync(old, { throwIfNoEntry: false })).toBeUndefined();
+    expect(lstatSync(other).isSymbolicLink()).toBe(true);
+    for (const dir of ['.agents', '.claude']) {
+      expect(existsSync(path.join(r, dir, 'skills/sweep/SKILL.md'))).toBe(true);
+    }
+  });
+
   it('does not repair another installation during a context preview', () => {
     const r = repo('preview');
     initBrain(r, 'preview');

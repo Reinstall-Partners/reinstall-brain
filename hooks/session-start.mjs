@@ -118,7 +118,7 @@ guard('wiring', () => {
     const link = path.join(root, dir, 'skills', 'brain');
     return fs.existsSync(link) && fs.realpathSync(link) !== fs.realpathSync(path.join(PKG, 'skills', 'brain'));
   })) return;
-  const want = ['brain', 'ci', 'cross-model', 'next', 'epic', 'plan', 'orchestrate', 'swarm', 'sub-switcher', 'look', 'disk', 'commit', 'brainstorm', ...(isHub ? ['hub'] : [])];
+  const want = ['brain', 'ci', 'cross-model', 'next', 'epic', 'plan', 'sweep', 'orchestrate', 'swarm', 'sub-switcher', 'look', 'disk', 'commit', 'brainstorm', ...(isHub ? ['hub'] : [])];
   const agents = (() => { try { return fs.readdirSync(path.join(PKG, 'agents')).filter((n) => n.endsWith('.md')); } catch { return []; } })();
   // The plan-usage reminder and progress hooks, in a folder whose own settings.json carries our session hook (a
   // folder wired before they existed); a session hook wired some other way is left as it is.

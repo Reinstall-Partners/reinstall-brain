@@ -256,7 +256,7 @@ Antigravity/Gemini (`~/.gemini/config/hooks.json`) when installed.
 | | Claude Code | Codex | Antigravity / Gemini | Cursor, Copilot and others |
 |---|---|---|---|---|
 | Reads the guide block | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
-| `/brain`, `/ci`, `/next`, `/epic`, `/refresh`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher`, `/look`, `/disk`, `/commit`, `/brainstorm` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$ci`, `$next`, `$plan`…) | `.agents/skills/` | `.agents/skills/` |
+| `/brain`, `/ci`, `/next`, `/epic`, `/sweep`, `/plan`, `/orchestrate`, `/swarm`, `/cross-model`, `/sub-switcher`, `/look`, `/disk`, `/commit`, `/brainstorm` and `/hub` skills | `.claude/skills/` | `.agents/skills/` (`$brain`, `$ci`, `$next`, `$plan`…) | `.agents/skills/` | `.agents/skills/` |
 | Brain loaded at session start | hook in `.claude/settings.json` | hook in `~/.codex/hooks.json`, added by `setup.mjs` (trust it once: `/hooks`) | hook in `~/.gemini/config/hooks.json`, added by `setup.mjs` (also loads Antigravity plan usage) | `reinstall-brain context`, which the guide block tells the agent to run |
 
 Claude Code, Codex and Antigravity have been tested. Other agents can use the plain Markdown
@@ -451,13 +451,19 @@ Their project settings are in `settings:` in `brain/brain.yaml` (`rules.<skill>`
 `commit.author`, `subtrees`). The brain reads no other settings file: tooling built on top keeps its own,
 and moves anything the brain's skills should read into `settings:`.
 
-## Refreshing work before the next batch
+## Starting or wrapping up a session
 
-Run `rb refresh` in a project to see what needs attention. Ask an agent for `/refresh` to
+Use [`/sweep`](skills/sweep/SKILL.md) at either end of a session. It infers which end from
+the conversation. Use `/sweep start` to recover the goal, blockers and next action, or
+`/sweep end` to save decisions, lessons and progress, update project docs and run
+`/plan handoff` for continuing plans. Scope either with `plan:REF` or `epic:REF`.
+You can still use `/plan handoff` directly or `/brain done <id>` for a single task.
+
+Run `rb refresh` in a project to see what needs attention. Ask an agent for `/sweep` to
 review the evidence and update the plan and epic files. For example, after a batch lands,
 a plan may still list the work as pending while the meter shows a worker on the old assignment.
 
-The [refresh skill](skills/refresh/SKILL.md) compares the handoff with tasks, commits and
+The [sweep skill](skills/sweep/SKILL.md) compares the handoff with tasks, commits and
 run evidence. It keeps unfinished checks visible and preserves the owner's order. It also
 reviews claims, jobs and old worktrees. A quiet worker may still be running. Verify who owns
 the work before clearing an assignment, and select worktrees explicitly before removal.
@@ -473,7 +479,7 @@ Use the finding IDs from your own report. Repeat `--select` for multiple finding
 adding `--owner-confirmed`. Worktrees are inventoried across the repository even when reviewing
 one plan. Removal keeps the branch and skips trees with ignored files, unresolved claims and unknown
 process activity. Add full-path globs to the `refresh.hostManaged` settings array to protect
-additional host checkouts. Put project instructions for the skill in `rules.refresh`.
+additional host checkouts. Put project instructions for the skill in `rules.sweep`. Existing `rules.refresh` instructions still apply to reconciliation.
 
 Use `rb meter` to see the resulting progress. Use `rb cleanup` below when the decision is
 whether to retire an entire plan.
@@ -757,7 +763,7 @@ refreshes the index from the files first, so hand edits are always picked up.
 - [The `/ci` skill](skills/ci/SKILL.md) for continuous improvement in a repo or across a hub.
 - [The `/next` skill](skills/next/SKILL.md): exactly what the agent says and does, and the loop.
 - [The `/epic` skill](skills/epic/SKILL.md): one order across many plans, and how `/next` follows it.
-- [The `/refresh` skill](skills/refresh/SKILL.md) explains how to reconcile plans and epics with completed work and review stale assignments.
+- [The `/sweep` skill](skills/sweep/SKILL.md) explains how to reconcile plans and epics with completed work and review stale assignments.
 - [The `/plan` skill](skills/plan/SKILL.md): write a plan, resume it, hand it off, or run it as a team's pull-request slices.
 - [The `/orchestrate` skill](skills/orchestrate/SKILL.md) and [the `/swarm` skill](skills/swarm/SKILL.md): [delegation, effort and review](#delegation-and-review) in T3 Code and standalone sessions.
 - [The `/sub-switcher` skill](skills/sub-switcher/SKILL.md): what an agent does with several subscriptions (above: [how sub-switcher works](#several-subscriptions-on-one-machine-sub-switcher)).

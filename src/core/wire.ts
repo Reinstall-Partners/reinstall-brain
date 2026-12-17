@@ -2,7 +2,7 @@
 // own skills and agent guidance from this package; wiring links them into the folder and keeps them
 // current:
 //
-//   - .claude/skills/<brain, next, epic, plan, refresh, orchestrate, swarm, cross-model, sub-switcher> (every brain), .claude/skills/hub (hubs
+//   - .claude/skills/<brain, next, epic, plan, sweep, orchestrate, swarm, cross-model, sub-switcher> (every brain), .claude/skills/hub (hubs
 //     only): links into this package's skills/ folder, through the machine pointer ~/.reinstall-brain when it
 //     points here, so a `git pull` in the clone updates every wired folder at once. Windows gets junctions.
 //   - .claude/agents/<file>: the agent definitions the skills dispatch (swarm-agent.md), linked the same way
@@ -52,7 +52,7 @@ export function isBrainHook(command: string, script: string): boolean {
   return new RegExp(String.raw`(?:${pkg}|${legacy})/hooks/${escapeRe(script)}(?=$|["'\s;])`).test(normalized);
 }
 
-const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic|plan|refresh|orchestrate|swarm|ci)$/;
+const HOOK_SKILL_RE = /reinstall-brain[\\/]+skills[\\/]+(brain|hub|next|epic|plan|refresh|sweep|orchestrate|swarm|ci)$/;
 const AGENT_RE = /reinstall-brain[\\/]+agents[\\/]+[^\\/]+\.md$/;
 
 export type Role = 'brain' | 'hub';
@@ -87,7 +87,7 @@ export function sourceRoot(): { abs: string; shown: string; viaPointer: boolean 
 }
 
 /** The skills every brain gets: the brain itself, what to do next, and the planning skills built on it. */
-const BRAIN_SKILLS = ['brain', 'next', 'epic', 'plan', 'refresh', 'orchestrate', 'swarm', 'cross-model', 'sub-switcher', 'ci', 'look', 'disk', 'commit', 'brainstorm'];
+const BRAIN_SKILLS = ['brain', 'next', 'epic', 'plan', 'sweep', 'orchestrate', 'swarm', 'cross-model', 'sub-switcher', 'ci', 'look', 'disk', 'commit', 'brainstorm'];
 
 export function skillsFor(role: Role): string[] {
   return role === 'hub' ? [...BRAIN_SKILLS, 'hub'] : [...BRAIN_SKILLS];
@@ -376,6 +376,17 @@ export function wire(root: string, role: Role, opts: { dryRun?: boolean } = {}):
       const kind = linkDir(target, path.join(root, rel), dryRun);
       out.push({ kind, what: rel, note: kind === 'occupied' ? 'a real folder is there; remove it to let the shared skill in' : undefined });
       if (kind !== 'occupied') links.push(rel);
+      // Retire only our old link, including dangling links after an in-place upgrade.
+      if (name === 'sweep' && kind !== 'occupied') {
+        const old = path.join(root, dir, 'refresh');
+        if (lstat(old)?.isSymbolicLink()) {
+          const dest = path.resolve(path.dirname(old), readlinkSync(old));
+          if ([src.abs, packageRoot()].some(base => norm(dest) === norm(path.join(base, 'skills', 'refresh')))) {
+            if (!dryRun) removeLink(old);
+            out.push({ kind: 'remove', what: `${dir}/refresh` });
+          }
+        }
+      }
     }
   }
   // Agents.
@@ -442,7 +453,7 @@ export function wire(root: string, role: Role, opts: { dryRun?: boolean } = {}):
 export function unwire(root: string, opts: { dryRun?: boolean } = {}): WireLine[] {
   const dryRun = !!opts.dryRun;
   const out: WireLine[] = [];
-  for (const rel of skillsFor('hub').flatMap((name) => SKILL_DIRS.map((d) => `${d}/${name}`))) {
+  for (const rel of [...skillsFor('hub'), 'refresh'].flatMap((name) => SKILL_DIRS.map((d) => `${d}/${name}`))) {
     const name = path.basename(rel);
     const at = path.join(root, rel);
     const st = lstat(at);

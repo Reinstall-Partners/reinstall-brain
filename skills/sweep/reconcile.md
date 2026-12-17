@@ -1,16 +1,4 @@
----
-name: refresh
-description: Bring an epic and its plans, one plan, or the whole repo up to date with what really happened. Reconciles plan and epic status against brain tasks, git, live claims, jobs, swarm runs and handoffs; finds stale handoffs, dependency gaps, lost jobs, settled claims and old worktrees; keeps `reinstall-brain meter` current. Writes plan and epic status itself, applies only safe bookkeeping on its own, and asks before anything destructive. Use when the user types /refresh, or says "where does this really stand", "the meter looks wrong", "tidy up after that run", "catch the plan up".
-argument-hint: "[epic:REF|plan:REF]"
----
-
-# Refresh
-
-The plan and epic files are the source of truth for how work is ordered and how far it has come, and
-`reinstall-brain meter` reads them. They drift: a phase lands in git but its plan still says open, a task is
-closed by hand, a session ends without clearing its claim, a job's monitor dies, a swarm finishes and leaves its
-worktrees. `/refresh` gathers that evidence in one deterministic report, settles what is mechanical, writes what
-needs judgement, and asks the user about everything else.
+# Reconcile project state
 
 | Argument | Scope |
 |---|---|
@@ -18,7 +6,7 @@ needs judgement, and asks the user about everything else.
 | `plan:REF` | that plan |
 | (none) | the whole repo: every open plan and epic, and all its worktrees |
 
-Run it in the repo whose brain owns the plan or epic. In a hub, run it in the spoke (`env -C <spoke path> …`).
+Run it in the repo whose brain owns the plan or epic. In a hub, use the owning project directory.
 
 ## 1. Gather
 
@@ -32,6 +20,8 @@ It only reads (no network: ahead and behind are as last fetched). The report hol
 `action` when a safe, mechanical change would settle it (else null: it needs judgement).
 
 If the user wants the remote's current state first, run `git fetch --prune` once, then gather again.
+
+Read the starting meter with `reinstall-brain meter [ref] --json` for plan or epic work.
 
 ## 2. Check the evidence
 

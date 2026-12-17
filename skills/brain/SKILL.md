@@ -1,7 +1,7 @@
 ---
 name: brain
 description: Read, write and search this repo's brain (reinstall-brain), the project's context and its work kept in the repo: goals, tasks, decisions, questions, insights, notes and milestones as markdown records. Use /brain cleanup to review stale plans and retire selected work. Also sets a brain up in a repo. The everyday interface for what the project has decided, what is open and what the work is for.
-argument-hint: "[setup|update|audit|cleanup [days]|goals|add <type>|done [id]|search <words>|show <id>|resolve <id>|supersede <old> [new]|depends <id> <on>|tag <id> <tags>|lint]"
+argument-hint: "[setup|audit|cleanup [days]|goals|add <type>|done <id>|search <words>|show <id>|resolve <id>|supersede <old> [new]|depends <id> <on>|tag <id> <tags>|lint]"
 ---
 
 **When this framework itself gets in your way** (a flag that doesn't exist, confusing output, a wrong
@@ -49,11 +49,11 @@ Dispatch on the first word:
   intentional exceptions. Never change records or rankings from a diagnostic alone.
 - `setup` — **Setup**: create or repair this repo's brain and its wiring
 - (empty) — **Review**: the "what's going on" view
-- `update` — **Update**: make the brain match what just happened this session
+- For session preparation or closeout use `/sweep`.
 - `audit` — **Audit**: a health check of the whole brain
 - `goals` — **Goals**: each goal, its pace, and the tasks serving it (or none)
 - `add <type>` — **Add**: create a record (note, decision, question, insight, task, milestone, goal)
-- `done <id>` — **Done**: finish a task. `done` with no id closes the session: run **Update**
+- `done <id>` — **Done**: finish a task.
 - `search <words>` — **Search**: full-text search over titles, bodies and tags
 - `show <id>` — **Show**: one record, its children and its links
 - `resolve <question id>` — **Resolve**: answer a question with a linked decision
@@ -160,37 +160,6 @@ reinstall-brain goals --json          # each active goal with open_tasks and don
    offer the active goals that fit (recommendation first) and **No goal: drop it** or **No goal: keep**.
    Record a choice with `reinstall-brain set <task id> serves=<goal id>`, or drop it (see **Done**).
 4. **A goal reached:** `reinstall-brain done <goal id> --log "<agent> (for <owner>): <the reading that met done_when>"`.
-
----
-
-## Update
-
-Make the brain match what actually happened this session. Lighter than an audit: the audit looks
-back over weeks and asks strategic questions; update asks "does the brain match what just
-happened?"
-
-1. **What shipped.** `git log --oneline --since='3 hours ago'` (or since the session began), plus
-   the work in this conversation.
-2. **Tasks that are now done.** Check each active task against what shipped:
-   ```bash
-   reinstall-brain list --type task --status active --json
-   ```
-   For each one the work completed:
-   ```bash
-   reinstall-brain done <id> --log "<agent> (for <owner>): <what was accomplished>"
-   ```
-   `done` sets `completed` and appends the log line.
-3. **Decisions made but not logged.** Architectural choices, direction changes or settled
-   trade-offs from this session that weren't captured by `/brainstorm` or `/brain add`. Write each
-   one (see **Add**), with the reasoning in the body.
-4. **Linked documents.** A record with `docs:` points at a longer file (a plan, a spec). If that
-   document moved on this session, check the record still says the right thing.
-5. **Stale state.** Tasks the codebase shows are done, blocked tasks whose blockers are done,
-   decisions this session replaced (supersede them, see **Supersede**).
-6. **A lesson.** If a reusable lesson emerged, write it as an insight tagged `lesson`: one
-   sentence stating the rule, then **Why** and **How to apply**.
-7. **Show what changed**: tasks closed, records written, links fixed. Never change the brain
-   silently.
 
 ---
 
@@ -347,9 +316,6 @@ Usage: `add <type>` where type is `note`, `decision`, `question`, `insight`, `ta
 reinstall-brain done <id> --log "<agent> (for <owner>): <what was accomplished>"
 ```
 
-`done` with no id closes the session: run **Update**, then tell the user in two or three lines
-what changed in the brain.
-
 To drop a task instead (abandoned, not finished), never delete the file:
 
 ```bash
@@ -481,7 +447,7 @@ misspelled status, an unsorted tag list) by editing the file; ask about anything
 ## Rules
 
 - **Reads need no permission.** Review, Search, Show, Audit's queries and Lint run straight away.
-- **Writes are proposed first** for Add, and for any status change during Audit. Update and Done
+- **Writes are proposed first** for Add, and for any status change during Audit. Sweep and Done
   act on what plainly happened, then show what changed.
 - **Keep it conversational.** Narrate results; don't paste raw tables. Records are links, never bare ids.
 - **Opinionated but collaborative.** In an audit, propose what to drop, unblock and resolve. Hold

@@ -2,6 +2,7 @@
 
 All project knowledge lives in `brain/`: one markdown file per record, committed with the repo.
 `brain/README.md` is the format; the `/brain` skill is the everyday interface.
+Use `/sweep` to get oriented or wrap up a session. It runs `/plan handoff` when needed.
 
 - **Read and write with the `reinstall-brain` CLI.** Reads: `list`, `search`, `show`, `sql "SELECT
   ..."` (table `records`), with `--json`. Writes: `new`, `set`, `done`, `supersede`. Never write to
