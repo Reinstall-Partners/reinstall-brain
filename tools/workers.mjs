@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { inspectAccounts, reconcile } from './t3-accounts.mjs';
-import { assignment, providerName } from './delegate.mjs';
+import { assignment, pressure, providerName } from './delegate.mjs';
 import { normalizePreferences, learnPreferences, undoPreferences, t3Catalog } from './preferences.mjs';
 import { loadPolicy, configPath, initPolicy, normalizePolicy } from './model-policy.mjs';
 import { fileURLToPath } from 'node:url';
@@ -127,11 +127,36 @@ function enrich(input, rows, state, mappings) {
     const blocked = state.suspended.includes(pool) || active.some(a => a.state === 'uncertain');
     return {...c, provider, account, pool, budget:planBudget(row,state.budgets), mapping:mapped?.status, active:active.length, reserved,
       five:row?.five ?? null, week:row?.week ?? null, fiveReset:row?.fiveReset, weekReset:row?.weekReset,
-      fable:row?.fable ?? null, fableReset:row?.fableReset,
+      scoped:row?.scoped, fable:row?.fable ?? null, fableReset:row?.fableReset,
       stale:!row || row.stale, observedAt:row?.observedAt,
       authenticated:c.authenticated !== false && row?.availability !== 'unauthenticated',
       capacity:!blocked && c.capacity !== false && !['expired','blocked'].includes(row?.availability)};
   });
+}
+
+// Pool-level headroom before the next assignment. Dispatch also checks work fit,
+// host restrictions and the new job's estimate.
+export function quotaStatus(row, state, threshold, policy) {
+  const active = state.active.filter(a => a.pool === row.pool);
+  const reserved = active.reduce((n,a) => n + a.reserved,0);
+  const input = {threshold, now:Date.now()};
+  const candidate = {...row, reserved};
+  const reason = state.suspended.includes(row.pool) ? 'suspended' :
+    active.some(a => a.state === 'uncertain') ? 'uncertain reservation' :
+    ['blocked','unauthenticated','expired'].includes(row.availability) ? row.availability :
+    pressure(candidate,input).blocked;
+  const status = reason ? 'blocked' : row.stale || (row.five == null && row.week == null) ? 'unknown' : 'eligible';
+  const families = new Set(Object.keys(row.scoped ?? {}));
+  if (row.provider === 'Claude') {
+    if (row.fable != null) families.add('fable');
+    for (const [family, rule] of Object.entries(policy?.models ?? {}))
+      if (family === 'fable' || rule.ceiling) families.add(family);
+  }
+  const scoped = Object.fromEntries([...families].map(family => {
+    const block = reason || pressure({...candidate,family},input,policy?.models[family]?.ceiling).blocked;
+    return [family, block || status];
+  }));
+  return {status, reason, threshold, reserved, scoped};
 }
 
 export function choose(input, rows, reserve=false, mappings=[]) {
@@ -299,7 +324,12 @@ export async function workersCommand(argv) {
   }
   const {active,recent,suspended,budgets} = ledger();
   const state = {active,recent,suspended};
-  for (const row of rows) row.budget = planBudget(row,budgets);
+  const policy = loadPolicy();
+  const {threshold} = usage.settings();
+  for (const row of rows) {
+    row.budget = planBudget(row,budgets);
+    row.quota = quotaStatus(row,state,threshold,policy);
+  }
   if (argv.includes('--json')) return print(cmd==='sync' ? {mappings} : {subscriptions:rows,mappings,...state});
   if (cmd==='sync' && !mappings.length) console.log('No local T3 instances found.');
   for (const m of mappings) {
@@ -310,7 +340,9 @@ export async function workersCommand(argv) {
   if (cmd==='sync') return;
   console.log('Workers · '+preferences().mode);
   for (const r of rows) console.log([r.provider,r.nickname,r.group, r.five==null?'':r.five+'% 5h',
-    r.week==null?'':r.week+'% week',r.budget ? 'weight '+r.budget.weight+' ('+r.budget.source+')' : '',r.availability].filter(Boolean).join(' · '));
+    r.week==null?'':r.week+'% week',r.budget ? 'weight '+r.budget.weight+' ('+r.budget.source+')' : '', 'provider '+r.availability,
+    'quota '+(r.quota.reason || r.quota.status), ...Object.entries(r.quota.scoped).map(([family,status]) =>
+      family+' '+(r.scoped?.[family]?.used == null ? '' : r.scoped[family].used+'% ')+status)].filter(Boolean).join(' · '));
   for (const a of state.active) console.log([a.id,a.state,a.provider,a.model,a.effort,a.reason].join(' · '));
   for (const pool of state.suspended) console.log('Suspended after mismatch · '+pool);
 }

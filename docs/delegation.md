@@ -24,6 +24,14 @@ The file lives at `$REINSTALL_BRAIN_CONFIG_DIR/workers.json` (default `~/.config
 - `efforts`: the efforts tried per work class, first preferred. `default` covers any class not named. Only low and medium can be automatic. High effort still needs a named unresolved problem, and anything above it needs your direction, whatever the file says.
 - `providers`: `onlyModelPrefixes` restricts a provider to model ids with those prefixes. `{"antigravity":{"onlyModelPrefixes":["gemini"]}}` keeps Claude and GPT offered through Antigravity out of routing.
 
+### Reading live capacity
+
+`rb workers --json` separates provider `availability` from pool `quota.status`. A signed-in provider can be over its ceiling. The quota summary includes outstanding reservations and lists family restrictions in `quota.scoped`. It describes headroom before a new job. Use `rb workers explain -` with the host catalog for a specific assignment, including its estimate, effort and work restrictions.
+
+On a cache hit Brain checks the last 256 KiB of the newest local Codex rollout for a newer rate-limit event. A hit triggers a fresh app-server read on demand. No listener runs between commands. If the event is absent or outside that tail, the usual one-minute cache applies. A rollout alone never establishes fresh capacity.
+
+Claude weekly model limits apply only to the matching family. Set `models.<family>.ceiling` to cap a family below the shared threshold. A configured ceiling requires a fresh scoped reading with a future reset. Family resets trigger a refresh independently of shared windows.
+
 Pins must satisfy the policy. Fable needs a fresh reading with a future reset. Strategy follows the same capacity scoring as other work across both shared and Fable windows. Both shared and Fable limits include pending work. With the example's 60% ceiling and a four-point estimate, a reading of 56% sends strategy to Astra.
 
 Use `work: "narrow-backend"` when the brief specifies a single backend change, the approach and a pass/fail check. For example, reject an empty identifier with an agreed error code and check the response. Choosing a validation strategy across endpoints stays `backend`. The lead supplies this label. If no family lists `narrow-backend`, Brain uses the policy's existing `backend` rules. Once a family lists it, only families explicitly listed for that class qualify.
