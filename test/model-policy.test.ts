@@ -84,9 +84,9 @@ describe('model policy', () => {
     expect(pick('standard', {}, {highReason: 'proof of a race'}).effort).toBe('high');
   });
 
-  it('keeps fresh strategy capacity first and fails closed on unknown or projected limits', () => {
-    expect(pick('strategy', {week:61, five:65}).model).toBe('claude-fable-5-2');
-    for (const data of [{stale:true}, {fable:null}, {fableReset:null}, {fableReset:'2000-01-01'},
+  it('weighs overall account usage for strategy and fails closed on unknown or projected limits', () => {
+    expect(pick('strategy', {week:30, five:30}).model).toBe('claude-fable-5-2');
+    for (const data of [{week:61, five:65}, {stale:true}, {fable:null}, {fableReset:null}, {fableReset:'2000-01-01'},
                          {fable:56}, {week:86}, {five:86}, {reserved:29}])
       expect(pick('strategy', data, {estimate:4}).model).toBe('gpt-6.3-astra');
   });

@@ -24,7 +24,7 @@ The file lives at `$REINSTALL_BRAIN_CONFIG_DIR/workers.json` (default `~/.config
 - `efforts`: the efforts tried per work class, first preferred. `default` covers any class not named. Only low and medium can be automatic. High effort still needs a named unresolved problem, and anything above it needs your direction, whatever the file says.
 - `providers`: `onlyModelPrefixes` restricts a provider to model ids with those prefixes. `{"antigravity":{"onlyModelPrefixes":["gemini"]}}` keeps Claude and GPT offered through Antigravity out of routing.
 
-Pins must satisfy the policy. Fable needs a fresh reading with a future reset. For strategy, the first listed best-tier family takes precedence over capacity scoring unless a preference stack applies. Both shared and Fable limits include pending work. With the example's 60% ceiling and a four-point estimate, a reading of 56% sends strategy to Astra.
+Pins must satisfy the policy. Fable needs a fresh reading with a future reset. Strategy follows the same capacity scoring as other work across both shared and Fable windows. Both shared and Fable limits include pending work. With the example's 60% ceiling and a four-point estimate, a reading of 56% sends strategy to Astra.
 
 Use `work: "narrow-backend"` when the brief specifies a single backend change, the approach and a pass/fail check. For example, reject an empty identifier with an agreed error code and check the response. Choosing a validation strategy across endpoints stays `backend`. The lead supplies this label. If no family lists `narrow-backend`, Brain uses the policy's existing `backend` rules. Once a family lists it, only families explicitly listed for that class qualify.
 

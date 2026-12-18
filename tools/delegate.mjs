@@ -249,12 +249,7 @@ export function route(input) {
       rank >= 0 ? learned[rank].reason : candidate.recommendation?.reason,
       budget && 'plan weight '+budget.weight+' ('+budget.source+')',capacity.note].filter(Boolean).join(' · ');
   }
-  // Strategy reserves first choice for the first listed best-tier family
-  // while both its scoped allowance and its shared windows have room.
-  const primary = work === 'strategy' && rules && !entries.length &&
-    Object.keys(rules.models).find(f => rules.models[f].tier==='best' && rules.models[f].work.includes(work));
-  const priority = x => Number(!!primary && x.c.family===primary && !x.c.stale);
-  candidates.sort((a,b) => priority(b)-priority(a) || b.score-a.score || a.tie.localeCompare(b.tie));
+  candidates.sort((a,b) => b.score-a.score || a.tie.localeCompare(b.tie));
   const [winner,...others] = candidates;
   for (const other of others) alternatives.push({...concise(other.c),reason:other.reason});
   return {...result,...concise(winner.c),adapter:winner.adapter,reason:winner.reason,alternatives,
