@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 // @ts-ignore External JS module shared by Node CLI and hooks.
-import { choose, transition, workerState, preferences } from '../tools/workers.mjs';
+import { choose, quotaStatus, transition, workerState, preferences } from '../tools/workers.mjs';
 
 const root = () => mkdtempSync(join(tmpdir(),'brain-workers-'));
 const catalog = [{provider:'codex',model:'sample',account:'default',efforts:['medium']}];
@@ -51,6 +51,18 @@ describe('local worker registry',()=>{
     transition(r.id,'finish',{state:'completed',served:{account:'other'}});
     expect(choose(input,rows).adapter).toBe('blocked');
     expect(workerState().suspended).toEqual(['shared']);
+  });
+  it('distinguishes provider availability, shared quota and family eligibility',()=>{
+    setup();
+    const policy = {models:{sonnet:{work:['standard'],tier:'good',ceiling:60}}};
+    const spec = {...input,policy,work:'standard',catalog:[{...catalog[0],provider:'claude',model:'sonnet'}]};
+    const row = {provider:'Claude',account:'default',pool:'pool',week:20,availability:'available',
+      scoped:{sonnet:{used:58,reset:'2099-01-01'}}};
+    const state = {active:[{pool:'pool',reserved:2}],suspended:[]};
+    expect(quotaStatus(row,state,90,policy)).toMatchObject({status:'eligible',scoped:{sonnet:'sonnet window at configured ceiling'}});
+    expect(quotaStatus({...row,week:88},state,90,policy)).toMatchObject({status:'blocked',reason:'week window at configured ceiling'});
+    expect(choose(spec,[row]).adapter).toBe('blocked');
+    expect(choose(spec,[{...row,scoped:{sonnet:{used:10,reset:'2099-01-01'}}}]).adapter).not.toBe('blocked');
   });
   it('rechecks plan metadata for each reservation and retains the Fable alias',()=>{
     setup();

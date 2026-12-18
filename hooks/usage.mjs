@@ -187,11 +187,24 @@ export function parse(body) {
   const reading = l => l && window({ utilization: l.percent_precise ?? l.percent, resets_at: l.resets_at });
   const five_hour = window(body.five_hour) ?? reading(limits.find(l => l?.kind === 'session')) ?? null;
   const weekly = window(body.seven_day) ?? reading(limits.find(l => l?.kind === 'weekly_all')) ?? null;
-  const fable = window(body.seven_day_fable) ?? reading(limits.find(l =>
-    l?.kind === 'weekly_scoped' && (l.scope_key === 'fable' ||
-      (!l.scope_key && l.scope?.model?.display_name === 'Fable' && !l.scope.surface))));
-  if (!five_hour && !weekly && !fable) return null;
-  return { five_hour, weekly, ...(fable && { fable }) };
+  const scoped = Object.create(null);
+  for (const l of limits) {
+    if (l?.kind !== 'weekly_scoped' || l.scope?.surface) continue;
+    const key = l.scope_key || l.scope?.model?.display_name;
+    const value = reading(l);
+    if (typeof key === 'string' && /^[a-z0-9]{1,64}$/i.test(key) && value)
+      scoped[key.toLowerCase()] = value;
+  }
+  // Legacy responses expose individual families as seven_day_<family>.
+  for (const [key, raw] of Object.entries(body)) {
+    const family = /^seven_day_([a-z0-9]{1,64})$/i.exec(key)?.[1];
+    const value = family && window(raw);
+    if (value) scoped[family.toLowerCase()] = value;
+  }
+  const { fable } = scoped;
+  const hasScopes = Object.keys(scoped).length > 0;
+  if (!five_hour && !weekly && !hasScopes) return null;
+  return { five_hour, weekly, ...(hasScopes && { scoped }), ...(fable && { fable }) };
 }
 
 async function ask(token, deps) {
@@ -244,14 +257,19 @@ function expired(f, now) {
   return (f?.groups || [f]).some(g => [g?.five_hour, g?.weekly].some(w => w?.resets_at && Date.parse(w.resets_at) <= now));
 }
 
+// Refresh scoped usage independently without marking shared Claude windows expired.
+function needsRefresh(f, now) {
+  return expired(f, now) || [f?.fable, ...Object.values(f?.scoped || {})].some(w => Date.parse(w?.resets_at) <= now);
+}
+
 // Each provider writes its reduced snapshot atomically. A second process waits only
 // within its own budget and then reads that snapshot, never launching a duplicate.
-async function coordinated(file, opts, read) {
+async function coordinated(file, opts, read, invalidated = () => false) {
   const env = opts.env || process.env;
   const now = opts.now ?? Date.now();
   const cached = readJson(file);
   if (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1' ||
-      (!opts.fresh && cached && !cached.stale && now >= cached.at && now - cached.at < FRESH_MS && !expired(cached, now)))
+      (!opts.fresh && cached && !cached.stale && now >= cached.at && now - cached.at < FRESH_MS && !needsRefresh(cached, now) && !invalidated(cached)))
     return read(opts);
   const lock = file + '.lock';
   const deadline = Date.now() + (opts.budgetMs ?? 4000);
@@ -295,7 +313,7 @@ async function readClaude(account, opts) {
   const env = opts.env || process.env;
   const now = opts.now ?? Date.now();
   const cached = readCache(account, env);
-  if (cached && !cached.stale && !opts.fresh && now - cached.at < FRESH_MS && now >= cached.at && (!expired(cached, now) || env.REINSTALL_BRAIN_USAGE_OFFLINE === '1')) return cached.none ? null : cached;
+  if (cached && !cached.stale && !opts.fresh && now - cached.at < FRESH_MS && now >= cached.at && (!needsRefresh(cached, now) || env.REINSTALL_BRAIN_USAGE_OFFLINE === '1')) return cached.none ? null : cached;
   const stale = () => (cached && !cached.none && now - cached.at < (opts.staleMs ?? 0) ? { ...cached, stale: true } : null);
   if (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1') return stale();
   const budget = opts.budgetMs ?? 4000;
@@ -513,8 +531,39 @@ async function readAntigravity(opts) {
   return null;
 }
 
+// A newer Codex token_count event invalidates the snapshot. Never merge sparse
+// events across logins or treat a rollout as proof of available capacity.
+function newerLimitEvent(dir, since, now) {
+  let fd;
+  try {
+    const file = newestRollout(dir);
+    if (!file) return false;
+    fd = fs.openSync(file, 'r');
+    const { size } = fs.fstatSync(fd);
+    const tail = Buffer.alloc(Math.min(size, 256 * 1024));
+    fs.readSync(fd, tail, 0, tail.length, size - tail.length);
+    for (const line of tail.toString().split('\n').reverse()) {
+      if (!line.includes('"rate_limits"')) continue;
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      const at = Date.parse(event.timestamp);
+      const limits = event.payload?.rate_limits ?? event.payload?.info?.rate_limits;
+      if (at > since && at <= now && event.payload?.type === 'token_count' && limits &&
+          (limits.primary || limits.secondary || limits.spend_control_reached)) return true;
+    }
+  } catch { /* Session rotated or unavailable. Keep the normal refresh interval. */ }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+  return false;
+}
+
 function liveCodexFigures(a, opts) {
   const key = { ...a, name: 'codex-' + a.name };
+  // The fast path and the locked recheck normally see the same snapshot.
+  const events = new Map();
+  const invalidated = cached => {
+    if (!events.has(cached.at)) events.set(cached.at, newerLimitEvent(a.dir, cached.at, opts.now ?? Date.now()));
+    return events.get(cached.at);
+  };
   return coordinated(cacheFile(key, opts.env), opts, async config => {
     const env = config.env || process.env;
     const now = config.now ?? Date.now();
@@ -522,7 +571,8 @@ function liveCodexFigures(a, opts) {
     const identity = readJson(path.join(a.dir, 'auth.json'))?.tokens?.account_id || a.dir;
     const binding = poolKey('home', identity);
     const valid = cached?.binding === binding && now >= cached.at;
-    if (valid && !cached.stale && !config.fresh && now - cached.at < FRESH_MS && !expired(cached, now))
+    if (valid && !cached.stale && !config.fresh && now - cached.at < FRESH_MS && !expired(cached, now) &&
+        (env.REINSTALL_BRAIN_USAGE_OFFLINE === '1' || !invalidated(cached)))
       return { ...cached, account: a.name };
     if (env.REINSTALL_BRAIN_USAGE_OFFLINE !== '1') {
       const query = config.deps?.codexLimits || codexLimits;
@@ -538,7 +588,7 @@ function liveCodexFigures(a, opts) {
     if (valid && (!log || log.at <= cached.at))
       return { ...cached, account: a.name, stale: true, age: 'cached, stale' };
     return log ? { ...log, source: 'rollout', stale: true, pool: poolKey('codex', identity, 'codex') } : null;
-  });
+  }, invalidated);
 }
 
 function subscriptionRow(info, f, g, now, legacy) {
@@ -554,6 +604,8 @@ function subscriptionRow(info, f, g, now, legacy) {
     provider: info.provider, account: info.account, aliases: [], nickname: info.nickname,
     ...(info.rateTier && {rateTier:info.rateTier}),
     plan: g?.plan || info.plan || '', group: info.group, pool: g?.pool || info.pool,
+    ...(g?.scoped && { scoped: Object.fromEntries(Object.entries(g.scoped)
+      .map(([family, w]) => [family, { used: used(w), reset: reset(w) }])) }),
     ...(g?.fable && { fable: used(g.fable), fableReset: reset(g.fable) }),
     five, week, fiveReset: reset(g?.five_hour), weekReset: reset(g?.weekly),
     windows: [ [300, five, reset(g?.five_hour)], [10080, week, reset(g?.weekly)] ]

@@ -92,7 +92,23 @@ describe('plan usage: reading the figures', () => {
     await usage.figures(account(), { env, deps });
     const rows = await usage.workerSubscriptions({ env: { ...env, REINSTALL_BRAIN_USAGE_OFFLINE: '1' } });
     expect(rows.find(r => r.provider === 'Claude')).toMatchObject({ five: 0, week: 61, fable: 28, fableReset: resets_at });
-    expect(usage.parse({ limits: limits.slice(1, 2) })).toBeNull();
+    expect(usage.parse({ limits: limits.slice(1, 2) })).toMatchObject({
+      weekly: null, scoped: { sonnet: { used: 90 } },
+    });
+    expect(usage.parse({ limits: [{ ...limits[1], scope: { surface: 'web' } }] })).toBeNull();
+  });
+
+  it('refreshes at a Fable reset even while the shared weekly cache is fresh', async () => {
+    const now = Date.now();
+    const read = (time: number, used: number, reset: number) => usage.figures(account(), {
+      env, now: time, deps: { platform: 'darwin', exec: async () => creds(),
+        fetch: fakeFetch(200, { ...body(61), seven_day_fable: {
+          utilization: used, resets_at: new Date(reset).toISOString(),
+        } }) },
+    });
+    await read(now, 97, now + 1000);
+    expect((await read(now + 999, 0, now + HOUR)).fable.used).toBe(97);
+    expect(await read(now + 1000, 2, now + HOUR)).toMatchObject({ weekly: { used: 61 }, fable: { used: 2 } });
   });
 
   it('reads the sign-in from the Keychain on macOS and from the credentials file elsewhere; an expired one is left alone', async () => {
@@ -326,6 +342,25 @@ describe('shared worker subscription inventory', () => {
       availability: 'available', windows: [{ minutes: 10080, used: 0.34 }] });
     expect(await usage.workerSubscriptions({ env: offline, now: now + 12000 }))
       .toMatchObject([{ week: null, stale: true, availability: 'expired' }]);
+  });
+  it('rechecks live limits once for a newer sparse Codex event and ignores future events', async () => {
+    const a = codexHome(), now = Date.now();
+    const dir = path.join(a.dir, 'sessions', '2026', '01', '01');
+    mkdirSync(dir, { recursive: true });
+    let calls = 0;
+    const deps = { codexLimits: async () => {
+      calls++;
+      return limits(Math.floor(now / 1000) + 300);
+    } };
+    const read = (offset: number) => usage.accountFigures(a, { env, deps, now: now + offset });
+    await read(0);
+    writeFileSync(path.join(dir, 'rollout-event.jsonl'), [1, 50000].map(offset => JSON.stringify({
+      timestamp: new Date(now + offset).toISOString(),
+      payload: { type: 'token_count', rate_limits: { primary: { used_percent: 99 } } },
+    })).join('\n'));
+    expect(await read(2)).toMatchObject({ source:'app-server', weekly:{ used:34 } });
+    await read(3);
+    expect(calls).toBe(2);
   });
   it('keeps a rollout labeled stale even if the log is recent and the live lookup failed', async () => {
     const a = codexHome();

@@ -66,21 +66,24 @@ export function recommend(input, provider, effort, candidates) {
 }
 
 // Percentages describe independent windows, never add them together.
-function pressure(c, input, ceiling) {
+export function pressure(c, input, ceiling) {
   const now = input.now ?? Date.now();
   const threshold = input.threshold ?? 90;
   const pending = (c.reserved ?? 0) + (input.estimate ?? 0);
-  if (c.family === 'fable' && (c.stale || !Number.isFinite(c.fable) || c.fable < 0 ||
-      c.fable > 100 || !(Date.parse(c.fableReset) > now)))
-    return {blocked:'fresh Fable weekly usage required'};
+  const family = c.family;
+  const scope = family && Object.hasOwn(c.scoped ?? {}, family) ? c.scoped[family] :
+    family === 'fable' ? {used:c.fable, reset:c.fableReset} : null;
+  if ((scope || ceiling) && (c.stale || !Number.isFinite(scope?.used) || scope.used < 0 ||
+      scope.used > 100 || !(Date.parse(scope.reset) > now)))
+    return {blocked:'fresh ' + (family === 'fable' ? 'Fable' : family) + ' weekly usage required'};
   const figures = [];
-  // Fable has its own weekly allowance. The owner's policy may set a lower ceiling for it.
-  const windows = [['five',5],['week',168],...(c.family === 'fable' ? [['fable',168]] : [])];
-  for (const [key, hours] of windows) {
-    const used = c[key], end = Date.parse(c[key+'Reset']);
+  const windows = [['five',5,c.five,c.fiveReset],['week',168,c.week,c.weekReset]];
+  if (scope) windows.push([family,168,scope.used,scope.reset,ceiling]);
+  for (const [key, hours, used, reset, limit] of windows) {
+    const end = Date.parse(reset);
     if (!Number.isFinite(used) || used < 0 || used > 100 || end <= now) continue;
     const projected = used + pending;
-    if (projected >= (key === 'fable' && ceiling ? Math.min(ceiling,threshold) : threshold))
+    if (projected >= Math.min(limit ?? threshold, threshold))
       return {blocked:key + ' window at configured ceiling'};
     if (c.stale) continue;
     const left = Number.isFinite(end) ? Math.min(1,(end-now)/(hours*3600000)) : null;
