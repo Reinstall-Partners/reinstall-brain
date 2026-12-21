@@ -409,15 +409,19 @@ async function main(argv: string[]): Promise<number> {
     }
     case 'claim': {
       const brain = requireBrain();
-      const res = claimCommand(brain, pos, { clear: a.flag('clear'), state: a.value('state') });
+      // Optional local evidence: only the progress transitions this command actually wrote, with the line's own
+      // session, time and state word, so live rows and a later progress-log backfill describe the same events.
+      const transitions: RelayEvent[] = [];
+      const res = claimCommand(brain, pos, { clear: a.flag('clear'), state: a.value('state'),
+        observed(e) {
+          if (e.ev !== 'claim' && e.ev !== 'state' && e.ev !== 'clear') return;
+          const family = e.kind === 'task' || (typeof e.ref === 'string' && e.ref.startsWith('task:')) ? 'task' : 'plan';
+          transitions.push({ type: `${family}.${e.ev}`, session: e.session, ref: e.ref, item: e.item, t: e.t, at: Date.parse(e.t),
+            ...(e.ev === 'state' && typeof e.word === 'string' && { state: e.word }) });
+        },
+      });
       out(res.json, () => console.log(res.lines.join('\n')));
-      // Optional local evidence: the transition only, by ref and item.
-      const [ref, item] = pos;
-      if (ref && /^(?:plan:\d+|epic:\d+|task:[a-z0-9]{3,8})$/.test(ref)) {
-        const family = ref.startsWith('task:') ? 'task' : 'plan';
-        const action = a.flag('clear') ? 'clear' : a.value('state') ? 'state' : 'claim';
-        await relay([{ type: `${family}.${action}` as RelayEvent['type'], ref, item }], brain.root);
-      }
+      if (transitions.length) await relay(transitions, brain.root);
       return 0;
     }
     case 'settings': {

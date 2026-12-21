@@ -76,12 +76,13 @@ it.skipIf(!built)('labels a claim and its command with cli reinstall-brain, with
   const events = got.flatMap((c) => c.events);
   expect(events.every((e) => e.cli === 'reinstall-brain')).toBe(true);
   const claim = events.find((e) => e.type === 'plan.claim')!;
-  expect(claim).toEqual({ type: 'plan.claim', ref: 'plan:001', item: '1', cli: 'reinstall-brain', at: claim.at });
+  expect(claim).toEqual({ type: 'plan.claim', ref: 'plan:001', item: '1', cli: 'reinstall-brain', session: 'sess-acme-1',
+    t: claim.t, at: Date.parse(String(claim.t)) });
   expect(Number(claim.at)).toBeLessThanOrEqual(Date.now());
   const command = events.find((e) => e.type === 'command')!;
   expect(command).toMatchObject({ name: 'claim', exitCode: 0 });
   expect(Number(command.at)).toBeGreaterThanOrEqual(Number(command.startedAt));
-  expect(JSON.stringify(events)).not.toContain('acme');
+  expect(JSON.stringify(events)).not.toContain(root);
 });
 
 it.skipIf(!built)('reports a deliberately failing progress hook as a hook error', async () => {
@@ -98,4 +99,55 @@ it.skipIf(!built)('reports a deliberately failing progress hook as a hook error'
   } finally { chmodSync(log, 0o644); }
   const [call] = await calls(1);
   expect(call.events).toEqual([{ type: 'hook.error', name: 'progress', session: 'sess-acme-1', cli: 'reinstall-brain', at: call.events[0].at }]);
+});
+
+// Review findings: each reproduced before its fix.
+it.skipIf(!built)('never sends a flag value as the command class', async () => {
+  cli('--tag', 'privatecanary', 'list');
+  const [call] = await calls(1);
+  expect(call.events[0]).toMatchObject({ type: 'command', name: 'list' });
+  expect(JSON.stringify(call.events)).not.toContain('privatecanary');
+  rmSync(received);
+  spawnSync(process.execPath, [path.join(packageRoot(), 'dist', 'cli', 'brain.js'), 'privatecanary'], { cwd: root, env: env() });
+  const [unknown] = await calls(1);
+  expect(unknown.events[0]).toMatchObject({ type: 'command', name: 'other' });
+  expect(JSON.stringify(unknown.events)).not.toContain('privatecanary');
+});
+
+it.skipIf(!built)('relays only real progress transitions, with the effective session, state word and line time', async () => {
+  const transitions = async () => (await calls(6)).flatMap((c) => c.events).filter((e) => e.type !== 'command');
+  cli('claim', 'plan:001', '1');
+  cli('claim', 'plan:001', '1'); // already claimed: no transition
+  cli('claim', '--clear', 'plan:001', '9'); // nothing to clear: no transition
+  cli('claim', 'plan:001', '1', '--state', 'Done');
+  const got = await transitions();
+  expect(got.map((e) => e.type)).toEqual(['plan.claim', 'plan.state', 'plan.clear']);
+  expect(got.every((e) => e.session === 'sess-acme-1')).toBe(true);
+  expect(got[1]).toMatchObject({ ref: 'plan:001', item: '1', state: 'done' });
+  const lines = readFileSync(path.join(root, 'brain', '.local', 'progress.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  expect(got.map((e) => e.t)).toEqual(lines.map((l) => l.t));
+  expect(got.map((e) => e.at)).toEqual(lines.map((l) => Date.parse(l.t)));
+});
+
+it.skipIf(!built)('lets the caller exit within about a second when the trace CLI does not read', () => {
+  writeFileSync(path.join(bin, 'vibe'), '#!/bin/sh\nexec sleep 5\n');
+  const script = `import { relay } from ${JSON.stringify(path.join(packageRoot(), 'dist', 'core', 'trace-relay.js'))};
+    const big = 'x'.repeat(200000);
+    await relay(Array.from({ length: 40 }, (_, i) => ({ type: 'command', name: big + i, ref: big, item: big, session: big, record: big })), process.cwd());`;
+  const started = Date.now();
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, env: env(), encoding: 'utf8' });
+  expect(r.status, r.stderr).toBe(0);
+  expect(Date.now() - started).toBeLessThan(1500);
+});
+
+it.skipIf(!built)('lets the caller go within about a second with the largest payload the bounds allow', () => {
+  writeFileSync(path.join(bin, 'vibe'), '#!/bin/sh\nexec sleep 5\n');
+  const script = `import { relay } from ${JSON.stringify(path.join(packageRoot(), 'dist', 'core', 'trace-relay.js'))};
+    const l = (c) => c + 'x'.repeat(127), n = 'n'.repeat(256);
+    await relay(Array.from({ length: 32 }, () => ({ type: 'command', name: l('a'), ref: l('b'), item: l('c'), state: l('d'),
+      record: l('e'), session: n, id: n, t: '2026-01-01T00:00:00.000Z', at: 1, startedAt: 1, exitCode: 1 })), process.cwd());`;
+  const started = Date.now();
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: root, env: env(), encoding: 'utf8' });
+  expect(r.status, r.stderr).toBe(0);
+  expect(Date.now() - started).toBeLessThan(1500);
 });

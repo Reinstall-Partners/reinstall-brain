@@ -17,7 +17,7 @@ import { watchSubs } from '../core/meter-subs.js';
 import { renderMeter, renderOptions, renderOverview } from '../core/meter-render.js';
 import { meterOverview } from '../core/meter-hub.js';
 import { brainsFor } from '../core/meter.js';
-import { activity, appendEvent, elapsedText, progressLog, readEvents, readStateWord, sessionId, taskMark, type Claim } from '../core/progress.js';
+import { activity, appendEvent, elapsedText, progressLog, readEvents, readStateWord, sessionId, taskMark, type Claim, type ProgressEvent } from '../core/progress.js';
 
 const short = (s: string) => (s.length > 12 ? s.slice(0, 8) : s);
 const brainDirOf = (root: string) => path.join(root, 'brain');
@@ -56,12 +56,19 @@ function location() {
 export interface ClaimOptions {
   clear: boolean;
   state?: string;
+  /** Called with each progress event as written: only real transitions, never a refused or repeated claim. */
+  observed?: (event: ProgressEvent) => void;
 }
 
 /** `claim`, `claim <ref> <id> [--state <word>]`, `claim --clear [<ref>] [<id>]`. Returns the lines to print. */
 export function claimCommand(scope: Brain, pos: string[], opts: ClaimOptions, now = Date.now()): { lines: string[]; json: unknown } {
   const session = sessionId();
   const own = progressLog(scope.dir);
+  const append: typeof appendEvent = (logs, e, o) => {
+    const ev = appendEvent(logs, e, o);
+    try { opts.observed?.(ev); } catch { /* an observer never changes the claim */ }
+    return ev;
+  };
   const mine = (): Claim[] => activity(readEvents(own, session), now).claims.filter((c) => c.session === session);
 
   if (opts.clear) {
@@ -74,9 +81,9 @@ export function claimCommand(scope: Brain, pos: string[], opts: ClaimOptions, no
     if (id) claims = claims.filter((c) => sameItem(c.item, id));
     if (!claims.length) return { lines: [`no claim${id ? ` on ${id}` : ''} to clear in this session (${short(session)})`], json: { cleared: [] } };
     if (!id && !ref) {
-      appendEvent([own, ...claims.map((c) => progressLog(brainDirOf(c.root)))], { ev: 'clear', session });
+      append([own, ...claims.map((c) => progressLog(brainDirOf(c.root)))], { ev: 'clear', session });
     } else {
-      for (const c of claims) appendEvent([own, progressLog(brainDirOf(c.root))], { ev: 'clear', session, ref: c.ref, file: c.file, item: c.item });
+      for (const c of claims) append([own, progressLog(brainDirOf(c.root))], { ev: 'clear', session, ref: c.ref, file: c.file, item: c.item });
     }
     const names = claims.map((c) => `${c.ref} ${c.item}`);
     return { lines: [`cleared ${claims.length === 1 ? names[0] : `${claims.length} claims (${names.join(', ')})`}`], json: { cleared: claims } };
@@ -124,8 +131,8 @@ export function claimCommand(scope: Brain, pos: string[], opts: ClaimOptions, no
       if (!word) throw new Error(`"${opts.state}" is not a state word: done, running, blocked, waiting:<who>, parked`);
       // A word without a claim would change nothing (the fold drops it): refuse, and say how to claim.
       if (!have) throw new Error(`no claim on ${ref} ${item} in this session (${short(session)}); claim it first with \`reinstall-brain claim ${ref} ${item}\`, then give the word`);
-      appendEvent(logs, { ev: 'state', ...base, word });
-      if (word === 'done') appendEvent(logs, { ev: 'clear', session, ref, file: t.file, item });
+      append(logs, { ev: 'state', ...base, word });
+      if (word === 'done') append(logs, { ev: 'clear', session, ref, file: t.file, item });
       return { lines: [`${ref} ${item}: ${word}${word === 'done' ? ', claim cleared' : ' (recorded)'}`], json: { ref, item, word } };
     }
 
@@ -141,7 +148,7 @@ export function claimCommand(scope: Brain, pos: string[], opts: ClaimOptions, no
         throw new Error('task: is for standalone tasks. Claim the linked plan:<ref> <phase> in its owning brain');
       }
     }
-    appendEvent(logs, { ev: 'claim', ...base });
+    append(logs, { ev: 'claim', ...base });
     return { lines: [`claimed ${ref} ${item} for session ${short(session)}`], json: { ref, item, session } };
   });
 }
