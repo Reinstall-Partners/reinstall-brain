@@ -151,3 +151,22 @@ it.skipIf(!built)('lets the caller go within about a second with the largest pay
   expect(r.status, r.stderr).toBe(0);
   expect(Date.now() - started).toBeLessThan(1500);
 });
+
+it.skipIf(!built)('sends the session exactly as the progress line records it', async () => {
+  const r = spawnSync(process.execPath, [path.join(packageRoot(), 'dist', 'cli', 'brain.js'), 'claim', 'plan:001', '1'],
+    { cwd: root, encoding: 'utf8', env: env({ REINSTALL_BRAIN_SESSION: 'test/session' }) });
+  expect(r.status, r.stderr).toBe(0);
+  const line = JSON.parse(readFileSync(path.join(root, 'brain', '.local', 'progress.jsonl'), 'utf8').trim());
+  expect(line.session).toBe('test/session');
+  const claim = (await calls(2)).flatMap((c) => c.events).find((e) => e.type === 'plan.claim');
+  expect(claim?.session).toBe(line.session);
+});
+
+it('bounds the session by length and control characters only', async () => {
+  const { boundEvent } = await import('../src/core/trace-relay.js');
+  expect(boundEvent({ type: 'plan.claim', session: 'test/session x' })?.session).toBe('test/session x');
+  expect(boundEvent({ type: 'plan.claim', session: 'a'.repeat(256) })?.session).toHaveLength(256);
+  expect(boundEvent({ type: 'plan.claim', session: 'a'.repeat(257) })?.session).toBeUndefined();
+  expect(boundEvent({ type: 'plan.claim', session: 'line\nbreak' })?.session).toBeUndefined();
+  expect(boundEvent({ type: 'plan.claim', session: '' })?.session).toBeUndefined();
+});

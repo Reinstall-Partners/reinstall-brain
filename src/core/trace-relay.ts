@@ -49,7 +49,11 @@ export function boundEvent(e: RelayEvent): RelayEvent | undefined {
   if (!e || typeof e !== 'object' || !TYPES.has(e.type)) return;
   const out: Record<string, unknown> = { type: e.type };
   for (const k of ['name', 'ref', 'item', 'state', 'record'] as const) if (typeof e[k] === 'string' && LABEL.test(e[k]!)) out[k] = e[k];
-  for (const k of ['session', 'id'] as const) if (typeof e[k] === 'string' && NATIVE.test(e[k]!)) out[k] = e[k];
+  // The session goes exactly as the progress line records it (an override may hold any characters); the
+  // receiving store normalizes it, so live, relayed and backfilled identities match.
+  if (typeof e.session === 'string' && e.session.length > 0 && e.session.length <= 256 && !/[\x00-\x1f\x7f]/.test(e.session))
+    out.session = e.session;
+  if (typeof e.id === 'string' && NATIVE.test(e.id)) out.id = e.id;
   for (const k of ['at', 'startedAt', 'exitCode'] as const) if (Number.isSafeInteger(e[k])) out[k] = e[k];
   if (typeof e.t === 'string' && ISO.test(e.t)) out.t = e.t;
   return out as unknown as RelayEvent;
