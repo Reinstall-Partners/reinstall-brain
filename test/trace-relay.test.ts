@@ -167,6 +167,8 @@ it('bounds the session by length and control characters only', async () => {
   expect(boundEvent({ type: 'plan.claim', session: 'test/session x' })?.session).toBe('test/session x');
   expect(boundEvent({ type: 'plan.claim', session: 'a'.repeat(256) })?.session).toHaveLength(256);
   expect(boundEvent({ type: 'plan.claim', session: 'a'.repeat(257) })?.session).toBeUndefined();
+  expect(boundEvent({ type: 'plan.claim', session: 'a\u0085b' })?.session).toBeUndefined();
+  expect(boundEvent({ type: 'plan.claim', session: 'a\u009fb' })?.session).toBeUndefined();
   expect(boundEvent({ type: 'plan.claim', session: 'line\nbreak' })?.session).toBeUndefined();
   expect(boundEvent({ type: 'plan.claim', session: '' })?.session).toBeUndefined();
 });
