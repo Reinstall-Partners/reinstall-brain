@@ -29,6 +29,7 @@ import { parseArgs, preflight } from './args.js';
 import { claimCommand, jobCommand, meterLive } from './live.js';
 import { machineJobs, runMonitor } from '../core/jobs.js';
 import { ciCommand } from './ci.js';
+import { commandClass, relay, type RelayEvent } from '../core/trace-relay.js';
 import { meterNavigate } from './nav.js';
 
 const HELP = `reinstall-brain ${VERSION}: context and project management for agents, as plain markdown in git.
@@ -407,8 +408,20 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case 'claim': {
-      const res = claimCommand(requireBrain(), pos, { clear: a.flag('clear'), state: a.value('state') });
+      const brain = requireBrain();
+      // Optional local evidence: only the progress transitions this command actually wrote, with the line's own
+      // session, time and state word, so live rows and a later progress-log backfill describe the same events.
+      const transitions: RelayEvent[] = [];
+      const res = claimCommand(brain, pos, { clear: a.flag('clear'), state: a.value('state'),
+        observed(e) {
+          if (e.ev !== 'claim' && e.ev !== 'state' && e.ev !== 'clear') return;
+          const family = e.kind === 'task' || (typeof e.ref === 'string' && e.ref.startsWith('task:')) ? 'task' : 'plan';
+          transitions.push({ type: `${family}.${e.ev}`, session: e.session, ref: e.ref, item: e.item, t: e.t, at: Date.parse(e.t),
+            ...(e.ev === 'state' && typeof e.word === 'string' && { state: e.word }) });
+        },
+      });
       out(res.json, () => console.log(res.lines.join('\n')));
+      if (transitions.length) await relay(transitions, brain.root);
       return 0;
     }
     case 'settings': {
@@ -607,12 +620,25 @@ async function main(argv: string[]): Promise<number> {
 
 // Set the exit code and let Node exit on its own: process.exit() right after a large write to a
 // pipe truncates stdout at the pipe buffer (64 KB).
-main(process.argv.slice(2)).then(
+const argv = process.argv.slice(2), started = Date.now();
+main(argv).then(
   (code) => {
     process.exitCode = code;
+    return traceCommand(argv, started, code);
   },
   (e) => {
     process.stderr.write(`reinstall-brain: ${(e as Error).message}\n`);
     process.exitCode = 1;
+    return traceCommand(argv, started, 1);
   },
 );
+
+/** Optional local evidence: one event per command with its class (first word only), duration and exit code. */
+async function traceCommand(argv: string[], started: number, code: number) {
+  try {
+    const name = commandClass(argv);
+    if (name === 'help' || (name === 'job' && argv.includes('monitor'))) return;
+    const root = locateBrain();
+    if (root) await relay([{ type: 'command', name, startedAt: started, at: Date.now(), exitCode: code }], root);
+  } catch { /* never changes the command's result */ }
+}

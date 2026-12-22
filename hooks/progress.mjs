@@ -19,14 +19,16 @@
 // The session is the input's session_id (Claude Code's; subagents share it), else the environment's
 // (see sessionId in src/core/progress.ts). Wired into .claude/settings.json by `reinstall-brain wire` and
 // removed by `unwire`. Any error is silence and exit 0: a hook never fails the turn or the tool call.
+// When an optional local trace store is installed, the hook's own error or near-timeout is reported to it as a
+// hook event (src/core/trace-relay.ts), so a broken hook shows as a coverage gap.
 import fs from 'node:fs';
 import path from 'node:path';
 
+let input = {};
 try {
-  let input = {};
-  try {
-    if (!process.stdin.isTTY) input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
-  } catch {}
+  if (!process.stdin.isTTY) input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
+} catch {}
+const body = async () => {
   const event = input.hook_event_name;
   if (['SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd'].includes(event) && !(event === 'Stop' && input.stop_hook_active)) {
     const dist = new URL('../dist/core/', import.meta.url);
@@ -105,7 +107,15 @@ try {
       }
     }
   }
-} catch {}
+};
+try {
+  const { guardHook } = await import(new URL('../dist/core/trace-relay.js', import.meta.url));
+  // Claude Code stops the hook at 5 seconds; report before that.
+  await guardHook({ name: 'progress', cwd: input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd(),
+    session: typeof input.session_id === 'string' ? input.session_id : undefined, budgetMs: 4000 }, body);
+} catch {
+  try { await body(); } catch {}
+}
 process.exit(0);
 
 /** `meter.stop_ask: off` (or false) in the brain's settings turns the Stop ask off; claims and agents are still recorded. */
