@@ -26,6 +26,10 @@ export async function ciCommand(brain: Brain, a: Args): Promise<number> {
           id: required('event'), evidence: required('evidence'), author, kind: a.value('kind') ?? 'friction',
           ...Object.fromEntries(context.filter(k => a.value(k) !== undefined).map(k => [k, a.value(k)])),
         });
+      if (op === 'observe') {
+        const { relay } = await import('../core/trace-relay.js');
+        await relay([{ type: 'improve', record: record.id }], brain.root);
+      }
       console.log(json ? JSON.stringify(record, null, 2) : record.status + '  ' + record.path);
     } finally { opened.db.close(); }
     return 0;
